@@ -13,7 +13,7 @@
 │   │   ├── docs/          端内专项规范（现有：plugins.md 插件体系）
 │   │   ├── docker-compose.yml  本端开发容器（postgres / mysql / redis，按需拉起）
 │   │   └── gowork.*.sql        演示库 gowork 的 schema / data 导出（容器 initdb 只读挂载）
-│   └── web/               React 管理端（Vite + TS + antd）
+│   └── web/               GoodJob CRM 前端（React 19 + Vite 6，整体迁自既有工程）
 │       └── AGENTS.md      前端规范正本
 ├── docs/
 │   ├── architecture.md    本文件：跨端全景
@@ -68,7 +68,7 @@ apps/server        apps/web
 | 边界 | 由谁定义 | 正本位置 |
 |---|---|---|
 | 接口形状与错误码 | 后端实现、两端共同遵守 | [`contracts/api.md`](contracts/api.md) |
-| 字段命名 | 后端 `dto` 的 json tag，前端照抄 | `apps/server/internal/dto` ↔ `apps/web/src/types` |
+| 字段命名 | 后端 dto 的 json tag，前端照抄 | `apps/server/internal/dto` ↔ `apps/web/src/modules/models.ts` |
 | 开发期连通 | Vite 把 `/api` 代理到 `127.0.0.1:8080` | `apps/web/vite.config.ts` |
 | 部署期连通 | 网关按 `/api` 前缀转发 | 部署侧（仓库不含网关配置） |
 

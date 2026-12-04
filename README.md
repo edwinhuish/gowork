@@ -61,7 +61,7 @@ task server:dev              # 后端 :8080（air 热重载）—— 另开一�
 需要传参数的放进 `--` 之后：`task install -- --ci`、`task server:dev -- --db=pg --once`。
 参数原样交给子项目，根不校验内容（详见「命令与参数」）。
 
-打开 <http://localhost:5173>，登录账号来自 `users` 表：SQLite 档是全新空库、没有任何账号
+打开 <http://127.0.0.1:5188>，登录账号来自 `users` 表：SQLite 档是全新空库、没有任何账号
 （自行往 users 表插一行，或改用 `--db=mysql` 连 gowork 演示库）；演示库档用 GoodJob
 开发环境的既有账号，口令与 GoodJob 开发库一致。演示库是既有结构，`auto_migrate: false`：
 **不建表**，表结构与数据都按 `apps/server/gowork.schema.sql` / `gowork.data.sql` 初始化。
@@ -110,9 +110,9 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   │   ├── .air.toml             热重载配置
 │   │   ├── Dockerfile            多阶段构建
 │   │   └── Taskfile.yml          后端任务
-│   └── web/                      React 管理端
-│       ├── AGENTS.md             前端规范正本（只此一份）
-│       ├── src/{api,components,config,constants,hooks,pages,providers,router,types,utils}
+│   └── web/                      GoodJob CRM 前端（React 19 + Vite 6，从既有工程整体迁入）
+│       ├── AGENTS.md             前端规范正本（只此一份；含取数与认证契约要点）
+│       ├── src/{modules,integrations,tests}   业务模块、集成中心、自测与 e2e
 │       └── Taskfile.yml          前端任务
 ├── AGENTS.md                    规范索引：改哪端读哪份 + 命名与维护规则
 ├── docs/
@@ -371,13 +371,13 @@ scripts/release-notes.sh v1.3.0 v1.2.0         # 第二个参数留空 = 首次�
    |---|---|---|
    | 包名、包管理器、版本字段 | `package.json` 的 `name` / `packageManager` / `version` | 包名换成自己的；`version` 字段**必须保留**，`scripts/release.sh` 靠它同步发版号 |
    | 脚本名 | `package.json` 的 `scripts` | 至少保证 `dev` / `build` / `typecheck` 三个脚本存在（Taskfile 转调它们） |
-   | 开发端口 | `vite.config.ts` 的 `server.port` | 默认 5173，本文与 CI 都引用它；改了就同步本文 |
+   | 开发端口 | `package.json` 的 `dev` 脚本 | 本工程固定 5188（`--port 5188`），本文与代理都引用它；改了就同步本文 |
    | 接口代理 | `vite.config.ts` 的 `server.proxy['/api'].target` | 指向后端实际端口（默认 `http://127.0.0.1:8080`） |
-   | 接口前缀、令牌键、分页大小 | `src/constants` | 与 [`docs/contracts/api.md`](docs/contracts/api.md) 对齐；令牌键要带应用前缀，避免同域多应用互踩 |
+   | 接口形状与 CSRF | `src/modules/ui.ts`（请求封装）、`src/modules/models.ts`（类型） | 与 [`docs/contracts/api.md`](docs/contracts/api.md) 对齐；认证走 cookie + CSRF，不是 Bearer 令牌 |
    | 路径别名 | `tsconfig.json` 的 `paths` + `vite.config.ts` 的 `resolve.alias` | 两处必须同时改：`tsc` 只读 `tsconfig`，`vite` 只读自己的 alias |
 
 5. 生效：`task install`（首次会生成锁文件，**把锁文件提交上去**）→ `task dev` 打开
-   <http://localhost:5173> → `task lint` 与 `task build` 通过。
+   <http://127.0.0.1:5188> → `task lint` 与 `task build` 通过。
 
 **后端不需要改**，除非新前端换了端口（那就改后端 `configs/config.yaml` 的监听端口，或改
 Vite 的 proxy target，二选一，不要两边都改）。
@@ -444,8 +444,6 @@ Vite 的 proxy target，二选一，不要两边都改）。
 | `app` / `App` | `configs/*.yaml` 的 `app.name`（**它同时决定环境变量前缀**，`orders` → `ORDERS_*`）、缓存前缀、`index.html` 标题、`AppLayout` 里的品牌名 | 项目名 |
 | `app-server` | `apps/server/Taskfile.yml`、`Dockerfile`、`main.go` 的 `-version` 输出、`.github/workflows/release.yml` 的 `APP_NAME` | 二进制名 |
 | `admin@example.com` / `admin123` | `apps/server/internal/server/helpers_test.go`（`createAccount`） | 测试账号（邮箱即登录标识） |
-| `app_token` | `apps/web/src/constants/index.ts` | 前端令牌键（换项目名时一起换） |
-| `app-web` | `apps/web/package.json` 的 `name` | 前端包名 |
 | `app-postgres` / `app-mysql` / `app-redis` | `apps/server/docker-compose.yml` | 容器名与库名 |
 | `0.1.0` | `VERSION.txt`、`apps/web/package.json` | 起始版本 |
 | `https://app.example.com` | `configs/*.yaml` 的 `http.cors_origins`（生产用 `HTTP_CORS_ORIGINS` 注入） | 你的域名 |
