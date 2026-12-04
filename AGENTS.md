@@ -28,6 +28,7 @@
 | 你改了 | 必读 |
 |---|---|
 | `apps/server/**` | `apps/server/AGENTS.md` |
+| `apps/server/internal/plugin/**`、插件 manifest / 插件路由 | `apps/server/AGENTS.md` 的插件一节 **+** `apps/server/docs/plugins.md` |
 | `apps/web/**` | `apps/web/AGENTS.md` |
 | `apps/server/internal/dto`、`internal/pkg/errs`、`internal/pkg/response`、`apps/web/src/types`、`apps/web/src/api` | 上表对应的一份 **+** [`docs/contracts/api.md`](docs/contracts/api.md) |
 | `apps/*/Taskfile.yml`、根 `Taskfile.yml`、`scripts/`、`.github/workflows/` | [`README.md`](README.md) 的命令表、参数规则与发版一节；改完四处（根 Taskfile 含 `includes`、端 Taskfile、README、CI）对齐，并确认没引入 apps → 框架的依赖（第 4 节） |
@@ -40,6 +41,7 @@
 | 文档 | 回答什么问题 | 维护者 |
 |---|---|---|
 | [`apps/server/AGENTS.md`](apps/server/AGENTS.md) | 后端改动落在哪一层、硬性约束、新增模块清单、存储与配置约定；**自带对外接口摘要，不依赖本表任何其它文件** | 改后端的人 |
+| [`apps/server/docs/plugins.md`](apps/server/docs/plugins.md) | 插件体系：命名、manifest、`runtime`（`default`/`nodejs`）、`entry` 决定静态或有代码、权限串、内嵌引擎适配、`public/` 静态路由、生命周期、测试清单；插件宿主尚未实现 | 改插件宿主或写插件的人 |
 | [`apps/web/AGENTS.md`](apps/web/AGENTS.md) | 前端目录与依赖方向、取数与错误处理、组件与命名、新增页面清单；**自带要消费的接口摘要，不依赖本表任何其它文件** | 改前端的人 |
 | [`docs/contracts/api.md`](docs/contracts/api.md) | 两端共用的接口协议：响应体、错误码、分页、鉴权头、字段与时序 | 契约变更的发起人 |
 | [`docs/architecture.md`](docs/architecture.md) | 跨端全景、目录树、一次请求从前端到后端的链路、文档地图 | 架构调整时 |
@@ -139,6 +141,7 @@ grep -rn --exclude-dir=node_modules '](\.\./' apps/
 |---|---|
 | 接口路径、字段、错误码、分页、鉴权头 | `docs/contracts/api.md` 正本 → 两端实现（`dto`/`errs`/`response`、`types`/`client.ts`）→ 两端 `AGENTS.md` 里的摘要 |
 | 路由注册、中间件、分层位置、请求链路 | 端级 `AGENTS.md` 的分层与约束 + `docs/architecture.md` 的链路一节 |
+| 插件 manifest 字段、权限串、插件路由段、包内 `public/` 目录 | `apps/server/docs/plugins.md` + `apps/server/AGENTS.md` 的插件一节与配置表 + `docs/architecture.md` 文档地图 |
 | 配置项、环境变量、默认值、配置校验 | 端级 `AGENTS.md` 的配置表 + `README.md` 的存储/环境变量示例 |
 | 命令、任务名、目录结构、端口 | `README.md` 命令表与目录树 + 两份端级规范里引用命令的段落 + CI 工作流 |
 | 新增或删除一个文档 | 第 2 节的三处地图 |

@@ -10,6 +10,7 @@
 ├── apps/
 │   ├── server/            Go 服务（Fuego + gorm）
 │   │   ├── AGENTS.md      后端规范正本
+│   │   ├── docs/          端内专项规范（现有：plugins.md 插件体系）
 │   │   └── deploy/        本端开发环境用的容器（docker compose）
 │   └── web/               React 管理端（Vite + TS + antd）
 │       └── AGENTS.md      前端规范正本
@@ -129,6 +130,7 @@ apps/server        apps/web
 | 怎么跑起来、命令、占位替换 | [`../README.md`](../README.md) |
 | 怎么把前端 / 后端整端换成别的工程 | [`../README.md`](../README.md)「替换前端 / 替换后端」 |
 | 后端怎么改 | [`../apps/server/AGENTS.md`](../apps/server/AGENTS.md) |
+| 插件怎么设计、怎么加 | [`../apps/server/docs/plugins.md`](../apps/server/docs/plugins.md) |
 | 前端怎么改 | [`../apps/web/AGENTS.md`](../apps/web/AGENTS.md) |
 | 接口形状、错误码、分页、鉴权 | [`contracts/api.md`](contracts/api.md) |
 | 改哪端、读哪份、命名规则、自治边界 | [`../AGENTS.md`](../AGENTS.md) |

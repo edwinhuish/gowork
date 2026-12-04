@@ -8,6 +8,7 @@ Go 后端 + React 管理端的 monorepo 模板：分层清晰、零依赖即可�
 | 你改的是 | 先读 |
 |---|---|
 | 后端 | [`apps/server/AGENTS.md`](apps/server/AGENTS.md) |
+| 后端插件体系 | [`apps/server/docs/plugins.md`](apps/server/docs/plugins.md) |
 | 前端 | [`apps/web/AGENTS.md`](apps/web/AGENTS.md) |
 | 接口字段 / 错误码（跨端） | [`docs/contracts/api.md`](docs/contracts/api.md) |
 | 想看全局 | [`docs/architecture.md`](docs/architecture.md) 与 [`AGENTS.md`](AGENTS.md) |
@@ -91,10 +92,12 @@ rm -f apps/server/data/cache.snapshot   # 登录态与限流计数的落盘快�
 │   │   │   ├── infra/            database / cache / logger
 │   │   │   ├── model/            表结构
 │   │   │   ├── pkg/              errs / response / dialect / role（叶子依赖）
+│   │   │   ├── plugin/           插件宿主（manifest / registry / builder / engine / node / bridge / static / sandbox）
 │   │   │   ├── repository/       数据访问（接口 + gorm 实现）
 │   │   │   ├── server/           Fuego 引擎、路由表、middleware、OpenAPI 生成
 │   │   │   └── service/          业务规则、事务、模型↔契约互转
 │   │   ├── deploy/               本端开发环境用的容器（PostgreSQL / MySQL / Redis）
+│   │   ├── docs/plugins.md       插件体系设计（manifest、runtime、权限、public 静态路由）
 │   │   ├── .air.toml             热重载配置
 │   │   ├── Dockerfile            多阶段构建
 │   │   └── Taskfile.yml          后端任务
@@ -391,7 +394,7 @@ Vite 的 proxy target，二选一，不要两边都改）。
    | 配置项 | 位置 | 改什么 |
    |---|---|---|
    | 监听端口 | `configs/config*.yaml` | 与前端 `vite.config.ts` 的 proxy target 对上，默认 8080 |
-   | 环境变量前缀 | `internal/config`（或新框架的对应位置） | 换了前缀要同步本文「存储」一节的环境变量示例与 `apps/server/AGENTS.md` 第 6 节（配置与密钥） |
+   | 环境变量前缀 | `internal/config`（或新框架的对应位置） | 换了前缀要同步本文「存储」一节的环境变量示例与 `apps/server/AGENTS.md` 第 7 节（配置与密钥） |
    | 配置文件位置与文件名 | `configs/config.yaml` 等 | 本文、`.gitignore` 的 `configs/config.local.yaml`、Taskfile 的 `CONFIG_FILE` 都引用这个路径，换名要一起改 |
    | 数据目录 | `data/` | 默认 SQLite 与缓存快照落在这里，`.gitignore` 已忽略同名的 `data/` |
    | 二进制名 | Taskfile 的 `APP_NAME`、`Dockerfile`、`.github/workflows/release.yml` 的 `APP_NAME` | 本文 `-version` 示例与 `docker build` 引用它 |

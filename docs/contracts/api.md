@@ -28,6 +28,20 @@
 | 请求 ID | `X-Request-ID`，前端可不传；后端必生成并写回响应头与响应体 |
 | 开发期代理 | Vite 把 `/api` 代理到 `127.0.0.1:8080`，前端代码里永远用相对路径 |
 
+### 1.1 插件路由
+
+插件（见 [`../../apps/server/docs/plugins.md`](../../apps/server/docs/plugins.md)）的接口
+挂在 `/api/v1/x/<plugin>/...`：
+
+- `x` 是保留段，任何核心资源都不得占用；插件名即 `plugin.json` 的 `name`（kebab-case）。
+- 只注册 manifest `routes` 里声明过的路径；未声明、未启用、未安装、已隔离一律 `40401`，
+  与「这条路由不存在」不可区分——不要用 `403` 暴露插件管理状态。
+- **插件不参与第 2、5 节的统一规则**：它只返回业务数据，信封、`request_id`、状态码、
+  字段命名与时间格式仍由后端核心统一生成。插件自己写 JSON 或挑状态码一律视为 bug。
+- 插件内部错误折叠成 `50001`，超时为 `50401`；真实原因只进日志，响应体与其他接口同形。
+- 唯一例外是 `public/` 静态资源：`/api/v1/x/<plugin>/public/<path>` 直接返回文件，
+  只允许 `GET`/`HEAD`，不带信封但仍带 `X-Request-ID`；出错仍按 `40401` 信封返回。
+
 ## 2. 响应体
 
 所有接口（含错误）只有一种形状：
@@ -137,6 +151,7 @@
 | 分页参数与形状 | `apps/server/internal/dto/common.go` | `src/types/index.ts` + `src/constants/index.ts` |
 | 接口前缀、令牌键 | `apps/server/internal/server/router.go` | `src/constants/index.ts` |
 | 鉴权头 | `apps/server/internal/server/middleware/auth.go` | `apps/web/src/api/client.ts` |
+| 插件路由段、插件信封 | `apps/server/internal/server/router.go`（`/x/`）+ `apps/server/internal/plugin` | 同左，前端按普通接口消费 |
 
 ## 7. 变更流程
 
@@ -148,6 +163,7 @@
 3. **同一个提交里改前端**：`src/types/index.ts` 与对应 `src/api/xxx.ts`。
 4. **同步两端规范里的摘要**：`apps/server/AGENTS.md` 第 1 节、`apps/web/AGENTS.md` 第 2 节。
    摘要与外链无关，是各自文件里的内联副本，**必须手动跟上**——没有测试抓得到它。
+   插件路由段或插件 manifest 字段变了，还要同步 `apps/server/docs/plugins.md`。
 5. **自检**：`task lint`（`go vet` + `staticcheck` + 前端 `tsc`）。`types` 与 `dto` 对不上会在这里暴露；
    码表行数快速核对：`grep -c '^| `[0-9]' docs/contracts/api.md apps/*/AGENTS.md`，三个数字应当相等。
 6. **只在必要时扩展**：不要为「以后可能要用」预留字段，字段一旦上线就不能改名。
