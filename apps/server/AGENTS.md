@@ -34,7 +34,7 @@
   `gowork.data.sql`（真实行数据）来自既有系统 `goodjob_crm_dev` 的真实导出，
   由 MySQL 容器 initdb 时按文件名顺序执行。它们是快照，不随既有系统演进自动更新；
   重新导出时保持同样的文件头（库名说明 + `SET NAMES utf8mb4;`），否则中文字段会按 latin1 双编码。
-  不要往这两份文件里手写改动，也不要让服务在 `legacy: true` 下去建表或写种子。
+  不要往这两份文件里手写改动；连接既有库时保持 `auto_migrate: false`，本服务不建表。
 - **本目录是可运行样板，不是最终业务形状。** 接真实业务时，凡是与既有系统的库结构、
   字段名、响应形状冲突的实现细节，以那套既有契约为准；不要为了「模板干净」去动既有数据
   或既有前端。框架层面的分层与约束要守，业务形状不迁就模板。
@@ -102,9 +102,6 @@
 
 这两条是行为承诺，前端能直接感知，改动按契约变更处理：
 
-- **按身份隔离的资源**（当前是 `/api/v1/notes`）：管理员可见全部；其他角色只能看到自己创建的
-  记录，请求里带了别人的 `owner_id` 也不会放开。越权访问单条记录返回 **404（40401）而不是
-  403**——403 等于确认「这条 id 存在」，连续试就能数出别人的数据量。
 - **登录失败锁定**：同一邮箱连续失败达到 5 次后，15 分钟内一律返回 `40301`，期间不再比对
   密码；登录成功清零计数。它是「真拒绝」而不是「事后换文案」，否则爆破速率一点不会降。
   清零失败（缓存删除报错）不把登录翻成 500——令牌已经签出——但会重试一次并打一条 warn：
@@ -209,8 +206,8 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 - `response.Fail` 只给中间件与错误序列化器（`internal/server/hooks.go`）用——它们在
   Fuego 的 Flow 之外，拿不到 handler 的返回值，只能自己写响应。
 - **每个对外函数带 `ctx context.Context`** 并一路传到底：超时与取消靠它传导到驱动层。
-- **软删除用 `model.DeletedAt`**，唯一索引把 `deleted_at` 排进去（写法见 `model/note.go`）。
-  不是每张表都该有：`users` 来自既有库，那套表是硬删除、也没有 `updated_at`，不要给它补。
+- **软删除用 `model.DeletedAt`**，唯一索引把 `deleted_at` 排进去。不是每张表都该有：
+  `users` 来自既有库，那套表是硬删除、也没有 `updated_at`，不要给它补。
 - **跨表写入用 `repository.TxManager`**，不要在 service 里手写 `db.Begin()`。装配产物是
   `bootstrap.App.Tx`：接业务时把它当构造参数或选项传给需要多处落库的 service，
   仓储方法会自动加入同一个事务（它们从 ctx 取连接）。示例服务都是单表写入，所以启动路径上
@@ -222,7 +219,7 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 
 1. `internal/model/xxx.go`：字段、索引、`TableName()`。
 2. `internal/bootstrap/app.go` 的 `models` 切片里登记（漏了会在首次写入时报 no such table）。
-3. `internal/repository/xxx.go`：接口 + 实现；通用 CRUD 用嵌入的 `Base[T]`，只写独有查询。
+3. `internal/repository/xxx.go`：接口 + 实现；从 ctx 取连接（`dbFor`），只写本资源的查询。
 4. `internal/dto/xxx.go`：`XxxItem`（响应）、`XxxCreateRequest`/`XxxUpdateRequest`（入参，带 binding 标签）、
    `XxxListQuery`（嵌入 `PageQuery`）。
 5. `internal/service/xxx.go`：接口 + `NewXxxService` + `XxxOption`；业务校验、事务、模型↔契约。
@@ -286,9 +283,9 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 
 **开发默认是 SQLite + 内存缓存**（零外部依赖）：`configs/config.yaml`（本地副本，已忽略）
 打底，同目录 `.env`（godotenv 加载，已忽略）用裸变量名覆盖同名字段——本机连演示库
-`gowork` 就是靠这份 `.env`（`DATABASE_DRIVER=mysql` + `DATABASE_LEGACY=true`）。
+`gowork` 就是靠这份 `.env`（`DATABASE_DRIVER=mysql`，`auto_migrate: false` 不建表）。
 入库模板 `config.sqlite.yaml` / `config.mysql.yaml` / `config.postgres.yaml` 三档齐备；
-`config.mysql.yaml` 自带 `legacy: true`（连接既有 233 表，只读不建表）。
+`config.mysql.yaml` 连接既有 233 表，`auto_migrate: false`（结构由既有系统维护）。
 
 ### 账号表 `users` 来自既有库，不套模板的 `Base`
 
@@ -307,7 +304,7 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 | `created_at` | `datetime(3)` | |
 | `expires_at` | `datetime(3)` 可空 | 非空且已过期即拒绝登录，文案与账号停用分开 |
 
-删除 `users` 行是硬删除。写仓储时因此**不能**用 `Base[T]`，`repository.UserRepository`
+删除 `users` 行是硬删除，也没有通用 CRUD 基座可嵌，`repository.UserRepository`
 自己持 `*gorm.DB` 并复用 `dbFor(ctx, db)` 以支持事务；换新方法时照这个形状加。
 
 ## 7. 配置与密钥
@@ -343,9 +340,7 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 |---|---|---|
 | `http.addr` | `:8080` | 监听地址；消费方连的就是这个端口 |
 | `http.cors_origins` | 本地 `5173` 两个来源 | 跨域白名单；**生产必须非空**，空名单的语义是允许任意来源，`Validate` 会拒绝启动 |
-| `app.seed_admin_email` / `app.seed_admin_password` | `admin@example.com` / `admin123` | 仅在 `database.seed: true` 时建号，上线前必须改；邮箱是登录标识 |
-| `database.legacy` | `false` | 连接指向既有系统的库时为 `true`：禁止结构同步与种子写入，只读既有表。要求同时 `auto_migrate: false`、`seed: false` |
-| `database.auto_migrate` | `true` | 启动即同步表结构；生产建议改显式迁移 |
+| `database.auto_migrate` | `true` | 启动即同步表结构；连接既有库必须为 false（结构由既有系统维护） |
 | `database.driver` | `sqlite` | 也可 `postgres` / `mysql`，字段名一致 |
 | `cache.driver` | `memory`（落盘 `data/cache.snapshot`） | 也可 `redis`；`fallback_to_memory` 生产应为 false |
 | `jwt.secret` | 开发用固定串 | 生产必须用 `JWT_SECRET` 注入 32 位以上随机串 |
@@ -356,7 +351,7 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 | `log.level` / `log.format` | `info` / `text` | 生产建议 json |
 
 - 密码、JWT 密钥、DSN 生产一律走环境变量，不进仓库。
-- 启动期就校验（`config.Validate`）：驱动名、必填项、生产环境的密钥长度、seed 开关、
+- 启动期就校验（`config.Validate`）：驱动名、必填项、生产环境的密钥长度、
   `cors_origins` 非空，以及几个时长/间隔不能为负（负值会在 `time.NewTicker` 里 panic）。
   失败就退出，而不是等到第一个请求才 500。
 - 新增配置项要同时改：结构体字段（带 `yaml` tag）+ 默认值 + 校验 + 本节表格；只加结构体字段等于给了个零值。
@@ -369,7 +364,7 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 - 注释写**为什么**，不写**是什么**。`// 返回列表` 没有信息量；
   `// 计数与取数分别构建查询：复用同一个 *gorm.DB 会让 Count 的 statement 残留到 Find 上` 才是。
 - 踩过的坑值得写进注释：它比文档更靠近代码，改代码的人一定会看到。
-- 命名用业务语言（`Note`、`OwnerID`），不要用技术缩写（`Nt`、`oid`）。
+- 命名用业务语言（`User`、`OwnerID`），不要用技术缩写（`Usr`、`oid`）。
 - 表名 `sys_` / `biz_` 前缀，和现有保持一致。既有库的表保持原名（`users` 不再加前缀）。
 
 ## 9. 运行与自检
@@ -395,7 +390,7 @@ task build               # 产物到 bin/app-server，版本号构建期注入
 `DATABASE_DRIVER=mysql` + `DATABASE_LEGACY=true` 等裸变量名（本机现在就是这样连的），
 或 `task dev -- --db=mysql` 读入库模板 `config.mysql.yaml` 并拉起容器。演示库的结构与数据
 在容器首次创建时由 `gowork.schema.sql` 与 `gowork.data.sql` 导入，且必须
-`database.legacy: true`：`auto_migrate` 与 `seed` 同时为 `false`，本服务不建表、不写种子。
+`auto_migrate: false`：本服务不建表，结构由既有系统维护。
 要回到初始演示数据，停掉容器后删掉 `.docker-data/mysql` 目录再启动即可。
 
 `--db=sqlite / --db=mysql / --db=pg` 只决定配置文件来源（默认与 `--db=sqlite` 读

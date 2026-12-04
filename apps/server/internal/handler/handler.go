@@ -5,8 +5,8 @@
 // 而不是「这件事该不该做」。
 //
 // 本包依赖 Fuego 的上下文类型，用到的是：取请求、取响应、取路径参数、读请求体。
-// 请求体走框架的绑定（c.Body()），查询参数走 gorilla/schema —— 后者是因为框架
-// 只按 OptionQuery* 生成文档、不做运行时解析。两条路都用同一个 validator 实例。
+// 请求体走框架的绑定（c.Body()）并交给 validator；查询参数目前没有消费方，
+// 接列表类接口时再按同一套 validator 约定补查询绑定。
 package handler
 
 import (
@@ -14,11 +14,9 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
-	"strconv"
 
 	"github.com/go-fuego/fuego"
 	"github.com/go-playground/validator/v10"
-	"github.com/gorilla/schema"
 
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/pkg/response"
@@ -40,21 +38,10 @@ func newValidator() *validator.Validate {
 
 // Validator 把本包的校验器交给 Fuego 复用（在 server 装配时注入）。
 //
-// 必须是同一个实例：Fuego 的 c.Body() 用它校验请求体，bindQuery 用它校验查询参数，
-// 文档的 schema 生成又读同一批 binding 标签——三者共用一个配置，才不会出现
-// 「文档要求 1~128 字、实际只校验非空」这种漂移。
+// 必须是同一个实例：Fuego 的 c.Body() 用它校验请求体，文档的 schema 生成又读
+// 同一批 binding 标签——共用一个配置，才不会出现「文档要求 1~128 字、实际只校验
+// 非空」这种漂移。将来接查询参数时也要走这同一个实例。
 func Validator() *validator.Validate { return validate }
-
-// queryDecoder 按 dto 上的 form 标签解析查询参数（嵌入的 PageQuery 一并处理）。
-var queryDecoder = newQueryDecoder()
-
-func newQueryDecoder() *schema.Decoder {
-	d := schema.NewDecoder()
-	d.SetAliasTag("form")
-	// 未知参数不报错：前端多带一个时间戳之类的参数不该变成 400。
-	d.IgnoreUnknownKeys(true)
-	return d
-}
 
 // readBody 读请求体：解码与校验都交给框架，错误翻成本项目的错误类型。
 //
@@ -100,30 +87,6 @@ func ensureJSONBody(r *http.Request) error {
 		return errs.BadRequest("请求体必须是 application/json")
 	}
 	return nil
-}
-
-// bindQuery 把查询参数解成 dst 并校验。
-func bindQuery(r *http.Request, dst any) error {
-	if err := queryDecoder.Decode(dst, r.URL.Query()); err != nil {
-		return errs.BadRequest(validationMessage(err))
-	}
-	if err := validate.Struct(dst); err != nil {
-		return errs.BadRequest(validationMessage(err))
-	}
-	return nil
-}
-
-// parseID 解析路径上的 id 参数。0 与非数字一律当参数错误，而不是去查一条不存在的记录：
-// 后者会返回 404，让人以为是数据没了。
-//
-// 位宽取 strconv.IntSize 而不是 64：在 32 位平台上 uint 装不下 2^32，
-// 直接强转会把 4294967297 截成 1，一次「查不存在的记录」变成「查到了别人的记录」。
-func parseID(raw string) (uint, error) {
-	id, err := strconv.ParseUint(raw, 10, strconv.IntSize)
-	if err != nil || id == 0 {
-		return 0, errs.BadRequest("无效的资源 ID")
-	}
-	return uint(id), nil
 }
 
 // validationMessage 把校验错误翻译成可定位的中文提示。

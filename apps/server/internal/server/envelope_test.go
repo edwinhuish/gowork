@@ -9,7 +9,6 @@ package server_test
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -121,62 +120,8 @@ func TestEnvelopeShape(t *testing.T) {
 		t.Error("登录响应里没有 expires_at")
 	}
 
-	// ---- 新建：201，但 message 与其它成功响应一致，仍是 ok ----
-	status, _, doc = call(t, srv, http.MethodPost, "/api/v1/notes",
-		`{"title":"envelope-guard","content":"hello"}`, token)
-	if status != http.StatusCreated {
-		t.Fatalf("新建的状态码 = %d，期望 201（由 OptionDefaultStatusCode 决定）", status)
-	}
-	assertKeys(t, doc, successKeys)
-	if doc["message"] != "ok" {
-		t.Errorf("新建的 message = %v，期望 ok（成功文案只有一种，状态码由路由选项表达）", doc["message"])
-	}
-	created, _ := doc["data"].(map[string]any)
-	noteID, _ := created["id"].(float64)
-	if noteID == 0 {
-		t.Fatal("新建响应里没有 id")
-	}
-
-	// ---- 分页：list 必须是数组而不是 null ----
-	status, _, doc = call(t, srv, http.MethodGet, "/api/v1/notes", "", token)
-	if status != http.StatusOK {
-		t.Fatalf("列表的状态码 = %d，期望 200", status)
-	}
-	assertKeys(t, doc, successKeys)
-	page, _ := doc["data"].(map[string]any)
-	if _, ok := page["list"].([]any); !ok {
-		t.Fatalf("分页的 list 不是数组: %#v", page["list"])
-	}
-	for _, k := range []string{"total", "page", "page_size"} {
-		if _, ok := page[k]; !ok {
-			t.Errorf("分页缺少字段 %q", k)
-		}
-	}
-
-	// ---- 详情：data 是业务结构体本身，不是再套一层信封 ----
-	path := fmt.Sprintf("/api/v1/notes/%.0f", noteID)
-	status, _, doc = call(t, srv, http.MethodGet, path, "", token)
-	if status != http.StatusOK {
-		t.Fatalf("详情的状态码 = %d，期望 200", status)
-	}
-	assertKeys(t, doc, successKeys)
-	item, _ := doc["data"].(map[string]any)
-	if item["title"] != "envelope-guard" {
-		t.Errorf("data.title = %v，期望 envelope-guard", item["title"])
-	}
-	if _, nested := item["data"]; nested {
-		t.Error("data 里又套了一层 data：说明被包裹了两次")
-	}
-
-	// ---- 404：错误信封不带 data ----
-	status, _, doc = call(t, srv, http.MethodGet, "/api/v1/notes/999999", "", token)
-	if status != http.StatusNotFound {
-		t.Fatalf("查询不存在的记录的状态码 = %d，期望 404", status)
-	}
-	assertKeys(t, doc, errorKeys)
-
 	// ---- 缺令牌 ----
-	status, _, doc = call(t, srv, http.MethodGet, "/api/v1/notes", "", "")
+	status, _, doc = call(t, srv, http.MethodGet, "/api/v1/users", "", "")
 	if status != http.StatusUnauthorized {
 		t.Fatalf("无令牌的状态码 = %d，期望 401", status)
 	}
@@ -189,16 +134,6 @@ func TestEnvelopeShape(t *testing.T) {
 	}
 	if _, ok := doc["data"].([]any); !ok {
 		t.Fatalf("账号目录的 data 不是数组: %#v", doc["data"])
-	}
-
-	// ---- 删除：data 是具名结构体 ----
-	status, _, doc = call(t, srv, http.MethodDelete, path, "", token)
-	if status != http.StatusOK {
-		t.Fatalf("删除的状态码 = %d，期望 200", status)
-	}
-	deleted, _ := doc["data"].(map[string]any)
-	if deleted["deleted"] != true {
-		t.Errorf("data.deleted = %v，期望 true", deleted["deleted"])
 	}
 }
 

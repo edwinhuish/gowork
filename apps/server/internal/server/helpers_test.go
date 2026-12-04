@@ -11,6 +11,8 @@ import (
 
 	"example.com/app/internal/bootstrap"
 	"example.com/app/internal/config"
+	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/role"
 	"example.com/app/internal/service"
 )
 
@@ -21,15 +23,14 @@ func sqliteDSN(t *testing.T) string {
 		filepath.Join(t.TempDir(), "app.db"))
 }
 
-// devConfigYAML 是开发环境的等价配置：SQLite + 内存缓存 + 种子管理员。
+// devConfigYAML 是开发环境的等价配置：SQLite + 内存缓存。种子逻辑已删除，
+// 测试账号由 createAccount 直接写库（见 newTestApp）。
 func devConfigYAML(t *testing.T) string {
 	t.Helper()
 	return fmt.Sprintf(`
 app:
   name: app
   env: dev
-  seed_admin_email: admin@example.com
-  seed_admin_password: admin123
 http:
   addr: ":0"
   mode: debug
@@ -38,7 +39,6 @@ database:
   dsn: %q
   log_level: silent
   auto_migrate: true
-  seed: true
 cache:
   driver: memory
   prefix: "test:"
@@ -53,15 +53,13 @@ jwt:
 `, sqliteDSN(t))
 }
 
-// prodConfigYAML 是生产环境的等价配置：隐藏文档路由、不建种子账号。
+// prodConfigYAML 是生产环境的等价配置：隐藏文档路由。
 func prodConfigYAML(t *testing.T) string {
 	t.Helper()
 	return fmt.Sprintf(`
 app:
   name: app
   env: prod
-  seed_admin_email: ""
-  seed_admin_password: ""
 http:
   addr: ":0"
   mode: release
@@ -72,7 +70,6 @@ database:
   dsn: %q
   log_level: silent
   auto_migrate: true
-  seed: false
 cache:
   driver: memory
   prefix: "test:"
@@ -86,6 +83,27 @@ jwt:
   secret: "prod-only-secret-0123456789abcdef"
   expire: 1
 `, sqliteDSN(t))
+}
+
+// createAccount 直接写库造一个账号。
+//
+// 本服务没有开放注册，种子逻辑也已删除：测试要账号就在装配后插一行，
+// 密码摘要走与生产相同的 scrypt 路径（见 passwordHash）。
+func createAccount(t *testing.T, app *bootstrap.App, email, password, role string) {
+	t.Helper()
+
+	u := &model.User{
+		ID:           "test-" + email,
+		Name:         "admin",
+		Email:        email,
+		PasswordHash: passwordHash(t, password),
+		Role:         role,
+		Status:       model.UserStatusActive,
+		AuthVersion:  1,
+	}
+	if err := app.DB.Create(u).Error; err != nil {
+		t.Fatalf("创建测试账号 %s: %v", email, err)
+	}
 }
 
 // newTestApp 装配一个真实应用（SQLite + 内存缓存）并把 *bootstrap.App 交出来，
@@ -108,6 +126,9 @@ func newTestApp(t *testing.T, cfgYAML string) (*httptest.Server, *bootstrap.App)
 		t.Fatalf("装配应用: %v", err)
 	}
 	t.Cleanup(app.Close)
+
+	// 每个用例标配一个管理员：大多数用例都要登录态，直接给。
+	createAccount(t, app, "admin@example.com", "admin123", role.Admin)
 
 	srv := httptest.NewServer(app.Server.Handler())
 	t.Cleanup(srv.Close)

@@ -66,7 +66,7 @@ func serialize(w http.ResponseWriter, r *http.Request, v any) error {
 
 // envelopeSuccessResponses 把文档里所有 2xx 响应的模型换成统一信封。
 //
-// 不改的话文档里 200 的 schema 会是 handler 的业务类型本身（例如 NoteItem），
+// 不改的话文档里 200 的 schema 会是 handler 的业务类型本身（例如 UserInfo），
 // 而真实响应外面还有 code / message / data / request_id 一层。
 func envelopeSuccessResponses(spec *openapi3.T) {
 	if spec == nil {

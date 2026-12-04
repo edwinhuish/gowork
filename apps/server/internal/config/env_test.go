@@ -19,7 +19,6 @@ http:
   shutdown_timeout: 10
 database:
   driver: sqlite
-  seed: true
   params:
     sslmode: disable
 cache:
@@ -35,7 +34,6 @@ func TestEnvOverridesEveryType(t *testing.T) {
 
 	t.Setenv("HTTP_ADDR", ":18080")                                      // string
 	t.Setenv("HTTP_SHUTDOWN_TIMEOUT", "30")                              // int
-	t.Setenv("DATABASE_SEED", "false")                                   // bool
 	t.Setenv("CACHE_MEMORY_PERSIST", "false")                            // *bool（三态开关）
 	t.Setenv("DATABASE_PORT", "5433")                                    // 配置文件里没有的键
 	t.Setenv("HTTP_CORS_ORIGINS", " https://a.test , https://b.test , ") // []string
@@ -50,9 +48,6 @@ func TestEnvOverridesEveryType(t *testing.T) {
 	}
 	if cfg.HTTP.ShutdownTimeout != 30 {
 		t.Errorf("http.shutdown_timeout = %d，期望 30", cfg.HTTP.ShutdownTimeout)
-	}
-	if cfg.Database.Seed {
-		t.Error("database.seed 仍为 true，期望被 DATABASE_SEED=false 覆盖")
 	}
 	if cfg.Cache.Memory.Persist == nil || *cfg.Cache.Memory.Persist {
 		t.Errorf("cache.memory.persist = %v，期望被覆盖成 false", cfg.Cache.Memory.Persist)

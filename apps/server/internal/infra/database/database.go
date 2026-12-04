@@ -35,7 +35,7 @@ func Open(cfg config.Database, log *slog.Logger) (*gorm.DB, error) {
 
 	gormCfg := &gorm.Config{
 		Logger: newGormLogger(log, cfg.LogLevel),
-		// 表名用单数更贴近业务实体：user / note。
+		// 表名用单数更贴近业务实体：user。
 		NamingStrategy: schema.NamingStrategy{SingularTable: true},
 		// 关闭 gorm 的默认事务包装：单条写入本来就在隐式事务里，
 		// 多一层显式事务会让 sqlite 的写锁持有时间变长。

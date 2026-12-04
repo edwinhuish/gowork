@@ -77,10 +77,10 @@ apps/server        apps/web
 
 ## 4. 一次请求的跨端链路
 
-以新建一条笔记（`POST /api/v1/notes`）为例：
+以一次登录（`POST /api/v1/auth/login`）为例：
 
-1. **前端**：页面调 `api/notes.ts` 的 `createNote` → `api/client.ts` 注入
-   `Authorization: Bearer` 与 `Content-Type` → `fetch('/api/v1/notes')`。
+1. **前端**：页面调 `api/auth.ts` 的 `login` → `api/client.ts` 注入
+   `Authorization: Bearer` 与 `Content-Type` → `fetch('/api/v1/auth/login')`。
 2. **代理**：开发期 Vite 把 `/api` 转发到 `127.0.0.1:8080`；部署期由网关转发。
 3. **中间件**：`RequestID` 生成/透传 `X-Request-ID`，`Recovery` 兜 panic，`AccessLog`
    记结构化日志，`BodyLimit` 给请求体设上限，`RequestTimeout` 给 ctx 加截止时间，
@@ -121,8 +121,8 @@ apps/server        apps/web
 5. 前端 `types` → `api/` → `pages/` → `router/` → `config/nav.ts`。
 6. 测试：后端至少覆盖 service 的校验分支；前端靠 `tsc` 兜住类型，交互密集的页面再补测试。
 
-示例模块 `Note` 就是这条链路的样板（`apps/server/internal/**/note*.go`、
-`apps/web/src/pages/notes`），替换或删除见 [`../README.md`](../README.md) 的占位替换清单。
+账号（`users` 表）就是这条链路的样板：model 定义列映射（不嵌入通用 Base）、
+repository 只接 ctx 与 *gorm.DB、service 依赖仓储接口、handler 只做绑定转发。
 
 ## 7. 文档地图
 

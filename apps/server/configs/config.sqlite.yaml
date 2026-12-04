@@ -1,4 +1,6 @@
 # 本地开发默认配置：SQLite + 内存缓存（落盘），零外部依赖即可启动。
+# 注意：全新空库没有任何账号，登录需要自行往 users 表插数据（或改用 --db=mysql
+# 连 gowork 演示库，账号来自既有库）。
 #
 # 想换外部服务不用改代码，只改这里；同目录的 .env（裸变量名，层级换下划线）
 # 会覆盖这里的同名字段，不存在则跳过：
@@ -9,9 +11,6 @@ app:
   # name 同时用作日志标识与默认缓存前缀。
   name: app
   env: dev
-  # 首次启动时创建的管理员账号；上线前务必改掉，生产环境请直接关掉 database.seed。
-  seed_admin_email: admin@example.com
-  seed_admin_password: admin123
 
 http:
   addr: ":8080"
@@ -31,7 +30,6 @@ database:
   max_idle: 4
   log_level: warn
   auto_migrate: true
-  seed: true
 
 cache:
   driver: memory

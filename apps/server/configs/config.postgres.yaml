@@ -4,8 +4,6 @@
 app:
   name: app
   env: dev
-  seed_admin_email: admin@example.com
-  seed_admin_password: admin123
 
 http:
   addr: ":8080"
@@ -28,7 +26,6 @@ database:
   max_idle: 10
   log_level: warn
   auto_migrate: true
-  seed: true
 
 cache:
   driver: redis

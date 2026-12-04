@@ -43,9 +43,11 @@ type App struct {
 //
 // 集中声明一次：结构同步、将来的备份与迁移都读同一份清单，
 // 分开写必然漏表——而漏表的表现是「第一次写入这张表时 no such table」。
+//
+// 只列「结构由本服务建」的表：连接既有库（auto_migrate=false）时这份清单不生效，
+// 表结构由既有系统维护。
 var models = []any{
 	&model.User{},
-	&model.Note{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -75,14 +77,13 @@ func New(cfg *config.Config, version string) (*App, error) {
 
 	// ---- 数据访问层 ----
 	userRepo := repository.NewUserRepository(db)
-	noteRepo := repository.NewNoteRepository(db)
 	// 跨仓储的写入走它：ctx 里带事务，仓储按 ctx 自动加入。
 	// 示例服务是单表写入，用不到；接业务时把 txs 传给需要多处落库的服务。
 	txs := repository.NewTxManager(db)
 	// 连接既有库时启动期真读一次：只 ping 通不代表表名、主键类型、列名都对得上。
 	// 这一步失败就退出，避免带着一个「连上了但查不出东西」的连接对外服务。
-	// config.Validate 已经保证 legacy=true 时 auto_migrate 与 seed 都是 false。
-	if cfg.Database.Legacy {
+	// auto_migrate=false 说明表结构不是本服务建的（既有库），值得做这次真实读验证。
+	if !cfg.Database.AutoMigrate {
 		// 用一个必然查不到的主键去读一次：只 ping 通不代表表名、主键类型、列名都对得上。
 		// 查得到或查不到都算连通，其余错误（表不存在、列不匹配）就让进程带错误退出。
 		if _, err := userRepo.FindByID(context.Background(), ""); err != nil &&
@@ -101,7 +102,6 @@ func New(cfg *config.Config, version string) (*App, error) {
 		MaxLoginFail: 5,
 	}, service.WithAuthLogger(log))
 
-	noteSvc := service.NewNoteService(noteRepo, service.WithNoteLogger(log))
 	userSvc := service.NewUserService(userRepo)
 
 	// ---- HTTP 层 ----
@@ -109,20 +109,11 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// 切 redis 之后多实例也共用一份。
 	httpServer := server.New(cfg, log, authSvc, c, server.Handlers{
 		Auth: handler.NewAuthHandler(authSvc),
-		Note: handler.NewNoteHandler(noteSvc),
 		User: handler.NewUserHandler(userSvc),
 	}, version)
 
 	app := &App{
 		Config: cfg, Server: httpServer, DB: db, Cache: c, Tx: txs, Log: log,
-	}
-
-	// 种子数据放在装配最后：它要往各表写数据，依赖上面全部就位。
-	if cfg.Database.Seed {
-		if err := app.seed(context.Background(), userRepo, authSvc); err != nil {
-			app.Close()
-			return nil, fmt.Errorf("初始化种子数据: %w", err)
-		}
 	}
 
 	return app, nil

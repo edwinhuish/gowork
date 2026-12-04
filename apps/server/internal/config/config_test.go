@@ -126,12 +126,6 @@ jwt:
 			wantErr: "dial_timeout",
 		},
 		{
-			name: "生产禁止种子账号",
-			yaml: strings.Replace(base, "  driver: sqlite",
-				"  driver: sqlite\n  seed: true", 1),
-			wantErr: "database.seed",
-		},
-		{
 			// 生产不允许继承「本地容器没有证书」的 disable 兜底。
 			name: "Postgres 生产必须显式声明 sslmode",
 			yaml: strings.Replace(base, "  driver: sqlite",

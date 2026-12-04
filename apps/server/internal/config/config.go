@@ -72,11 +72,6 @@ type App struct {
 	Name string `yaml:"name"`
 	// Env 取 dev | prod，影响若干启动期安全校验。
 	Env string `yaml:"env"`
-
-	// SeedAdminEmail / SeedAdminPassword 仅在 database.seed=true 时生效，
-	// 用于创建首个管理员账号。上线前务必改掉。
-	SeedAdminEmail    string `yaml:"seed_admin_email"`
-	SeedAdminPassword string `yaml:"seed_admin_password"`
 }
 
 // HTTP 是 HTTP 服务配置。
@@ -112,12 +107,7 @@ type Database struct {
 	MaxIdle     int  `yaml:"max_idle"`
 	MaxLifetime int  `yaml:"max_lifetime"` // 秒
 	AutoMigrate bool `yaml:"auto_migrate"`
-	Seed        bool `yaml:"seed"`
 
-	// Legacy 表示这个连接指向既有系统的库：表由那边维护，本服务只读一部分。
-	// 它不是一个「兼容层开关」，只改启动期行为：禁止结构同步与种子写入。
-	// 默认 false，模板自己的库不受影响。
-	Legacy bool `yaml:"legacy"`
 	// LogLevel 取 silent | error | warn | info，默认 warn（只打慢查询与错误）。
 	LogLevel string `yaml:"log_level"`
 
@@ -240,13 +230,6 @@ func (c *Config) applyDefaults() {
 	// 归一化后再判断：写成 "Prod" / " prod" 会绕过全部生产校验（fail-open），
 	// 而那种写法在环境变量里太容易出现了。
 	c.App.Env = strings.ToLower(strings.TrimSpace(c.App.Env))
-	if c.App.SeedAdminEmail == "" {
-		c.App.SeedAdminEmail = "admin@example.com"
-	}
-	if c.App.SeedAdminPassword == "" {
-		c.App.SeedAdminPassword = "admin123"
-	}
-
 	if c.HTTP.Addr == "" {
 		c.HTTP.Addr = ":8080"
 	}
@@ -486,19 +469,6 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("cache.redis.dial_timeout 不能为负（0 表示取默认值）")
 	}
 
-	// 旧库整体交给既有系统维护：这两个开关同时打开时，后果不是「多建一张表」，
-	// 而是在别人的 233 张真实表上做 DDL 并插种子数据。宁可拒绝启动，也不做这件无法撤销的事。
-	if c.Database.Legacy {
-		if c.Database.AutoMigrate {
-			return fmt.Errorf("database.legacy=true 时必须关闭 database.auto_migrate：" +
-				"旧库结构由既有系统维护，本服务不建表、不改表")
-		}
-		if c.Database.Seed {
-			return fmt.Errorf("database.legacy=true 时必须关闭 database.seed：" +
-				"种子数据会写进既有系统的真实表")
-		}
-	}
-
 	// 只认两个值：未知取值意味着下面所有生产校验都不会执行，
 	// 而「env 写错了所以生产校验没生效」是最不该靠运气的事。
 	switch c.App.Env {
@@ -510,9 +480,6 @@ func (c *Config) Validate() error {
 	if c.IsProd() {
 		if len(c.JWT.Secret) < 32 {
 			return fmt.Errorf("生产环境 jwt.secret 至少 32 位")
-		}
-		if c.Database.Seed {
-			return fmt.Errorf("生产环境必须关闭 database.seed")
 		}
 		if c.Cache.FallbackToMemory {
 			return fmt.Errorf("生产环境必须关闭 cache.fallback_to_memory：" +

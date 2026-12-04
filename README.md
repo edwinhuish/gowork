@@ -13,10 +13,6 @@ Go 后端 + React 管理端的 monorepo 模板：分层清晰、零依赖即可�
 | 接口字段 / 错误码（跨端） | [`docs/contracts/api.md`](docs/contracts/api.md) |
 | 想看全局 | [`docs/architecture.md`](docs/architecture.md) 与 [`AGENTS.md`](AGENTS.md) |
 
-> 仓库里带了一个示例模块 `Note`（`apps/server/internal/**/note*.go` 与前端 `pages/notes`），
-> 它的唯一作用是让每条链路都有可运行的样板。接真实业务时按
-> [「占位内容」](#占位内容替换清单) 一节替换或删除。
-
 ## 开始用这个模板
 
 这是一个 GitHub template repository，三种起步方式选一种：
@@ -65,18 +61,16 @@ task server:dev              # 后端 :8080（air 热重载）—— 另开一�
 需要传参数的放进 `--` 之后：`task install -- --ci`、`task server:dev -- --db=pg --once`。
 参数原样交给子项目，根不校验内容（详见「命令与参数」）。
 
-打开 <http://localhost:5173>，登录账号来自 `users` 表：SQLite 档由种子创建
-（`app.seed_admin_email` / `app.seed_admin_password`）；演示库档用 GoodJob 开发环境的
-既有账号，口令与 GoodJob 开发库一致。演示库是 `database.legacy: true`：**不建表、不写种子**，
-表结构与数据都按 `apps/server/gowork.schema.sql` / `gowork.data.sql` 初始化。
+打开 <http://localhost:5173>，登录账号来自 `users` 表：SQLite 档是全新空库、没有任何账号
+（自行往 users 表插一行，或改用 `--db=mysql` 连 gowork 演示库）；演示库档用 GoodJob
+开发环境的既有账号，口令与 GoodJob 开发库一致。演示库是既有结构，`auto_migrate: false`：
+**不建表**，表结构与数据都按 `apps/server/gowork.schema.sql` / `gowork.data.sql` 初始化。
 
 服务启动时读工作目录下的 `apps/server/.env`（godotenv，不存在则跳过），其值覆盖
 `configs/config.yaml` 的同名字段（变量名 = yaml 路径大写，`DATABASE_DRIVER`、`JWT_SECRET`…，
 详见「存储」一节）。`config.yaml` 本身是本地副本（已在 `.gitignore` 里）；
-换机器只要端口、账号不同就改这份或 `.env`，不改入库模板。两个建表开关只在非 legacy 库上生效：
-
-- `database.auto_migrate`：启动时同步表结构（骨架期用，生产建议改显式迁移脚本）
-- `database.seed`：写入 `app.seed_admin_email` 那个账号（**生产必须为 false**，`config.Validate` 会直接拒绝启动）
+换机器只要端口、账号不同就改这份或 `.env`，不改入库模板。建表开关只有 `auto_migrate` 一个：
+只有它为 true 时启动才同步表结构；连接既有库必须保持 false。
 
 想推倒重来（重建演示库：数据目录清空后容器会重新执行两份 sql）：
 
@@ -98,7 +92,7 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   │   ├── cmd/server/           入口：解析参数 → 装配 → 启停
 │   │   ├── configs/              配置模板（config.yaml 本地副本 / sqlite / mysql / postgres）
 │   │   ├── internal/
-│   │   │   ├── bootstrap/        依赖装配、种子数据
+│   │   │   ├── bootstrap/        依赖装配
 │   │   │   ├── config/           配置加载（godotenv 读 .env、viper 读 yaml、环境变量覆盖）、默认值、校验
 │   │   │   ├── dto/              请求/响应契约（不依赖 model）
 │   │   │   ├── handler/          HTTP 适配层
@@ -449,30 +443,12 @@ Vite 的 proxy target，二选一，不要两边都改）。
 | `example.com/app` | `apps/server/go.mod` 与所有 import | 你的模块路径（如 `github.com/you/project`） |
 | `app` / `App` | `configs/*.yaml` 的 `app.name`（**它同时决定环境变量前缀**，`orders` → `ORDERS_*`）、缓存前缀、`index.html` 标题、`AppLayout` 里的品牌名 | 项目名 |
 | `app-server` | `apps/server/Taskfile.yml`、`Dockerfile`、`main.go` 的 `-version` 输出、`.github/workflows/release.yml` 的 `APP_NAME` | 二进制名 |
-| `admin@example.com` / `admin123` | `configs/config.yaml` 的 `app.seed_admin_email` / `app.seed_admin_password` | 初始管理员账号（邮箱即登录标识） |
+| `admin@example.com` / `admin123` | `apps/server/internal/server/helpers_test.go`（`createAccount`） | 测试账号（邮箱即登录标识） |
 | `app_token` | `apps/web/src/constants/index.ts` | 前端令牌键（换项目名时一起换） |
 | `app-web` | `apps/web/package.json` 的 `name` | 前端包名 |
 | `app-postgres` / `app-mysql` / `app-redis` | `apps/server/docker-compose.yml` | 容器名与库名 |
 | `0.1.0` | `VERSION.txt`、`apps/web/package.json` | 起始版本 |
 | `https://app.example.com` | `configs/*.yaml` 的 `http.cors_origins`（生产用 `HTTP_CORS_ORIGINS` 注入） | 你的域名 |
-| `biz_note` / `Note` / `/notes` | 示例模块（见下） | 真实业务实体 |
-
-示例模块要整体删除时，按这条链路清一遍（删完 `go build ./...` 会告诉你漏了哪里）：
-
-```
-apps/server/internal/model/note.go
-apps/server/internal/dto/note.go
-apps/server/internal/repository/note.go
-apps/server/internal/service/note.go
-apps/server/internal/handler/note.go
-apps/server/internal/bootstrap/app.go        # models 清单 + 装配 + Handlers
-apps/server/internal/server/router.go        # 路由组
-apps/web/src/types/index.ts              # NoteItem
-apps/web/src/api/notes.ts                # 整个文件
-apps/web/src/pages/notes/                # 整个目录
-apps/web/src/router/index.tsx            # 路由
-apps/web/src/config/nav.ts               # 菜单项
-```
 
 ## 安装 task
 

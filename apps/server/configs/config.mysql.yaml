@@ -26,10 +26,8 @@ database:
   max_open: 20
   max_idle: 10
   log_level: warn
-  # 连接既有演示库：结构由那边维护，本服务不建表、不写种子。
-  legacy: true
+  # 连接既有演示库：结构由那边维护，本服务不建表。
   auto_migrate: false
-  seed: false
 
 cache:
   driver: redis

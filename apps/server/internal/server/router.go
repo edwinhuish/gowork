@@ -29,7 +29,6 @@ import (
 // 而 map 要等到运行到那条路由才发现是 nil。
 type Handlers struct {
 	Auth *handler.AuthHandler
-	Note *handler.NoteHandler
 	User *handler.UserHandler
 }
 
@@ -73,7 +72,7 @@ func New(
 ) *Server {
 	fg := newFuegoServer(cfg, log, version)
 
-	registerRoutes(fg, log, h, auth, limiter, cfg.Database.Legacy)
+	registerRoutes(fg, log, h, auth, limiter)
 
 	// 文档路由最后注册：它自己也是两条路由，先注册会让它们排在业务路由之前，
 	// 出问题时不容易判断「文档是不是把业务路由盖住了」。
@@ -191,7 +190,7 @@ func docsEnabled(cfg *config.Config) bool {
 // 两者都靠这一处集中表达，而不是散在 handler 里。
 func registerRoutes(
 	s *fuego.Server, log *slog.Logger, h Handlers, auth service.AuthService,
-	limiter middleware.Limiter, legacy bool,
+	limiter middleware.Limiter,
 ) {
 	// 需要登录的路由统一带：鉴权中间件、文档里的 security、以及最常见的失败码。
 	// 加同类接口时复用 secured，别自己拼 OptionMiddleware —— 漏挂不会报错。
@@ -240,62 +239,8 @@ func registerRoutes(
 		slices.Concat(doc("logout", "登出并失效当前会话", "auth"), secured)...,
 	)
 
-	// 示例资源只在模板自己的库里注册。
-	//
-	// 连接既有库时 biz_note 不存在：照常注册的话，每次请求都变成 500
-	// 「Table doesn't exist」——错误码本身没错，错在把一个纯示例资源挂到了
-	// 一套没有它的库上。不注册，它就是一个诚实的 404。
-	if !legacy {
-		registerNoteRoutes(s, h, secured)
-	}
-
 	fuego.Get(s, "/api/v1/users", h.User.List,
 		slices.Concat(doc("listUsers", "账号目录（仅管理员）", "user"), adminOnly)...,
-	)
-}
-
-// registerNoteRoutes 注册示例资源 note 的全部路由。
-//
-// 单独拆出来是为了让「这批路由可以被整体跳过」这件事在调用处一眼可见，
-// 而不是在一长串注册里夹一个 if。
-func registerNoteRoutes(s *fuego.Server, h Handlers, secured []fuego.RouteOption) {
-	fuego.Get(s, "/api/v1/notes", h.Note.List,
-		slices.Concat(
-			doc("listNotes", "分页查询示例记录", "note"),
-			secured,
-			[]fuego.RouteOption{
-				fuego.OptionQueryInt("page", "页码，从 1 开始；非数字或小于 1 均归 1"),
-				fuego.OptionQueryInt("page_size", "每页条数，默认 20；非数字归默认，超过 200 截断"),
-				fuego.OptionQuery("keyword", "标题关键字，空表示不过滤；按字面包含匹配，% 与 _ 不是通配符"),
-				fuego.OptionQueryInt("owner_id", "按创建者筛选，0 表示不过滤；非管理员只能看到自己的记录"),
-			},
-		)...,
-	)
-
-	// 新建不需要任何额外的响应包装：信封由序列化钩子统一加（见 envelope.go），
-	// 201 由 OptionDefaultStatusCode 单独表达（状态码属于 HTTP 语义，文案不属于）。
-	fuego.Post(s, "/api/v1/notes", h.Note.Create,
-		slices.Concat(
-			doc("createNote", "新建示例记录", "note"),
-			[]fuego.RouteOption{fuego.OptionDefaultStatusCode(http.StatusCreated)},
-			secured,
-			errorResponses(http.StatusConflict),
-		)...,
-	)
-
-	fuego.Get(s, "/api/v1/notes/{id}", h.Note.Get,
-		slices.Concat(doc("getNote", "按 ID 查询示例记录", "note"), secured,
-			errorResponses(http.StatusNotFound))...,
-	)
-
-	fuego.Put(s, "/api/v1/notes/{id}", h.Note.Update,
-		slices.Concat(doc("updateNote", "更新示例记录（可选乐观锁）", "note"), secured,
-			errorResponses(http.StatusNotFound, http.StatusConflict))...,
-	)
-
-	fuego.Delete(s, "/api/v1/notes/{id}", h.Note.Delete,
-		slices.Concat(doc("deleteNote", "软删除示例记录", "note"), secured,
-			errorResponses(http.StatusNotFound))...,
 	)
 }
 
