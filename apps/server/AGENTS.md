@@ -28,6 +28,9 @@
   改名前先确认调用方。
 - 本端开发环境需要的容器由本端自己负责：编排文件是 `deploy/docker-compose.yml`，
   由 `dev -- --db=pg` / `dev -- --db=mysql` 在使用前拉起。不要指望仓库根去启动容器。
+- **本目录是可运行样板，不是最终业务形状。** 接真实业务时，凡是与既有系统的库结构、
+  字段名、响应形状冲突的实现细节，以那套既有契约为准；不要为了「模板干净」去动既有数据
+  或既有前端。框架层面的分层与约束要守，业务形状不迁就模板。
 
 ## 1. 对外接口约定
 
@@ -36,6 +39,7 @@
 | 项 | 约定 |
 |---|---|
 | 前缀 | 业务接口一律挂在 `/api/v1` 下 |
+| 插件路由 | `/api/v1/x/<plugin>/...`；`x` 是保留段，核心资源不得占用。只注册 manifest 声明过的路径，未启用 / 未安装 / 已隔离一律 `40401` |
 | 方法 | 只用 `GET` / `POST` / `PUT` / `DELETE` |
 | 鉴权头 | `Authorization: Bearer <token>`；缺失或失效返回 401 |
 | 请求 ID | 中间件生成或透传，响应头 `X-Request-ID` 与响应体 `request_id` 一致 |
@@ -132,6 +136,7 @@ OpenAPI 文档由路由注册同一处生成，不手写 yaml、不提交静态�
 | 加接口参数、响应字段 | `internal/dto` | 直接改 model 的 json tag |
 | 加路由 / 中间件 | `internal/server` | handler 里拼状态码 |
 | 加连接、缓存、日志实现 | `internal/infra` | service 里 new 客户端 |
+| 加插件宿主能力（加载、桥接、沙箱） | `internal/plugin` | 让插件直接拿 `*gorm.DB` 或 import `service` |
 
 依赖方向只能从上往下：
 
@@ -139,6 +144,10 @@ OpenAPI 文档由路由注册同一处生成，不手写 yaml、不提交静态�
 handler ──> service ──> repository ──> model
               │             │
               └──> infra    └──> pkg（errs / response / dialect / role，叶子包）
+
+router ──> plugin.Host（唯一接触点：挂 /x/ 路由）
+plugin ──> manifest / registry / builder / engine / node / bridge / static / sandbox
+   └──> infra（logger、cache）、pkg/errs；不认识 service / repository / model
 ```
 
 `pkg` 里放的是**被多个层共用、又不属于任何一层**的纯判断与常量。角色就是这种：
@@ -217,7 +226,35 @@ handler ──> service ──> repository ──> model
 
 本目录只有 Go 服务：页面、请求封装、前端构建都不在这里，也不为了迁就某个消费方在服务端加展示逻辑。
 
-## 5. 数据与存储约定
+## 5. 插件
+
+插件是**编译期之外**的能力单元：新增能力不重编主程序，单个插件崩溃或卡死不拖垮核心。
+完整设计（manifest、权限串、`public/` 静态路由、生命周期、测试清单）在
+[`docs/plugins.md`](docs/plugins.md)；本节只写「加插件时代码该放哪、不能碰什么」。
+
+- 命名统一用**插件 / plugin**（`internal/plugin`、`plugin.json`），
+  不用「扩展 / extension / addon / module / capability」这些别名。
+- 只有一个分类维度：`runtime` = `default`（默认，宿主进程内）/ `nodejs`（Node 子进程）。
+  **取值里不出现引擎名**——插件对引擎无感，将来换 quickjs-go manifest 不用改。
+- **「有没有代码」只由 `entry` 决定**：`entry` 为空即静态插件（`actions` 必须为空，
+  `routes` 可选；只有 `public/` 静态资源也是合法插件，无须声明 `routes`）；`entry` 非空时
+  `runtime` 决定走内嵌引擎还是 Node 子进程。`runtime: nodejs` 缺 `entry` 直接拒绝加载。
+- **`default` 的引擎藏在 `internal/plugin/engine` 之后**：`*goja.Runtime`、`*goja.Value`
+  不得越过该包边界，`bridge` 只认 `engine.VM` 接口。换引擎只改这一层（加 build tag）。
+- **不做运行期引擎探测**：不要让 goja 自己判断哪段代码需要 Node 再转过去——跨引擎传不过
+  闭包与句柄，只能整体序列化，且结果不可复现。执行体由 `runtime` 与 `entry` 在加载时定死。
+- **`nodejs` 是显式豁免**：默认构建与部署都不需要 Node；portable 产物不含 Node，声明了
+  `runtime: nodejs` 的插件在那里 `degraded`，核心与其他插件照常。见 `docs/plugins.md` 第 12 节。
+- 插件路由固定在 `/api/v1/x/<plugin>/...`；`x` 保留，核心资源不得占用。
+- **插件拿不到数据库**：它只能调用 `bootstrap` 里注册的动作。`internal/plugin` 不 import
+  `service` / `repository` / `model`，`service` 也不 import `plugin`。
+- 插件不自己写 JSON、不挑状态码：返回业务数据，信封与码表仍由 `envelope` / `errs` 统一生成。
+- 未启用、未安装、已隔离的插件路由一律 `40401`，不要用 403 暴露内部管理状态。
+- 包内只约定一个资源目录：`public/` 自动挂到 `/api/v1/x/<plugin>/public/` 且不走信封，
+  **直接可读**——不需要声明 `routes`，也不需要插件有 `entry`；插件自己的模板、提示词等资源
+  由作者自行处理，宿主不开私有只读目录，也不许另开静态目录。
+
+## 6. 数据与存储约定
 
 | 主题 | 约定 |
 |---|---|
@@ -233,7 +270,7 @@ handler ──> service ──> repository ──> model
 「换存储不改代码」是这个工程的前提：`database.driver` 改成 `postgres` / `mysql` / `sqlite`，
 `cache.driver` 改成 `redis` / `memory`，业务层零改动。改完至少跑一次 `task test`，再接真实库验证。
 
-## 6. 配置与密钥
+## 7. 配置与密钥
 
 优先级：**配置文件 < 环境变量**，生产模板 `configs/config.prod.yaml`。
 
@@ -263,6 +300,10 @@ handler ──> service ──> repository ──> model
 | `database.driver` | `sqlite` | 也可 `postgres` / `mysql`，字段名一致 |
 | `cache.driver` | `memory`（落盘 `data/cache.snapshot`） | 也可 `redis`；`fallback_to_memory` 生产应为 false |
 | `jwt.secret` | 开发用固定串 | 生产必须用 `APP_JWT_SECRET` 注入 32 位以上随机串 |
+| `plugins.dir` | `data/plugins` | 插件安装目录；`data/` 已被忽略，不要为此新增忽略规则 |
+| `plugins.enabled` | 空 | 空 = 加载目录下全部（仅非生产）；生产必须显式列出白名单 |
+| `plugins.watch` | 非生产 `true` | 热重载开关；生产必须 `false` |
+| `plugins.node.binary` | `node` | 仅 `runtime: nodejs` 的插件使用；缺失时这些插件 `degraded`，核心与其他插件不受影响 |
 | `log.level` / `log.format` | `info` / `text` | 生产建议 json |
 
 - 密码、JWT 密钥、DSN 生产一律走环境变量，不进仓库。
@@ -272,7 +313,7 @@ handler ──> service ──> repository ──> model
 - 新增配置项要同时改：结构体字段（带 `yaml` tag）+ 默认值 + 校验 + 本节表格；只加结构体字段等于给了个零值。
   环境变量出口由 `yaml` tag 自动推导，不用再登记一次——但 tag 写错，变量名就会跟着错。
 
-## 7. 注释与命名
+## 8. 注释与命名
 
 - 注释写**为什么**，不写**是什么**。`// 返回列表` 没有信息量；
   `// 计数与取数分别构建查询：复用同一个 *gorm.DB 会让 Count 的 statement 残留到 Find 上` 才是。
@@ -280,7 +321,7 @@ handler ──> service ──> repository ──> model
 - 命名用业务语言（`Note`、`OwnerID`），不要用技术缩写（`Nt`、`oid`）。
 - 表名 `sys_` / `biz_` 前缀，和现有保持一致。
 
-## 8. 运行与自检
+## 9. 运行与自检
 
 在本目录执行（不必依赖仓库根的入口）：
 
@@ -320,15 +361,18 @@ docker rm -f probe-redis
 改动后的连带检查：
 
 - 动了线格式（前缀、响应体、码表、分页字段）→ 更新第 1 节，并在提交信息里点名；
-- 动了配置项 / 环境变量名 → 更新第 6 节的表；
+- 动了配置项 / 环境变量名 → 更新第 7 节的表；
+- 动了插件 manifest 字段、权限串、路由段 → 更新 `docs/plugins.md` 与第 1 节的插件路由那一行；
 - 动了 `Taskfile.yml` 的任务名 → 确认第 0 节列出的名字还在（外部编排按名调用）。
 
-## 9. 不要做的事
+## 10. 不要做的事
 
 - 不要把业务逻辑写进 `middleware`（它只做横切，不认识任何实体）。
 - 不要在 handler 里直接调 repository（绕过 service 等于绕过业务校验）。
 - 不要在 `internal/pkg` 里加与项目相关的类型（那等于把业务下沉到叶子包）。
 - 不要为了「以后可能用到」预留没有调用方的抽象；有第二个调用方时再抽。
 - 不要新增第二套错误处理 / 响应格式 / 日志库；先用现有的。
+- 不要把数据库句柄、`service` 或 `repository` 交给插件；动作是唯一的调用面。
+- 不要为了让脚手架「保持纯净」而改写既有系统的库结构或响应形状——以既有契约为准。
 - 不要 import 仓库根或其他子项目的代码，也不要读它们的文件当配置（对外只走 HTTP）。
 - 不要让本目录的构建依赖目录之外的某个文件或变量：单独拷出去必须还能 `task install && task build`。
