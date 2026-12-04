@@ -94,7 +94,7 @@ rm -f apps/server/data/cache.snapshot   # 登录态与限流计数的落盘快�
 │   │   │   ├── repository/       数据访问（接口 + gorm 实现）
 │   │   │   ├── server/           Fuego 引擎、路由表、middleware、OpenAPI 生成
 │   │   │   └── service/          业务规则、事务、模型↔契约互转
-│   │   ├── deployments/          本端开发环境用的容器（PostgreSQL / MySQL / Redis）
+│   │   ├── deploy/               本端开发环境用的容器（PostgreSQL / MySQL / Redis）
 │   │   ├── .air.toml             热重载配置
 │   │   ├── Dockerfile            多阶段构建
 │   │   └── Taskfile.yml          后端任务
@@ -138,7 +138,7 @@ rm -f apps/server/data/cache.snapshot   # 登录态与限流计数的落盘快�
 | 跑一次就退、不热重载 | `task server:dev -- --once` |
 | 停掉上面拉起的容器 | `task server:dev -- --down`（数据卷保留） |
 
-容器属于**后端自己的开发环境**：编排文件在 `apps/server/deployments/docker-compose.yml`，
+容器属于**后端自己的开发环境**：编排文件在 `apps/server/deploy/docker-compose.yml`，
 由后端 `dev` 的 `--db=pg` / `--db=mysql` 负责启动，根目录不再有统一的 `infra:up` / `infra:down`
 ——哪个端需要什么容器，由那个端的 dev 命令自己管。
 
@@ -371,7 +371,7 @@ Vite 的 proxy target，二选一，不要两边都改）。
 2. 把新服务拷成 `apps/server`。换目录名要同步本文与 `docs/architecture.md` 里的路径引用，
    以及 `.gitignore` 里按目录名匹配的 `data/`、`configs/config.local.yaml`（确认仍覆盖新路径）。
    新工程要额外容器时，把自己的 compose 文件放在自己的目录里，由自己的 `dev` 负责拉起
-   （现有后端就是这样做的：`apps/server/deployments/docker-compose.yml`）。
+   （现有后端就是这样做的：`apps/server/deploy/docker-compose.yml`）。
 3. 补 `apps/server/Taskfile.yml`，任务名对上统一入口（定义哪个就派发哪个，没定义就跳过）：
 
    | 任务 | 根里由谁调用 |
@@ -426,7 +426,7 @@ Vite 的 proxy target，二选一，不要两边都改）。
 | `admin` / `admin123` | `configs/config.yaml` 的 `app.seed_admin_*` | 初始管理员账号 |
 | `app_token` | `apps/web/src/constants/index.ts` | 前端令牌键（换项目名时一起换） |
 | `app-web` | `apps/web/package.json` 的 `name` | 前端包名 |
-| `app-postgres` / `app-mysql` / `app-redis` | `apps/server/deployments/docker-compose.yml` | 容器名与库名 |
+| `app-postgres` / `app-mysql` / `app-redis` | `apps/server/deploy/docker-compose.yml` | 容器名与库名 |
 | `0.1.0` | `VERSION.txt`、`apps/web/package.json` | 起始版本 |
 | `https://app.example.com` | `configs/config.prod.yaml` 的 CORS | 你的域名 |
 | `biz_note` / `Note` / `/notes` | 示例模块（见下） | 真实业务实体 |
