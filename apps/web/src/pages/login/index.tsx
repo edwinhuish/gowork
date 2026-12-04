@@ -6,7 +6,7 @@ import { App as AntApp, Button, Card, Form, Input, Typography } from 'antd'
 import { useAuth } from '@/providers/auth'
 
 interface LoginFormValues {
-  username: string
+  email: string
   password: string
 }
 
@@ -26,7 +26,7 @@ export function LoginPage() {
   const onFinish = async (values: LoginFormValues) => {
     setSubmitting(true)
     try {
-      await login(values.username, values.password)
+      await login(values.email, values.password)
 
       // 被弹回登录页时记住原地址，登进来直接回原处，而不是一律回首页。
       const from = (location.state as { from?: string } | null)?.from
@@ -55,11 +55,14 @@ export function LoginPage() {
 
         <Form<LoginFormValues> layout="vertical" onFinish={onFinish} requiredMark={false}>
           <Form.Item
-            name="username"
-            label="账号"
-            rules={[{ required: true, message: '请输入账号' }]}
+            name="email"
+            label="邮箱"
+            rules={[
+              { required: true, message: '请输入邮箱' },
+              { type: 'email', message: '邮箱格式不正确' },
+            ]}
           >
-            <Input prefix={<UserOutlined />} placeholder="账号" autoComplete="username" />
+            <Input prefix={<UserOutlined />} placeholder="邮箱" autoComplete="username" />
           </Form.Item>
           <Form.Item
             name="password"
@@ -78,7 +81,7 @@ export function LoginPage() {
         </Form>
 
         <Typography.Paragraph type="secondary" style={{ margin: '16px 0 0', fontSize: 12 }}>
-          开发环境默认账号 admin / admin123，见 apps/server/configs/config.yaml。
+          开发环境默认账号 admin@example.com / admin123，见 apps/server/configs/config.yaml。
         </Typography.Paragraph>
       </Card>
     </div>

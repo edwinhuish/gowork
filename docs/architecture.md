@@ -11,7 +11,8 @@
 │   ├── server/            Go 服务（Fuego + gorm）
 │   │   ├── AGENTS.md      后端规范正本
 │   │   ├── docs/          端内专项规范（现有：plugins.md 插件体系）
-│   │   └── deploy/        本端开发环境用的容器（docker compose）
+│   │   ├── docker-compose.yml  本端开发容器（postgres / mysql / redis，按需拉起）
+│   │   └── gowork.*.sql        演示库 gowork 的 schema / data 导出（容器 initdb 只读挂载）
 │   └── web/               React 管理端（Vite + TS + antd）
 │       └── AGENTS.md      前端规范正本
 ├── docs/

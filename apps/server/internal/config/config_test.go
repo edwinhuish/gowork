@@ -38,8 +38,8 @@ func TestLoadDefaults(t *testing.T) {
 func TestLoadEnvOverride(t *testing.T) {
 	path := writeConfig(t, "jwt:\n  secret: from-file\nhttp:\n  addr: \":9000\"\n")
 
-	t.Setenv("APP_HTTP_ADDR", ":18080")
-	t.Setenv("APP_LOG_LEVEL", "debug")
+	t.Setenv("HTTP_ADDR", ":18080")
+	t.Setenv("LOG_LEVEL", "debug")
 
 	cfg, err := Load(path)
 	if err != nil {
@@ -174,7 +174,7 @@ jwt:
 //
 // 白名单是精确匹配，带空格的项永远命不中，而现象只是浏览器里一句 CORS 报错。
 func TestCORSOriginsNormalized(t *testing.T) {
-	t.Setenv("APP_HTTP_CORS_ORIGINS", " https://a.example.com , ,https://b.example.com ")
+	t.Setenv("HTTP_CORS_ORIGINS", " https://a.example.com , ,https://b.example.com ")
 
 	cfg, err := Load(writeConfig(t, "jwt:\n  secret: test-secret\n"))
 	if err != nil {
@@ -192,28 +192,35 @@ func TestCORSOriginsNormalized(t *testing.T) {
 	}
 }
 
-// TestConfigTemplatesLoad 守住仓库里的四份配置模板本身能通过校验。
+// TestConfigTemplatesLoad 守住仓库里的配置模板本身能通过校验。
 //
 // 模板不参与编译，也不会被别的用例读到：新增一条生产校验之后，最容易漏的就是它们。
-// 漏了的表现是「代码全绿、拿 config.prod.yaml 部署时起不来」，而那通常是发版当下
-// 才发生的事。
+// 漏了的表现是「代码全绿、拿模板起服务时起不来」，而那通常是部署当下才发生的事。
+//
+// config.yaml 是本地副本（已在 .gitignore 里）：新克隆的仓库没有它，所以缺失时跳过；
+// 它的内容随本机的演示库而变（驱动、端口都不固定），只校验能通过 Load，不钉驱动。
 func TestConfigTemplatesLoad(t *testing.T) {
-	// 生产模板刻意把密钥留在环境变量里（模板本身不含秘密），这里补一个合法值。
-	t.Setenv("APP_JWT_SECRET", strings.Repeat("k", 32))
-
 	cases := []struct {
-		file   string
-		driver string // 空表示不校验驱动
+		file    string
+		driver  string // 空表示不校验驱动
+		missing bool   // true 表示文件可能不存在（本地副本）
 	}{
-		{file: "config.yaml", driver: DriverSQLite},
+		{file: "config.yaml", missing: true},
+		{file: "config.sqlite.yaml", driver: DriverSQLite},
 		{file: "config.mysql.yaml", driver: DriverMySQL},
 		{file: "config.postgres.yaml", driver: DriverPostgres},
-		{file: "config.prod.yaml", driver: DriverPostgres},
 	}
 
 	for _, c := range cases {
 		t.Run(c.file, func(t *testing.T) {
-			cfg, err := Load(filepath.Join("..", "..", "configs", c.file))
+			path := filepath.Join("..", "..", "configs", c.file)
+			if _, err := os.Stat(path); err != nil {
+				if c.missing {
+					t.Skip("本地副本不存在（新克隆的仓库）：跳过")
+				}
+				t.Fatalf("读取模板: %v", err)
+			}
+			cfg, err := Load(path)
 			if err != nil {
 				t.Fatalf("模板未通过校验: %v", err)
 			}

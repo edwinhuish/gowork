@@ -1,10 +1,10 @@
 # PostgreSQL + Redis 的本地联调配置。
 #
-# 启动：task dev -- --db=pg（这条命令自己拉起 deploy/docker-compose.yml 里的 postgres 与 redis）
+# 启动：task dev -- --db=pg（这条命令自己拉起本目录 docker-compose.yml 里的 postgres 与 redis）
 app:
   name: app
   env: dev
-  seed_admin_username: admin
+  seed_admin_email: admin@example.com
   seed_admin_password: admin123
 
 http:

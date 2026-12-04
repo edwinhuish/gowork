@@ -1,0 +1,10 @@
+# 本地配置：由 config.mysql.yaml 复制而来，连接本机的演示库 goodwork。
+# 不同机器的端口与账号不同，所以只留在本地，不入库。
+configs/config.yaml
+
+# 环境配置文件
+.env
+
+# 容器数据目录（docker-compose 的 bind mount）：mysql / pg / redis 的落盘数据，
+# 点前缀让 Go 工具链遍历 ./... 时直接跳过。
+.docker-data

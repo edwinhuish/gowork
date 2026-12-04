@@ -18,8 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
 	"example.com/app/internal/pkg/role"
@@ -29,7 +27,7 @@ import (
 func TestNoteDataIsolation(t *testing.T) {
 	srv, app := newTestApp(t, devConfigYAML(t))
 
-	adminToken, adminID := login(t, srv, "admin", "admin123")
+	adminToken, adminID := login(t, srv, "admin@example.com", "admin123")
 
 	status, _, doc := call(t, srv, http.MethodPost, "/api/v1/notes",
 		`{"title":"admin-note","content":"secret"}`, adminToken)
@@ -43,21 +41,20 @@ func TestNoteDataIsolation(t *testing.T) {
 	}
 
 	// 普通账号直接写库：本服务没有开放注册接口，测试也不该为它开一个。
-	hash, err := bcrypt.GenerateFromPassword([]byte("alice-pass-123"), bcrypt.DefaultCost)
-	if err != nil {
-		t.Fatalf("生成密码摘要: %v", err)
-	}
 	alice := &model.User{
-		Username: "alice",
-		Password: string(hash),
-		Nickname: "Alice",
-		Role:     role.User,
-		Status:   model.EnableStatusOn,
+		ID:           "test-alice",
+		Name:         "Alice",
+		Email:        "alice@example.com",
+		PasswordHash: passwordHash(t, "alice-pass-123"),
+		Role:         role.Sales,
+		TeamID:       "team-1",
+		Status:       model.UserStatusActive,
+		AuthVersion:  1,
 	}
 	if err := app.DB.Create(alice).Error; err != nil {
 		t.Fatalf("创建普通账号: %v", err)
 	}
-	aliceToken, aliceID := login(t, srv, "alice", "alice-pass-123")
+	aliceToken, aliceID := login(t, srv, "alice@example.com", "alice-pass-123")
 
 	// 列表里不该出现别人的记录。
 	status, _, doc = call(t, srv, http.MethodGet, "/api/v1/notes", "", aliceToken)
@@ -71,7 +68,7 @@ func TestNoteDataIsolation(t *testing.T) {
 
 	// 显式传别人的 owner_id 也不能把范围放开：范围由身份决定，不由 query 决定。
 	status, _, doc = call(t, srv, http.MethodGet,
-		fmt.Sprintf("/api/v1/notes?owner_id=%.0f", adminID), "", aliceToken)
+		"/api/v1/notes?owner_id="+adminID, "", aliceToken)
 	if status != http.StatusOK {
 		t.Fatalf("带 owner_id 的列表状态码 = %d，期望 200", status)
 	}
@@ -133,7 +130,7 @@ func TestNoteDataIsolation(t *testing.T) {
 // UpdateFields，于是「带旧 updated_at 再改一次要 409」只写在注释里。
 func TestNoteUpdateAndOptimisticLock(t *testing.T) {
 	srv := newTestServer(t)
-	token, _ := login(t, srv, "admin", "admin123")
+	token, _ := login(t, srv, "admin@example.com", "admin123")
 
 	status, _, doc := call(t, srv, http.MethodPost, "/api/v1/notes",
 		`{"title":"v1","content":"c1"}`, token)
@@ -190,18 +187,18 @@ func TestNoteUpdateAndOptimisticLock(t *testing.T) {
 // 一直能用」——安全上最有感知、测试上最容易漏的那类错误。
 func TestProfileAndLogout(t *testing.T) {
 	srv := newTestServer(t)
-	token, id := login(t, srv, "admin", "admin123")
+	token, id := login(t, srv, "admin@example.com", "admin123")
 
 	status, _, doc := call(t, srv, http.MethodGet, "/api/v1/auth/profile", "", token)
 	if status != http.StatusOK {
 		t.Fatalf("profile 状态码 = %d，期望 200（响应 %v）", status, doc)
 	}
 	me, _ := doc["data"].(map[string]any)
-	if me["id"] != id || me["username"] != "admin" {
-		t.Errorf("profile = %v，期望 id=%v / username=admin", me, id)
+	if me["id"] != id || me["email"] != "admin@example.com" {
+		t.Errorf("profile = %v，期望 id=%v / email=admin@example.com", me, id)
 	}
-	if _, ok := me["password"]; ok {
-		t.Error("profile 的响应里出现了 password 字段")
+	if _, ok := me["password_hash"]; ok {
+		t.Error("profile 的响应里出现了 password_hash 字段")
 	}
 
 	// 不带令牌一律 401，而不是回落到匿名身份。
@@ -228,7 +225,7 @@ func TestProfileAndLogout(t *testing.T) {
 // TestPaginationLenient 验证「非法值归默认」这条对外承诺，包括非数字。
 func TestPaginationLenient(t *testing.T) {
 	srv := newTestServer(t)
-	token, _ := login(t, srv, "admin", "admin123")
+	token, _ := login(t, srv, "admin@example.com", "admin123")
 
 	status, _, doc := call(t, srv, http.MethodGet, "/api/v1/notes?page=abc&page_size=-5", "", token)
 	if status != http.StatusOK {
@@ -253,7 +250,7 @@ func TestPaginationLenient(t *testing.T) {
 // 以及并发下靠唯一索引兜底的返回码一致。
 func TestDuplicateTitleConflict(t *testing.T) {
 	srv := newTestServer(t)
-	token, _ := login(t, srv, "admin", "admin123")
+	token, _ := login(t, srv, "admin@example.com", "admin123")
 
 	status, _, doc := call(t, srv, http.MethodPost, "/api/v1/notes", `{"title":"dup"}`, token)
 	if status != http.StatusCreated {
@@ -272,21 +269,21 @@ func TestLoginLockout(t *testing.T) {
 
 	for i := 1; i <= 4; i++ {
 		status, _, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
-			`{"username":"admin","password":"wrong-password"}`, "")
+			`{"email":"admin@example.com","password":"wrong-password"}`, "")
 		if status != http.StatusUnauthorized {
 			t.Fatalf("第 %d 次失败登录的状态码 = %d，期望 401（响应 %v）", i, status, doc)
 		}
 	}
 
 	status, _, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
-		`{"username":"admin","password":"wrong-password"}`, "")
+		`{"email":"admin@example.com","password":"wrong-password"}`, "")
 	if status != http.StatusForbidden || doc["code"] != float64(40301) {
 		t.Errorf("达到上限的那次 = %d / code %v，期望 403 / 40301", status, doc["code"])
 	}
 
 	// 锁定期间即使密码正确也拒绝：否则锁定只是文案，爆破速率一点没降。
 	status, _, doc = call(t, srv, http.MethodPost, "/api/v1/auth/login",
-		`{"username":"admin","password":"admin123"}`, "")
+		`{"email":"admin@example.com","password":"admin123"}`, "")
 	if status != http.StatusForbidden {
 		t.Errorf("锁定期间用正确密码登录 = %d，期望 403（响应 %v）", status, doc)
 	}
@@ -294,21 +291,21 @@ func TestLoginLockout(t *testing.T) {
 
 // TestLoginRateLimitedByIP 验证登录接口按 IP 限流，且锁的是调用方而不是账号。
 //
-// 每次换一个用户名：按用户名锁定不会触发（每个只错一次），只有 IP 维度的计数
-// 能拦住它——这正是「换着用户名刷」的场景，也是 bcrypt 被打满的入口。
+// 每次换一个邮箱：按邮箱锁定不会触发（每个只错一次），只有 IP 维度的计数
+// 能拦住它——这正是「换着账号刷」的场景，也是 scrypt 被打满的入口。
 func TestLoginRateLimitedByIP(t *testing.T) {
 	srv := newTestServer(t)
 
 	for i := 1; i <= 20; i++ {
 		status, _, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
-			fmt.Sprintf(`{"username":"ghost-%d","password":"whatever123"}`, i), "")
+			fmt.Sprintf(`{"email":"ghost-%d@example.com","password":"whatever123"}`, i), "")
 		if status != http.StatusUnauthorized {
 			t.Fatalf("第 %d 次登录 = %d，期望 401（响应 %v）", i, status, doc)
 		}
 	}
 
 	status, _, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
-		`{"username":"ghost-21","password":"whatever123"}`, "")
+		`{"email":"ghost-21@example.com","password":"whatever123"}`, "")
 	if status != http.StatusTooManyRequests || doc["code"] != float64(42901) {
 		t.Errorf("超过 IP 阈值后 = %d / code %v，期望 429 / 42901", status, doc["code"])
 	}
@@ -317,10 +314,10 @@ func TestLoginRateLimitedByIP(t *testing.T) {
 // TestDisabledAccountTokenRejected 验证停用账号后，已签发的令牌立刻失效。
 func TestDisabledAccountTokenRejected(t *testing.T) {
 	srv, app := newTestApp(t, devConfigYAML(t))
-	token, _ := login(t, srv, "admin", "admin123")
+	token, _ := login(t, srv, "admin@example.com", "admin123")
 
-	if err := app.DB.Model(&model.User{}).Where("username = ?", "admin").
-		Update("status", int8(model.EnableStatusOff)).Error; err != nil {
+	if err := app.DB.Model(&model.User{}).Where("email = ?", "admin@example.com").
+		Update("status", model.UserStatusDisabled).Error; err != nil {
 		t.Fatalf("停用账号: %v", err)
 	}
 
@@ -358,7 +355,7 @@ func TestDocsRoutesFollowEnv(t *testing.T) {
 // 接口照常返回 200，没有任何测试会失败。所以这里从 HTTP 入口打真实请求。
 func TestBindingTagIsEnforced(t *testing.T) {
 	srv := newTestServer(t)
-	token, _ := login(t, srv, "admin", "admin123")
+	token, _ := login(t, srv, "admin@example.com", "admin123")
 
 	cases := []struct {
 		name string
@@ -385,7 +382,7 @@ func TestBindingTagIsEnforced(t *testing.T) {
 
 	// 登录入参同样受 binding 约束：缺密码是 400，而不是走到「密码错误」的 401。
 	status, _, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
-		`{"username":"admin"}`, "")
+		`{"email":"admin@example.com"}`, "")
 	if status != http.StatusBadRequest || doc["code"] != float64(40001) {
 		t.Errorf("登录缺密码 = %d / code %v，期望 400 / 40001", status, doc["code"])
 	}
@@ -397,7 +394,7 @@ func TestBindingTagIsEnforced(t *testing.T) {
 // 框架自己的解码分支、超限错误的种类变了、响应头还多了一个 Server-Timing。
 func TestBodyHandlingContract(t *testing.T) {
 	srv := newTestServer(t)
-	token, _ := login(t, srv, "admin", "admin123")
+	token, _ := login(t, srv, "admin@example.com", "admin123")
 
 	// 非 JSON 的 Content-Type 必须是 400，而不是框架解码分支 panic 出来的 500。
 	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/notes",
@@ -436,7 +433,7 @@ func TestBodyHandlingContract(t *testing.T) {
 // （连接已被回收），那同样说明超大请求没有进入业务逻辑。
 func TestOversizedBodyIs413(t *testing.T) {
 	srv := newTestServer(t)
-	token, _ := login(t, srv, "admin", "admin123")
+	token, _ := login(t, srv, "admin@example.com", "admin123")
 
 	body := io.MultiReader(
 		strings.NewReader(`{"title":"`),

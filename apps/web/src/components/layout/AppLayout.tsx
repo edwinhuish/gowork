@@ -58,8 +58,8 @@ export function AppLayout() {
           }}
         >
           <Space size={12}>
-            <Avatar size="small">{user?.nickname?.[0] ?? user?.username?.[0] ?? '?'}</Avatar>
-            <Typography.Text>{user?.nickname || user?.username}</Typography.Text>
+            <Avatar size="small">{user?.name?.[0] ?? user?.email?.[0] ?? '?'}</Avatar>
+            <Typography.Text>{user?.name || user?.email}</Typography.Text>
             <Button
               type="text"
               icon={<LogoutOutlined />}

@@ -15,7 +15,7 @@ interface AuthContextValue {
   user: UserInfo | null
   /** 首次校验令牌期间为 true，用来避免「已登录却被弹回登录页」的闪烁。 */
   loading: boolean
-  login: (username: string, password: string) => Promise<void>
+  login: (email: string, password: string) => Promise<void>
   logout: () => Promise<void>
 }
 
@@ -52,8 +52,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const login = useCallback(async (username: string, password: string) => {
-    const res = await authApi.login(username, password)
+  const login = useCallback(async (email: string, password: string) => {
+    const res = await authApi.login(email, password)
     setToken(res.token)
     setUser(res.user)
   }, [])

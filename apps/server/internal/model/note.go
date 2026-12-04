@@ -14,8 +14,9 @@ type Note struct {
 	DeletedAt DeletedAt `gorm:"softDelete:milli;not null;default:0;uniqueIndex:uni_note_title,priority:2" json:"deleted_at,omitempty"`
 	Title     string    `gorm:"size:128;not null;uniqueIndex:uni_note_title,priority:1" json:"title"`
 	Content   string    `gorm:"type:text" json:"content"`
-	// OwnerID 是创建者，用于演示按身份过滤数据；不需要就把这一列去掉。
-	OwnerID uint `gorm:"index" json:"owner_id"`
+	// OwnerID 是创建者的 users.id（varchar(64)），用于演示按身份过滤数据；
+	// 不需要就把这一列去掉。
+	OwnerID string `gorm:"type:varchar(64);index" json:"owner_id"`
 }
 
 // TableName 固定表名。业务表统一用 biz_ 前缀，与系统表 sys_ 分开。

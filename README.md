@@ -50,6 +50,11 @@ task server:tool:air         # 一次性：装后端热重载工具 air（go ins
 task server:dev              # 后端 :8080（air 热重载）—— 另开一个终端再跑 task web:dev
 ```
 
+`task server:dev` 默认 **SQLite + 内存缓存**，零外部依赖、不需要 Docker。要连演示库
+`gowork`（MySQL，GoodJob 既有库的真实导出，233 张表）用 `task server:dev -- --db=mysql`：
+它会先用 `apps/server/docker-compose.yml` 拉起 mysql 与 redis 容器；只用 PostgreSQL
+时用 `task server:dev -- --db=pg`。
+
 根目录有两套入口，**靠任务名区分，不靠位置参数猜**：
 
 - **所有端**：`task install` / `build` / `clean` / `dev` / `lint` / `fmt` / `release` / `test`，
@@ -60,20 +65,28 @@ task server:dev              # 后端 :8080（air 热重载）—— 另开一�
 需要传参数的放进 `--` 之后：`task install -- --ci`、`task server:dev -- --db=pg --once`。
 参数原样交给子项目，根不校验内容（详见「命令与参数」）。
 
-打开 <http://localhost:5173>，开发环境默认账号 **admin / admin123**
-（来自 `apps/server/configs/config.yaml` 的 `app.seed_admin_*`，上线前必须改）。
+打开 <http://localhost:5173>，登录账号来自 `users` 表：SQLite 档由种子创建
+（`app.seed_admin_email` / `app.seed_admin_password`）；演示库档用 GoodJob 开发环境的
+既有账号，口令与 GoodJob 开发库一致。演示库是 `database.legacy: true`：**不建表、不写种子**，
+表结构与数据都按 `apps/server/gowork.schema.sql` / `gowork.data.sql` 初始化。
 
-首次启动会自动建表并写入这个管理员账号。两个开关在配置里：
+服务启动时读工作目录下的 `apps/server/.env`（godotenv，不存在则跳过），其值覆盖
+`configs/config.yaml` 的同名字段（变量名 = yaml 路径大写，`DATABASE_DRIVER`、`JWT_SECRET`…，
+详见「存储」一节）。`config.yaml` 本身是本地副本（已在 `.gitignore` 里）；
+换机器只要端口、账号不同就改这份或 `.env`，不改入库模板。两个建表开关只在非 legacy 库上生效：
 
 - `database.auto_migrate`：启动时同步表结构（骨架期用，生产建议改显式迁移脚本）
-- `database.seed`：写入初始账号（**生产必须为 false**，`config.Validate` 会直接拒绝启动）
+- `database.seed`：写入 `app.seed_admin_email` 那个账号（**生产必须为 false**，`config.Validate` 会直接拒绝启动）
 
-想推倒重来：
+想推倒重来（重建演示库：数据目录清空后容器会重新执行两份 sql）：
 
 ```bash
-rm -f apps/server/data/app.db*          # WAL 模式有三个文件
-rm -f apps/server/data/cache.snapshot   # 登录态与限流计数的落盘快照，留着会带回来
+task server:dev -- --down         # 停容器
+rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 ```
+
+卷删掉后下次 `task server:dev` 会重新执行 `gowork.schema.sql` 与 `gowork.data.sql`，
+回到初始的演示数据。
 
 ## 目录结构
 
@@ -83,10 +96,10 @@ rm -f apps/server/data/cache.snapshot   # 登录态与限流计数的落盘快�
 │   ├── server/                   Go 服务
 │   │   ├── AGENTS.md             后端规范正本（只此一份）
 │   │   ├── cmd/server/           入口：解析参数 → 装配 → 启停
-│   │   ├── configs/              分环境配置（默认 SQLite / postgres / mysql / prod）
+│   │   ├── configs/              配置模板（config.yaml 本地副本 / sqlite / mysql / postgres）
 │   │   ├── internal/
 │   │   │   ├── bootstrap/        依赖装配、种子数据
-│   │   │   ├── config/           配置加载（yaml + 以 app.name 为前缀的环境变量）、默认值、校验
+│   │   │   ├── config/           配置加载（godotenv 读 .env、viper 读 yaml、环境变量覆盖）、默认值、校验
 │   │   │   ├── dto/              请求/响应契约（不依赖 model）
 │   │   │   ├── handler/          HTTP 适配层
 │   │   │   ├── infra/            database / cache / logger
@@ -96,7 +109,9 @@ rm -f apps/server/data/cache.snapshot   # 登录态与限流计数的落盘快�
 │   │   │   ├── repository/       数据访问（接口 + gorm 实现）
 │   │   │   ├── server/           Fuego 引擎、路由表、middleware、OpenAPI 生成
 │   │   │   └── service/          业务规则、事务、模型↔契约互转
-│   │   ├── deploy/               本端开发环境用的容器（PostgreSQL / MySQL / Redis）
+│   │   ├── docker-compose.yml    本端开发容器（postgres / mysql / redis，按需拉起）
+│   │   ├── gowork.schema.sql     演示库结构导出（mysql 容器 initdb 只读挂载）
+│   │   ├── gowork.data.sql       演示库数据导出（同上）
 │   │   ├── docs/plugins.md       插件体系设计（manifest、runtime、权限、public 静态路由）
 │   │   ├── .air.toml             热重载配置
 │   │   ├── Dockerfile            多阶段构建
@@ -128,39 +143,46 @@ rm -f apps/server/data/cache.snapshot   # 登录态与限流计数的落盘快�
 两端共用的接口协议在 [`docs/contracts/api.md`](docs/contracts/api.md) 定稿（评审基准），
 端级文档各留一份必要摘要，改契约时三处一起改。
 
-## 存储：默认零依赖
+## 存储：默认 SQLite，演示库一键切换
 
-开发默认 **SQLite + 内存缓存**，不装任何数据库就能跑：
-`data/app.db`（WAL）与 `data/cache.snapshot`（登录态与限流计数的落盘快照），两者都在 `.gitignore` 里。
+开发默认 **SQLite + 内存缓存**，零外部依赖即可启动；要连 GoodJob 既有结构的演示库
+`gowork`（233 张表、真实行数据）用 `--db=mysql` 一键拉起。结构与数据是
+`apps/server/gowork.schema.sql` / `gowork.data.sql`，首次创建容器时
+由 MySQL 的 initdb 自动执行。`configs/config.yaml` 是本地副本（已在 `.gitignore` 里），
+换机器改端口/账号只改这一份。
 
 | 想跑的组合 | 执行 |
 |---|---|
-| SQLite + 内存（默认） | `task dev`，或只起后端 `task server:dev` |
+| SQLite + 内存缓存（默认） | `task dev`，或只起后端 `task server:dev` |
+| MySQL 演示库 + Redis | `task server:dev -- --db=mysql`（自动拉起 mysql 与 redis 容器） |
 | PostgreSQL + Redis | `task server:dev -- --db=pg`（容器由这条命令自己拉起） |
-| MySQL + Redis | `task server:dev -- --db=mysql`（同上） |
 | 跑一次就退、不热重载 | `task server:dev -- --once` |
 | 停掉上面拉起的容器 | `task server:dev -- --down`（数据卷保留） |
 
-容器属于**后端自己的开发环境**：编排文件在 `apps/server/deploy/docker-compose.yml`，
-由后端 `dev` 的 `--db=pg` / `--db=mysql` 负责启动，根目录不再有统一的 `infra:up` / `infra:down`
-——哪个端需要什么容器，由那个端的 dev 命令自己管。
+容器属于**后端自己的开发环境**：编排文件在 `apps/server/docker-compose.yml`，
+由后端 `dev`（`--db=mysql` / `--db=pg`）负责启动，根目录不再有统一的 `infra:up` / `infra:down`
+——哪个端需要什么容器，由那个端的 dev 命令自己管。演示库的 `gowork.*.sql` 只读挂载给容器，
+宿主上的文件不会被导入过程改动。
 
 切换只改配置，不改代码。也可以用环境变量整段覆盖：
 
 ```bash
-APP_DATABASE_DRIVER=postgres APP_DATABASE_HOST=127.0.0.1 APP_DATABASE_USER=app \
-APP_DATABASE_PASSWORD=app APP_DATABASE_NAME=app \
-APP_CACHE_DRIVER=redis APP_CACHE_REDIS_ADDR=127.0.0.1:6379 \
+DATABASE_DRIVER=postgres DATABASE_HOST=127.0.0.1 DATABASE_USER=app \
+DATABASE_PASSWORD=app DATABASE_NAME=app \
+CACHE_DRIVER=redis CACHE_REDIS_ADDR=127.0.0.1:6379 \
 task -d apps/server run
 ```
 
-优先级：配置文件 < 环境变量。变量名 = **`app.name` 转大写** + `_` + yaml 路径（`app` 段并进前缀，
-层级与键名统一用下划线）：`app.name: app` 时是 `APP_HTTP_ADDR`、`APP_DATABASE_DSN`、
-`APP_CACHE_MEMORY_SAVE_INTERVAL`；改成 `app.name: orders`，同一批配置就变成 `ORDERS_HTTP_ADDR`、
-`ORDERS_DATABASE_DSN`——同一个模板跑两套服务时两套变量互不干扰。
+优先级：**配置文件 < `.env` < 进程环境变量**。服务启动时先由 godotenv 读工作目录下的
+`apps/server/.env`（不存在则跳过，它也不覆盖进程里已有的变量），再由 viper 读配置文件，
+环境变量逐项覆盖。变量名由 yaml 路径推导（不需要登记）：层级与键名统一换下划线、全大写、
+无前缀，`app` 段自然带出 `APP_`——`http.addr` → `HTTP_ADDR`、`database.dsn` → `DATABASE_DSN`、
+`cache.memory.save_interval` → `CACHE_MEMORY_SAVE_INTERVAL`、`app.env` → `APP_ENV`。
 
 配置结构体里的每个叶子字段都能覆盖，不必先在 yaml 里写出来；列表用逗号分隔，空值视为未设置，
-取值非法会拒绝启动。`app.name` 自己不能用环境变量改（它决定前缀）。生产模板见 `configs/config.prod.yaml`。
+取值非法会拒绝启动。`jwt.expire` 在环境变量里还接受时长写法（`JWT_EXPIRE=24h`）。
+`app.name` 自己不能用环境变量改。模板：`configs/config.sqlite.yaml` / `config.mysql.yaml` /
+`config.postgres.yaml`，生产配置走环境变量注入，不入库。
 
 ## 命令
 
@@ -372,9 +394,10 @@ Vite 的 proxy target，二选一，不要两边都改）。
 
 1. 移走旧服务：`git rm -r apps/server`（或 `git mv` 到 `apps/server.old`）。
 2. 把新服务拷成 `apps/server`。换目录名要同步本文与 `docs/architecture.md` 里的路径引用，
-   以及 `.gitignore` 里按目录名匹配的 `data/`、`configs/config.local.yaml`（确认仍覆盖新路径）。
+   以及新工程自己的 `.gitignore`（现有的后端在自己的 `.gitignore` 里忽略 `configs/config.yaml`
+   与 `.env`，前者是从模板复制出来的本机副本，后者是本机环境变量）。
    新工程要额外容器时，把自己的 compose 文件放在自己的目录里，由自己的 `dev` 负责拉起
-   （现有后端就是这样做的：`apps/server/deploy/docker-compose.yml`）。
+   （现有后端就是这样做的：`apps/server/docker-compose.yml`）。
 3. 补 `apps/server/Taskfile.yml`，任务名对上统一入口（定义哪个就派发哪个，没定义就跳过）：
 
    | 任务 | 根里由谁调用 |
@@ -395,8 +418,8 @@ Vite 的 proxy target，二选一，不要两边都改）。
    |---|---|---|
    | 监听端口 | `configs/config*.yaml` | 与前端 `vite.config.ts` 的 proxy target 对上，默认 8080 |
    | 环境变量前缀 | `internal/config`（或新框架的对应位置） | 换了前缀要同步本文「存储」一节的环境变量示例与 `apps/server/AGENTS.md` 第 7 节（配置与密钥） |
-   | 配置文件位置与文件名 | `configs/config.yaml` 等 | 本文、`.gitignore` 的 `configs/config.local.yaml`、Taskfile 的 `CONFIG_FILE` 都引用这个路径，换名要一起改 |
-   | 数据目录 | `data/` | 默认 SQLite 与缓存快照落在这里，`.gitignore` 已忽略同名的 `data/` |
+   | 配置文件位置与文件名 | `configs/config.yaml` 等 | 本文、`.gitignore` 的 `configs/config.yaml`、Taskfile 的 `CONFIG_FILE` 都引用这个路径，换名要一起改 |
+   | 数据目录 | `data/` | 缓存快照与插件目录落在这里，`.gitignore` 已忽略同名的 `data/` |
    | 二进制名 | Taskfile 的 `APP_NAME`、`Dockerfile`、`.github/workflows/release.yml` 的 `APP_NAME` | 本文 `-version` 示例与 `docker build` 引用它 |
    | 热重载配置 | `.air.toml` 与 Taskfile 的 `AIR_CONFIG` | `task dev` 派发的 `dev` 任务走 `air -c .air.toml`；新工程不用 air 就改 `dev` 任务，别让根 `task dev` 直接挂掉 |
    | 接口契约 | 响应体、错误码、分页、鉴权头 | 必须满足 [`docs/contracts/api.md`](docs/contracts/api.md)。新服务自带另一套形状就是契约变更：先改契约，再改前端 |
@@ -426,12 +449,12 @@ Vite 的 proxy target，二选一，不要两边都改）。
 | `example.com/app` | `apps/server/go.mod` 与所有 import | 你的模块路径（如 `github.com/you/project`） |
 | `app` / `App` | `configs/*.yaml` 的 `app.name`（**它同时决定环境变量前缀**，`orders` → `ORDERS_*`）、缓存前缀、`index.html` 标题、`AppLayout` 里的品牌名 | 项目名 |
 | `app-server` | `apps/server/Taskfile.yml`、`Dockerfile`、`main.go` 的 `-version` 输出、`.github/workflows/release.yml` 的 `APP_NAME` | 二进制名 |
-| `admin` / `admin123` | `configs/config.yaml` 的 `app.seed_admin_*` | 初始管理员账号 |
+| `admin@example.com` / `admin123` | `configs/config.yaml` 的 `app.seed_admin_email` / `app.seed_admin_password` | 初始管理员账号（邮箱即登录标识） |
 | `app_token` | `apps/web/src/constants/index.ts` | 前端令牌键（换项目名时一起换） |
 | `app-web` | `apps/web/package.json` 的 `name` | 前端包名 |
-| `app-postgres` / `app-mysql` / `app-redis` | `apps/server/deploy/docker-compose.yml` | 容器名与库名 |
+| `app-postgres` / `app-mysql` / `app-redis` | `apps/server/docker-compose.yml` | 容器名与库名 |
 | `0.1.0` | `VERSION.txt`、`apps/web/package.json` | 起始版本 |
-| `https://app.example.com` | `configs/config.prod.yaml` 的 CORS | 你的域名 |
+| `https://app.example.com` | `configs/*.yaml` 的 `http.cors_origins`（生产用 `HTTP_CORS_ORIGINS` 注入） | 你的域名 |
 | `biz_note` / `Note` / `/notes` | 示例模块（见下） | 真实业务实体 |
 
 示例模块要整体删除时，按这条链路清一遍（删完 `go build ./...` 会告诉你漏了哪里）：

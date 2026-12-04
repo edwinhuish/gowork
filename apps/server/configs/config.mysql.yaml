@@ -1,11 +1,13 @@
-# MySQL + Redis 的本地联调配置。
+# MySQL 的本地联调配置模板。
 #
-# 启动：task dev -- --db=mysql（这条命令自己拉起 deploy/docker-compose.yml 里的 mysql 与 redis）
+# 连接的是本目录 docker-compose.yml 里的演示库 gowork（GoodJob 既有结构的真实导出）。
+# 职责与 config.yaml 相同，区别只在于：这一份是入库的模板，config.yaml 由它复制而来、
+# 只留本地（不同机器的端口与账号可能不同）。
+#
+# 启动：task dev -- --db=mysql（默认也是这一档，会自动拉起 mysql 与 redis）
 app:
-  name: app
-  env: dev
-  seed_admin_username: admin
-  seed_admin_password: admin123
+  name: gowork
+  env: dev  # prod|dev （默认 dev）
 
 http:
   addr: ":8080"
@@ -18,14 +20,16 @@ database:
   driver: mysql
   host: 127.0.0.1
   port: 3306
-  user: app
-  password: app
-  name: app
+  user: gowork
+  password: gowork
+  name: gowork
   max_open: 20
   max_idle: 10
   log_level: warn
-  auto_migrate: true
-  seed: true
+  # 连接既有演示库：结构由那边维护，本服务不建表、不写种子。
+  legacy: true
+  auto_migrate: false
+  seed: false
 
 cache:
   driver: redis

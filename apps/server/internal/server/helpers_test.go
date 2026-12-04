@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"example.com/app/internal/bootstrap"
 	"example.com/app/internal/config"
+	"example.com/app/internal/service"
 )
 
 // sqliteDSN 给每个用例一份独立的库文件，用例之间不会互相看到对方的数据。
@@ -26,7 +28,7 @@ func devConfigYAML(t *testing.T) string {
 app:
   name: app
   env: dev
-  seed_admin_username: admin
+  seed_admin_email: admin@example.com
   seed_admin_password: admin123
 http:
   addr: ":0"
@@ -58,7 +60,7 @@ func prodConfigYAML(t *testing.T) string {
 app:
   name: app
   env: prod
-  seed_admin_username: ""
+  seed_admin_email: ""
   seed_admin_password: ""
 http:
   addr: ":0"
@@ -120,21 +122,38 @@ func newTestServer(t *testing.T) *httptest.Server {
 }
 
 // login 登录并返回令牌与账号 id。
-func login(t *testing.T, srv *httptest.Server, username, password string) (string, float64) {
+//
+// 登录标识是邮箱（users.email），不是用户名：库里没有 username 列。
+func login(t *testing.T, srv *httptest.Server, email, password string) (string, string) {
 	t.Helper()
 
 	status, _, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
-		fmt.Sprintf(`{"username":%q,"password":%q}`, username, password), "")
+		fmt.Sprintf(`{"email":%q,"password":%q}`, email, password), "")
 	if status != http.StatusOK {
-		t.Fatalf("登录 %s 的状态码 = %d，期望 200（响应 %v）", username, status, doc)
+		t.Fatalf("登录 %s 的状态码 = %d，期望 200（响应 %v）", email, status, doc)
 	}
 
 	data, _ := doc["data"].(map[string]any)
 	token, _ := data["token"].(string)
 	if token == "" {
-		t.Fatalf("登录 %s 没有拿到 token", username)
+		t.Fatalf("登录 %s 没有拿到 token", email)
 	}
 	user, _ := data["user"].(map[string]any)
-	id, _ := user["id"].(float64)
+	id, _ := user["id"].(string)
 	return token, id
+}
+
+// passwordHash 造一个与生产同格式的密码摘要（scrypt），供用例直接写库造账号。
+//
+// 不复用 bcrypt：存量库里的摘要全是 scrypt$salt$hash，用别的前缀写的账号在登录时
+// 会走 sha256 回退分支，测的就不是真实路径了。
+func passwordHash(t *testing.T, plain string) string {
+	t.Helper()
+
+	svc := service.NewAuthService(nil, nil, service.AuthConfig{Secret: "test-only", Expire: time.Hour})
+	h, err := svc.HashPassword(plain)
+	if err != nil {
+		t.Fatalf("生成密码摘要: %v", err)
+	}
+	return h
 }

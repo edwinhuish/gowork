@@ -5,15 +5,17 @@
 // 换持久化实现时连 ctxs 都要跟着改。model 只负责「Role 是个字符串列」。
 package role
 
+// 取值对齐既有系统的 users.role 列，不要另造一套：
+// super_admin 平台超管、admin 公司管理员、manager 销售主管、sales 业务员。
 const (
-	// Admin 可访问全部数据与系统设置类接口（账号维护等）。
-	Admin = "admin"
-	// User 普通用户：只能访问自己的数据。
-	User = "user"
+	SuperAdmin = "super_admin"
+	Admin      = "admin"
+	Manager    = "manager"
+	Sales      = "sales"
 )
 
 // SeesAllData 报告该角色能否看到全部数据。
 //
 // 认不出的角色一律按「只看自己的」处理：角色是字符串，写错一个字母不会报错，
 // 而把它当成「能看全部」就等于一次拼写错误变成了越权。
-func SeesAllData(r string) bool { return r == Admin }
+func SeesAllData(r string) bool { return r == SuperAdmin || r == Admin }

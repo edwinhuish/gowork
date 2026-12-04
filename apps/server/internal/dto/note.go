@@ -7,7 +7,7 @@ type NoteItem struct {
 	ID        uint      `json:"id"`
 	Title     string    `json:"title"`
 	Content   string    `json:"content"`
-	OwnerID   uint      `json:"owner_id"`
+	OwnerID   string    `json:"owner_id"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -15,7 +15,7 @@ type NoteItem struct {
 // NoteListQuery 是列表查询参数。嵌入 PageQuery 后 form 标签会被一并解析。
 type NoteListQuery struct {
 	PageQuery
-	OwnerID uint `form:"owner_id"`
+	OwnerID string `form:"owner_id"`
 }
 
 // NoteCreateRequest 是新建入参。

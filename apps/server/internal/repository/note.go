@@ -16,8 +16,8 @@ import (
 type NoteFilter struct {
 	// Keyword 匹配标题，空串表示不过滤。
 	Keyword string
-	// OwnerID 为 0 表示不按创建者过滤。
-	OwnerID uint
+	// OwnerID 为空串表示不按创建者过滤。
+	OwnerID string
 }
 
 // NoteRepository 是示例实体的数据访问接口。
@@ -51,7 +51,7 @@ func (r *noteRepository) Paginate(
 			return db.Where(likeContainsCondition("title"), likeContains(f.Keyword))
 		})
 	}
-	if f.OwnerID != 0 {
+	if f.OwnerID != "" {
 		scopes = append(scopes, func(db *gorm.DB) *gorm.DB {
 			return db.Where("owner_id = ?", f.OwnerID)
 		})

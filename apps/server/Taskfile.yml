@@ -15,8 +15,9 @@ vars:
   AIR_CONFIG: .air.toml
   # staticcheck 只用 go run 拉，不进 go.mod：它是检查工具，不是运行时依赖。
   STATICCHECK_VERSION: v0.8.2
-  # 本端要用到的容器都在本目录里定义：容器属于本端的开发环境，不放在仓库根。
-  COMPOSE_FILE: deploy/docker-compose.yml
+  # 本端要用到的容器编排在本目录：容器属于本端的开发环境，不放在仓库根。
+  # 文件里没有 profile：起 postgres 还是 mysql 由 dev 任务的 --db 决定。
+  COMPOSE_FILE: docker-compose.yml
   # 版本号正本是仓库根目录的 VERSION.txt，构建期注入：
   # 产物因此能在任何目录用 -version 自证。命令行 task build APP_VERSION=1.2.3 可覆盖。
   #
@@ -86,7 +87,7 @@ tasks:
     #
     # 容器由本任务自己拉起：换了数据库的开发环境需要什么，由这一端负责，
     # 不要求使用者先记得去仓库根跑一条 infra 命令。
-    desc: 开发启动（默认 SQLite + 内存缓存、air 热重载）；开关：--db=pg|mysql 换库并拉起容器、--once 单次运行不监听、--down 停掉拉起的容器
+    desc: 开发启动（默认 SQLite + 内存缓存、air 热重载）；开关：--db=pg|mysql|sqlite 换库并拉起容器、--once 单次运行不监听、--down 停掉拉起的容器
     env:
       ARGS: '{{.CLI_ARGS}}'
     cmds:
@@ -107,7 +108,7 @@ tasks:
               --db=sqlite) db=sqlite ;;
               --db=*)
                 # 本端认的开关，值写错就别偷偷退回默认库：静默换库比报错更难查。
-                printf '✗ --db 只支持 pg / mysql，收到：%s\n' "$arg" >&2
+                printf '✗ --db 只支持 pg / mysql / sqlite，收到：%s\n' "$arg" >&2
                 exit 1
                 ;;
               --once) once=true ;;
@@ -117,7 +118,7 @@ tasks:
 
           # 先把容器的事办完：--down 只停容器，不启动服务。
           if [ "$down" = true ]; then
-            docker compose -f {{.COMPOSE_FILE}} --profile mysql down
+            docker compose -f {{.COMPOSE_FILE}} down
             exit 0
           fi
 
@@ -129,7 +130,7 @@ tasks:
               ;;
             mysql)
               config=configs/config.mysql.yaml
-              docker compose -f {{.COMPOSE_FILE}} --profile mysql up -d --wait mysql redis
+              docker compose -f {{.COMPOSE_FILE}} up -d --wait mysql redis
               ;;
           esac
 

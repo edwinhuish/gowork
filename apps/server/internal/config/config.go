@@ -1,21 +1,18 @@
 // Package config 负责加载与校验应用配置。
 //
-// 优先级：配置文件 < 环境变量。变量前缀取自 app.name（见 envPrefixFor）：
+// 优先级：配置文件 < .env < 进程环境变量。配置文件由 -config 指定（默认
+// configs/config.yaml），.env 由 godotenv 从工作目录读取（不存在则跳过）；
+// godotenv 不覆盖已有变量，所以容器/Docker 注入的环境变量优先级最高。
 // 生产环境的密码、连接串一律走环境变量，不进仓库。
 //
-// 变量名由字段的 yaml 路径推导，前缀取自配置里的 app.name（大写 + "_"）：
+// 变量名由字段的 yaml 路径推导（大写 + 层级换下划线）：
 //
-//	app.name=app 时：
-//	app.env                    -> APP_ENV（前缀本身代表 app 段）
-//	http.addr                  -> APP_HTTP_ADDR
-//	database.dsn               -> APP_DATABASE_DSN
-//	cache.memory.save_interval -> APP_CACHE_MEMORY_SAVE_INTERVAL
+//	app.env                    -> APP_ENV
+//	http.addr                  -> HTTP_ADDR
+//	database.dsn               -> DATABASE_DSN
+//	cache.memory.save_interval -> CACHE_MEMORY_SAVE_INTERVAL
 //
-//	app.name=orders 时同一批配置变成 ORDERS_ENV、ORDERS_HTTP_ADDR……
-//
-// app.name 本身不能用环境变量改：它决定前缀，再让它走环境变量就成了自指。
-//
-// 加一个字段就自动多了对应的环境变量；取值非法（APP_DATABASE_PORT=abc）会拒绝启动，
+// 加一个字段就自动多了对应的环境变量；取值非法（DATABASE_PORT=abc）会拒绝启动，
 // 而不是像以前那样当作没设置——那种静默忽略最贵的后果是「生产的密码没生效」。
 //
 // 存储相关的配置都遵循同一个思路：**用配置项切换实现，而不是改代码**。
@@ -34,9 +31,8 @@ import (
 	"time"
 
 	"github.com/go-viper/mapstructure/v2"
-	"github.com/knadh/koanf/parsers/yaml"
-	"github.com/knadh/koanf/providers/rawbytes"
-	"github.com/knadh/koanf/v2"
+	"github.com/joho/godotenv"
+	"github.com/spf13/viper"
 
 	"example.com/app/internal/pkg/dialect"
 )
@@ -77,9 +73,9 @@ type App struct {
 	// Env 取 dev | prod，影响若干启动期安全校验。
 	Env string `yaml:"env"`
 
-	// SeedAdminUsername / SeedAdminPassword 仅在 database.seed=true 时生效，
+	// SeedAdminEmail / SeedAdminPassword 仅在 database.seed=true 时生效，
 	// 用于创建首个管理员账号。上线前务必改掉。
-	SeedAdminUsername string `yaml:"seed_admin_username"`
+	SeedAdminEmail    string `yaml:"seed_admin_email"`
 	SeedAdminPassword string `yaml:"seed_admin_password"`
 }
 
@@ -117,6 +113,11 @@ type Database struct {
 	MaxLifetime int  `yaml:"max_lifetime"` // 秒
 	AutoMigrate bool `yaml:"auto_migrate"`
 	Seed        bool `yaml:"seed"`
+
+	// Legacy 表示这个连接指向既有系统的库：表由那边维护，本服务只读一部分。
+	// 它不是一个「兼容层开关」，只改启动期行为：禁止结构同步与种子写入。
+	// 默认 false，模板自己的库不受影响。
+	Legacy bool `yaml:"legacy"`
 	// LogLevel 取 silent | error | warn | info，默认 warn（只打慢查询与错误）。
 	LogLevel string `yaml:"log_level"`
 
@@ -173,35 +174,34 @@ type Log struct {
 }
 
 // Load 读取配置文件并应用默认值与环境变量覆盖。
+//
+// 顺序是 godotenv 先把 .env 灌进进程环境，再由 viper 读配置文件、最后应用环境变量：
+// .env 里的值会覆盖配置文件，而进程里已有的环境变量（容器编排注入的）又高于 .env。
 func Load(path string) (*Config, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
+	if err := loadDotEnv(".env"); err != nil {
+		return nil, err
+	}
+
+	v := viper.New()
+	v.SetConfigFile(path)
+	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("读取配置文件 %s: %w", path, err)
 	}
 
-	k := koanf.New(".")
-	if err := k.Load(rawbytes.Provider(raw), yaml.Parser()); err != nil {
-		return nil, fmt.Errorf("解析配置文件 %s: %w", path, err)
-	}
-
-	// 前缀先按文件里的 app.name 定下来，再覆盖其余键：环境变量命名空间跟着项目走，
-	// 同一个配置文件换个 app.name 就是另一套变量。
-	applied, err := applyEnv(k, envPrefixFor(k.String("app.name")))
+	// 环境变量逐个显式 Set 进 viper（见 applyEnv），返回真正生效的变量名，
+	// 报错时能点名线索。
+	applied, err := applyEnv(v)
 	if err != nil {
 		return nil, err
 	}
 
 	var cfg Config
-	if err := k.UnmarshalWithConf("", &cfg, koanf.UnmarshalConf{
-		Tag: "yaml",
-		DecoderConfig: &mapstructure.DecoderConfig{
-			TagName: "yaml",
-			// 环境变量一律是字符串，int/bool/指针都要靠弱类型转换落地。
-			WeaklyTypedInput: true,
-			// 列表要单独处理：弱类型转换会把 "a,b" 整体塞成一个元素。
-			DecodeHook: stringToSlice,
-			Result:     &cfg,
-		},
+	if err := v.Unmarshal(&cfg, func(dc *mapstructure.DecoderConfig) {
+		dc.TagName = "yaml"
+		// 环境变量一律是字符串，int/bool/指针都要靠弱类型转换落地。
+		dc.WeaklyTypedInput = true
+		// 列表要单独处理：弱类型转换会把 "a,b" 整体塞成一个元素。
+		dc.DecodeHook = stringToSlice
 	}); err != nil {
 		return nil, fmt.Errorf("解码配置失败（本次应用的环境变量：%s）: %w",
 			strings.Join(applied, " "), err)
@@ -218,6 +218,18 @@ func Load(path string) (*Config, error) {
 	return &cfg, nil
 }
 
+// loadDotEnv 读工作目录下的 .env；文件不存在不算错误（生产用编排注入的环境变量），
+// 其余读取错误要报出来——语法写错却静默忽略的结果是「配置全靠 yaml，.env 白写了」。
+//
+// godotenv 只补空缺、不覆盖已有变量：进程里注入的环境变量优先级始终更高。
+func loadDotEnv(path string) error {
+	err := godotenv.Load(path)
+	if err == nil || os.IsNotExist(err) {
+		return nil
+	}
+	return fmt.Errorf("读取 %s: %w", path, err)
+}
+
 func (c *Config) applyDefaults() {
 	if c.App.Name == "" {
 		c.App.Name = "app"
@@ -228,8 +240,8 @@ func (c *Config) applyDefaults() {
 	// 归一化后再判断：写成 "Prod" / " prod" 会绕过全部生产校验（fail-open），
 	// 而那种写法在环境变量里太容易出现了。
 	c.App.Env = strings.ToLower(strings.TrimSpace(c.App.Env))
-	if c.App.SeedAdminUsername == "" {
-		c.App.SeedAdminUsername = "admin"
+	if c.App.SeedAdminEmail == "" {
+		c.App.SeedAdminEmail = "admin@example.com"
 	}
 	if c.App.SeedAdminPassword == "" {
 		c.App.SeedAdminPassword = "admin123"
@@ -295,67 +307,35 @@ func (c *Config) applyDefaults() {
 	}
 }
 
-// envPrefixFor 由 app.name 推出环境变量前缀：转大写、非 ASCII 字母数字换成下划线，
-// 末尾补一个 "_"。
-//
-//	app         -> APP_
-//	app-server  -> APP_SERVER_
-//	（未配置）  -> APP_
-//
-// 这样同一个模板里跑两套服务（app.name 不同）时，两套变量不会互相覆盖；
-// 也意味着换个项目名就连带换了变量命名空间，不需要再改代码。
-//
-// 名字里没有任何可用的 ASCII 字母数字（纯中文之类）时退回 APP_：否则所有变量都会
-// 变成 `_ENV` 这种既拼不出来、也看不出归属的名字。
-func envPrefixFor(name string) string {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		name = "app"
-	}
-
-	var b strings.Builder
-	for _, r := range name {
-		switch {
-		case r >= 'a' && r <= 'z':
-			b.WriteRune(r - 'a' + 'A')
-		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-		default:
-			b.WriteByte('_')
-		}
-	}
-
-	prefix := strings.Trim(b.String(), "_")
-	if prefix == "" {
-		return "APP_"
-	}
-	return prefix + "_"
-}
-
-// applyEnv 把环境变量写进配置树，返回本次真正生效的变量名（用于报错时给线索）。
+// applyEnv 把环境变量写进 viper，返回本次真正生效的变量名（用于报错时给线索）。
 //
 // 变量名不是手写的清单，而是从结构体推导：加一个字段就自动多一个环境变量，
 // 不会出现「配置文件加了键、环境变量忘了加」这种只有部署时才发现的不一致。
+//
+// 用显式 Set 而不是 viper.AutomaticEnv：后者只对「配置文件里已有的键」生效，
+// 换成 sqlite 模板（没有 database.host）时 .env 里的 DATABASE_HOST 会被静默丢弃；
+// 显式写入对任意键都成立，还能在解码失败时点名是哪些变量参与过覆盖。
 //
 // 空字符串当作「没有设置」：容器编排里 `VAR=${VAR}` 展开成空串很常见，那种情况
 // 应当保持配置文件的值，而不是把生产密钥清成空。
 //
 // map 类型的键（database.params）不提供环境变量出口：它按驱动解释，硬塞一个字符串
 // 会拼出非法连接串，需要改这类参数的场景请直接改配置文件的 params 段。
-func applyEnv(k *koanf.Koanf, prefix string) ([]string, error) {
+func applyEnv(v *viper.Viper) ([]string, error) {
 	keys := envKeys()
+	sort.Strings(keys)
 
 	seen := make(map[string]string, len(keys))
 	applied := make([]string, 0, len(keys))
 
 	for _, key := range keys {
-		// app.name 决定前缀本身：再让它走环境变量就是自指——改了名字前缀也跟着变，
-		// 于是「用哪个前缀去读 name」没有答案。重命名请直接改配置文件。
+		// app.name 决定变量命名空间……它自己就别走环境变量了：改了名字，已部署
+		// 环境里按旧名注入的变量全部失效，等于一次静默的配置漂移。重命名请直接改配置文件。
 		if key == "app.name" {
 			continue
 		}
 
-		name := envName(prefix, key)
+		name := envName(key)
 		if prev, dup := seen[name]; dup {
 			return nil, fmt.Errorf("配置项 %s 与 %s 推导出同一个环境变量名 %s，请改名",
 				prev, key, name)
@@ -366,10 +346,35 @@ func applyEnv(k *koanf.Koanf, prefix string) ([]string, error) {
 		if !ok || val == "" {
 			continue
 		}
-		k.Set(key, val)
+		if key == "jwt.expire" {
+			hours, err := expireHours(name, val)
+			if err != nil {
+				return nil, err
+			}
+			val = hours
+		}
+		v.Set(key, val)
 		applied = append(applied, name)
 	}
 	return applied, nil
+}
+
+// expireHours 归一化 jwt.expire 的取值：配置文件里写小时数（24），环境变量里更自然
+// 的写法是时长（"24h"），两种都接受。只对这一个键生效，避免「PORT=90s 被静默换算
+// 成 90 小时」这类跨字段的隐式转换；带单位的必须能整除为整小时，90m 这种取值报错。
+func expireHours(name, val string) (string, error) {
+	if _, err := strconv.Atoi(val); err == nil {
+		return val, nil
+	}
+	d, err := time.ParseDuration(val)
+	if err != nil || d <= 0 {
+		return "", fmt.Errorf("%s 取值 %q 不是合法的小时数或时长", name, val)
+	}
+	hours := d.Hours()
+	if hours != float64(int64(hours)) {
+		return "", fmt.Errorf("%s 取值 %q 必须是正的整小时数", name, val)
+	}
+	return strconv.Itoa(int(hours)), nil
 }
 
 // envKeys 用反射遍历配置结构体的 yaml tag，列出每个叶子字段的配置路径。
@@ -415,19 +420,20 @@ func envKeys() []string {
 	return out
 }
 
-// envName 把配置路径翻成环境变量名：app. 段并进前缀，层级与键名统一用下划线。
+// envName 把配置路径翻成环境变量名：层级与键名统一用下划线、全大写，无前缀。
 //
-//	database.dsn               -> APP_DATABASE_DSN
-//	cache.memory.save_interval -> APP_CACHE_MEMORY_SAVE_INTERVAL
+//	app.env                    -> APP_ENV（app 段自然带出 APP_ 前缀）
+//	http.addr                  -> HTTP_ADDR
+//	database.dsn               -> DATABASE_DSN
+//	cache.memory.save_interval -> CACHE_MEMORY_SAVE_INTERVAL
 //
 // 名字是从路径「生成」的，不再反向解析回来，所以键名里的下划线（save_interval）
 // 不会被误当成层级分隔。
-func envName(prefix, key string) string {
-	key = strings.TrimPrefix(key, "app.")
-	return prefix + strings.ToUpper(strings.ReplaceAll(key, ".", "_"))
+func envName(key string) string {
+	return strings.ToUpper(strings.ReplaceAll(key, ".", "_"))
 }
 
-// stringToSlice 让 `APP_HTTP_CORS_ORIGINS=https://a,https://b` 覆盖成两项。
+// stringToSlice 让 `HTTP_CORS_ORIGINS=https://a,https://b` 覆盖成两项。
 //
 // 弱类型转换只会把整串塞进一个元素（于是跨域全部失效且不报错），必须显式按逗号拆，
 // 并顺手去掉首尾空格与空项——环境变量里带空格是最常见的手滑。
@@ -480,6 +486,19 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("cache.redis.dial_timeout 不能为负（0 表示取默认值）")
 	}
 
+	// 旧库整体交给既有系统维护：这两个开关同时打开时，后果不是「多建一张表」，
+	// 而是在别人的 233 张真实表上做 DDL 并插种子数据。宁可拒绝启动，也不做这件无法撤销的事。
+	if c.Database.Legacy {
+		if c.Database.AutoMigrate {
+			return fmt.Errorf("database.legacy=true 时必须关闭 database.auto_migrate：" +
+				"旧库结构由既有系统维护，本服务不建表、不改表")
+		}
+		if c.Database.Seed {
+			return fmt.Errorf("database.legacy=true 时必须关闭 database.seed：" +
+				"种子数据会写进既有系统的真实表")
+		}
+	}
+
 	// 只认两个值：未知取值意味着下面所有生产校验都不会执行，
 	// 而「env 写错了所以生产校验没生效」是最不该靠运气的事。
 	switch c.App.Env {
@@ -523,6 +542,12 @@ func (d Database) Validate() error {
 		// sqlite 允许 dsn 与 name 都为空，此时走默认文件路径。
 	case DriverPostgres, DriverMySQL:
 		if d.DSN != "" {
+			// 排除最常见的串档事故：sqlite 模板里的 file: 连接串配上了 mysql/pg 驱动，
+			// 驱动会把 "file:./data" 当主机名去解析，报错信息完全对不上号。启动期点名。
+			if strings.HasPrefix(d.DSN, "file:") {
+				return fmt.Errorf("database.driver=%s 时 dsn 不能是 sqlite 连接串（file:...）："+
+					"请清掉 dsn 改配 host/user/name，或把驱动换回 sqlite", d.Driver)
+			}
 			return nil
 		}
 		if d.Host == "" || d.Name == "" || d.User == "" {
@@ -647,7 +672,7 @@ func boolPtr(b bool) *bool { return &b }
 
 // normalizeList 去掉空项与首尾空格。
 //
-// 跨域白名单是精确匹配：APP_HTTP_CORS_ORIGINS="https://a, https://b" 按逗号拆出来
+// 跨域白名单是精确匹配：HTTP_CORS_ORIGINS="https://a, https://b" 按逗号拆出来
 // 的第二项带着前导空格，永远命不中，表现为「浏览器里就是 CORS 报错，配置看着没错」。
 func normalizeList(in []string) []string {
 	out := make([]string, 0, len(in))

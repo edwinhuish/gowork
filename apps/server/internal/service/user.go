@@ -10,7 +10,7 @@ import (
 
 // UserService 提供账号目录的只读查询。
 //
-// 只读是有意的：账号的创建与改密属于「系统设置」，先由种子数据补齐；
+// 只读是有意的：账号的创建与改密属于「系统设置」，先由现有系统维护；
 // 等真的有运营需求时再单独开一个写接口，而不是让只读接口承担两种职责。
 type UserService interface {
 	List(ctx context.Context) ([]dto.UserItem, error)
@@ -36,10 +36,7 @@ func (s *userService) List(ctx context.Context) ([]dto.UserItem, error) {
 
 	items := make([]dto.UserItem, len(list))
 	for i := range list {
-		items[i] = dto.UserItem{
-			UserInfo: toUserInfo(&list[i]),
-			Status:   int8(list[i].Status),
-		}
+		items[i] = dto.UserItem{UserInfo: toUserInfo(&list[i])}
 	}
 	return items, nil
 }
@@ -50,9 +47,10 @@ func (s *userService) List(ctx context.Context) ([]dto.UserItem, error) {
 // 互转是这一层的活。两个调用点各写一遍的话，加字段时总有一处漏改。
 func toUserInfo(u *model.User) dto.UserInfo {
 	return dto.UserInfo{
-		ID:       u.ID,
-		Username: u.Username,
-		Nickname: u.Nickname,
-		Role:     u.Role,
+		ID:     u.ID,
+		Name:   u.Name,
+		Email:  u.Email,
+		Role:   u.Role,
+		Status: u.Status,
 	}
 }

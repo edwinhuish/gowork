@@ -1,0 +1,60 @@
+# 本地开发默认配置：SQLite + 内存缓存（落盘），零外部依赖即可启动。
+#
+# 想换外部服务不用改代码，只改这里；同目录的 .env（裸变量名，层级换下划线）
+# 会覆盖这里的同名字段，不存在则跳过：
+#   换 MySQL -> DATABASE_DRIVER=mysql，配置 DATABASE_HOST/USER/PASSWORD/NAME
+#   换 PgSQL -> DATABASE_DRIVER=postgres，其余字段名完全一样
+#   换 Redis -> CACHE_DRIVER=redis，配置 CACHE_REDIS_ADDR
+app:
+  # name 同时用作日志标识与默认缓存前缀。
+  name: app
+  env: dev
+  # 首次启动时创建的管理员账号；上线前务必改掉，生产环境请直接关掉 database.seed。
+  seed_admin_email: admin@example.com
+  seed_admin_password: admin123
+
+http:
+  addr: ":8080"
+  mode: debug
+  cors_origins:
+    - http://localhost:5173
+    - http://127.0.0.1:5173
+  shutdown_timeout: 10
+
+database:
+  driver: sqlite
+  # dsn 留空：sqlite 走默认的 data/app.db（WAL + busy_timeout）。
+  # 这里刻意不写 dsn —— 它非空时优先级最高，用 .env 把驱动切成 mysql/pg 后
+  # 这条 sqlite 连接串会被原样塞给对方驱动，报错也对不上号。
+  # 需要自定义 sqlite 连接参数时再写回 dsn。
+  max_open: 8
+  max_idle: 4
+  log_level: warn
+  auto_migrate: true
+  seed: true
+
+cache:
+  driver: memory
+  prefix: "app:"
+  # 仅 driver=redis 时生效：redis 连不上是否退回内存。生产应为 false。
+  fallback_to_memory: true
+  memory:
+    # 落盘，重启后登录态、限流计数不会突然清零。
+    persist: true
+    path: "data/cache.snapshot"
+    # 写操作只置脏标记，按这个间隔合并落盘；退出时还会再刷一次。
+    save_interval: 30
+  redis:
+    addr: ""
+    password: ""
+    db: 0
+    dial_timeout: 2
+
+jwt:
+  # 仅供本地开发；生产必须用 JWT_SECRET 注入 32 位以上随机串。
+  secret: "dev-only-secret-change-me-0123456789abcdef"
+  expire: 24
+
+log:
+  level: info
+  format: text

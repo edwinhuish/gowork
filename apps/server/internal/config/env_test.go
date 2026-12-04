@@ -7,10 +7,9 @@ import (
 
 // 本文件守住「环境变量能覆盖任意配置项」这条承诺。
 //
-// 旧实现是一张手写的对照表，只有最常变的十几项能覆盖：新加的字段（database.port、
-// cache.memory.save_interval…）配在环境变量里毫无反应，也不报错——部署时最常见的
-// 表现是「明明注入了变量，服务还在连旧地址」。现在变量名由 yaml 路径推导，这里的
-// 用例逐类型钉住转换结果。
+// 变量名由 yaml 路径推导（层级换下划线，无前缀；app 段自然带出 APP_ 前缀），
+// 这里的用例逐类型钉住转换结果。新加的字段（database.port、
+// cache.memory.save_interval…）不配环境变量没有意义，配了就必须生效。
 
 const envFixture = `
 app:
@@ -34,12 +33,12 @@ jwt:
 func TestEnvOverridesEveryType(t *testing.T) {
 	path := writeConfig(t, envFixture)
 
-	t.Setenv("APP_HTTP_ADDR", ":18080")                                      // string
-	t.Setenv("APP_HTTP_SHUTDOWN_TIMEOUT", "30")                              // int
-	t.Setenv("APP_DATABASE_SEED", "false")                                   // bool
-	t.Setenv("APP_CACHE_MEMORY_PERSIST", "false")                            // *bool（三态开关）
-	t.Setenv("APP_DATABASE_PORT", "5433")                                    // 配置文件里没有的键
-	t.Setenv("APP_HTTP_CORS_ORIGINS", " https://a.test , https://b.test , ") // []string
+	t.Setenv("HTTP_ADDR", ":18080")                                      // string
+	t.Setenv("HTTP_SHUTDOWN_TIMEOUT", "30")                              // int
+	t.Setenv("DATABASE_SEED", "false")                                   // bool
+	t.Setenv("CACHE_MEMORY_PERSIST", "false")                            // *bool（三态开关）
+	t.Setenv("DATABASE_PORT", "5433")                                    // 配置文件里没有的键
+	t.Setenv("HTTP_CORS_ORIGINS", " https://a.test , https://b.test , ") // []string
 
 	cfg, err := Load(path)
 	if err != nil {
@@ -53,7 +52,7 @@ func TestEnvOverridesEveryType(t *testing.T) {
 		t.Errorf("http.shutdown_timeout = %d，期望 30", cfg.HTTP.ShutdownTimeout)
 	}
 	if cfg.Database.Seed {
-		t.Error("database.seed 仍为 true，期望被 APP_DATABASE_SEED=false 覆盖")
+		t.Error("database.seed 仍为 true，期望被 DATABASE_SEED=false 覆盖")
 	}
 	if cfg.Cache.Memory.Persist == nil || *cfg.Cache.Memory.Persist {
 		t.Errorf("cache.memory.persist = %v，期望被覆盖成 false", cfg.Cache.Memory.Persist)
@@ -72,12 +71,52 @@ func TestEnvOverridesEveryType(t *testing.T) {
 	}
 }
 
+// TestEnvExpireAcceptsDuration：jwt.expire 在文件里写小时数，在环境变量里
+// 更自然的写法是时长（JWT_EXPIRE=24h），两种都必须落地。
+func TestEnvExpireAcceptsDuration(t *testing.T) {
+	t.Run("时长写法", func(t *testing.T) {
+		path := writeConfig(t, envFixture)
+		t.Setenv("JWT_EXPIRE", "24h")
+
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("加载配置: %v", err)
+		}
+		if cfg.JWT.ExpireDuration().Hours() != 24 {
+			t.Errorf("jwt.expire = %v，期望 24h", cfg.JWT.ExpireDuration())
+		}
+	})
+
+	t.Run("小时数写法", func(t *testing.T) {
+		path := writeConfig(t, envFixture)
+		t.Setenv("JWT_EXPIRE", "12")
+
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("加载配置: %v", err)
+		}
+		if cfg.JWT.ExpireDuration().Hours() != 12 {
+			t.Errorf("jwt.expire = %v，期望 12h", cfg.JWT.ExpireDuration())
+		}
+	})
+
+	t.Run("非整小时拒绝启动", func(t *testing.T) {
+		path := writeConfig(t, envFixture)
+		t.Setenv("JWT_EXPIRE", "90m")
+
+		_, err := Load(path)
+		if err == nil || !strings.Contains(err.Error(), "JWT_EXPIRE") {
+			t.Fatalf("err = %v，期望点名 JWT_EXPIRE 并拒绝启动", err)
+		}
+	})
+}
+
 // TestEnvEmptyValueKeepsFileValue：容器编排里 `VAR=${VAR}` 展开成空串很常见，
 // 那种情况必须保持配置文件的值，不能把生产密钥清成空。
 func TestEnvEmptyValueKeepsFileValue(t *testing.T) {
 	path := writeConfig(t, envFixture)
-	t.Setenv("APP_HTTP_ADDR", "")
-	t.Setenv("APP_JWT_SECRET", "")
+	t.Setenv("HTTP_ADDR", "")
+	t.Setenv("JWT_SECRET", "")
 
 	cfg, err := Load(path)
 	if err != nil {
@@ -93,17 +132,17 @@ func TestEnvEmptyValueKeepsFileValue(t *testing.T) {
 
 // TestEnvInvalidValueFailsFast：取值非法要拒绝启动并点名是哪个变量。
 //
-// 旧实现遇到 Atoi 失败会当成「没设置」直接跳过，于是 APP_DATABASE_PORT=abc 这种
+// 旧实现遇到非法数字会当成「没设置」直接跳过，于是 DATABASE_PORT=abc 这种
 // 手滑会安静地留在默认值上；换成拒绝启动是刻意的行为改变。
 func TestEnvInvalidValueFailsFast(t *testing.T) {
 	path := writeConfig(t, envFixture)
-	t.Setenv("APP_HTTP_SHUTDOWN_TIMEOUT", "abc")
+	t.Setenv("HTTP_SHUTDOWN_TIMEOUT", "abc")
 
 	_, err := Load(path)
 	if err == nil {
 		t.Fatal("非法取值仍然加载成功，期望报错")
 	}
-	if !strings.Contains(err.Error(), "APP_HTTP_SHUTDOWN_TIMEOUT") {
+	if !strings.Contains(err.Error(), "HTTP_SHUTDOWN_TIMEOUT") {
 		t.Errorf("err = %v，期望点名出错的变量", err)
 	}
 }
@@ -112,7 +151,7 @@ func TestEnvInvalidValueFailsFast(t *testing.T) {
 // 传进来也应当被忽略，而不是拼出半个连接串。
 func TestEnvSkipsMapFields(t *testing.T) {
 	path := writeConfig(t, envFixture)
-	t.Setenv("APP_DATABASE_PARAMS_SSLMODE", "require")
+	t.Setenv("DATABASE_PARAMS_SSLMODE", "require")
 
 	cfg, err := Load(path)
 	if err != nil {
@@ -137,67 +176,30 @@ func TestEnvAppEnvSwitchesToProd(t *testing.T) {
 	}
 }
 
-// TestEnvName 钉住命名规则：前缀 + yaml 路径，app 段并进前缀。
+// TestEnvName 钉住命名规则：yaml 路径的层级与键名统一换成下划线、全大写。
 func TestEnvName(t *testing.T) {
 	cases := map[string]string{
 		"app.env":                    "APP_ENV",
 		"app.name":                   "APP_NAME",
-		"http.addr":                  "APP_HTTP_ADDR",
-		"database.dsn":               "APP_DATABASE_DSN",
-		"cache.redis.addr":           "APP_CACHE_REDIS_ADDR",
-		"cache.memory.save_interval": "APP_CACHE_MEMORY_SAVE_INTERVAL",
+		"http.addr":                  "HTTP_ADDR",
+		"database.dsn":               "DATABASE_DSN",
+		"cache.redis.addr":           "CACHE_REDIS_ADDR",
+		"cache.memory.save_interval": "CACHE_MEMORY_SAVE_INTERVAL",
 	}
 	for key, want := range cases {
-		if got := envName("APP_", key); got != want {
-			t.Errorf("envName(\"APP_\", %q) = %q，期望 %q", key, got, want)
+		if got := envName(key); got != want {
+			t.Errorf("envName(%q) = %q，期望 %q", key, got, want)
 		}
-	}
-}
-
-// TestEnvPrefixFor 钉住前缀的推导：app.name 大写、非字母数字变下划线、末尾补一个 "_"。
-func TestEnvPrefixFor(t *testing.T) {
-	cases := map[string]string{
-		"app":        "APP_",
-		"":           "APP_", // 文件里没写 name 时落回默认名
-		"app-server": "APP_SERVER_",
-		"Orders":     "ORDERS_",
-		"app.v2":     "APP_V2_",
-		"订单中心":       "APP_", // 没有可用字母数字，退回默认前缀
-	}
-	for name, want := range cases {
-		if got := envPrefixFor(name); got != want {
-			t.Errorf("envPrefixFor(%q) = %q，期望 %q", name, got, want)
-		}
-	}
-}
-
-// TestEnvPrefixFollowsAppName：app.name 决定变量命名空间。
-//
-// 同一份配置文件被两套服务共用时，这一点是必须的：否则两边的 APP_JWT_SECRET
-// 会互相覆盖，而症状是「一套服务用着另一套服务的密钥」。
-func TestEnvPrefixFollowsAppName(t *testing.T) {
-	path := writeConfig(t, "app:\n  name: orders\njwt:\n  secret: from-file\n")
-
-	t.Setenv("ORDERS_JWT_SECRET", "from-orders")
-	t.Setenv("APP_JWT_SECRET", "must-be-ignored") // 旧前缀不再生效
-
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("加载配置: %v", err)
-	}
-	if cfg.JWT.Secret != "from-orders" {
-		t.Errorf("jwt.secret = %q，期望被 ORDERS_JWT_SECRET 覆盖", cfg.JWT.Secret)
 	}
 }
 
 // TestEnvAppNameNotOverridable：app.name 不能用环境变量改。
 //
-// 它决定前缀，再让它走环境变量就成了自指：改了名字前缀也跟着变，没法回答
-// 「该用哪个前缀去读 name」。这里把行为钉住，免得以后有人「顺手支持一下」。
+// 它决定变量命名空间的归属与默认缓存前缀；再让它走环境变量，已部署环境里按
+// 旧名注入的变量会随一次改名全部失效。这里把行为钉住，免得以后有人「顺手支持一下」。
 func TestEnvAppNameNotOverridable(t *testing.T) {
 	path := writeConfig(t, envFixture) // app.name 没写，落默认 app
 	t.Setenv("APP_NAME", "hijack")
-	t.Setenv("HIJACK_HTTP_ADDR", ":19000")
 
 	cfg, err := Load(path)
 	if err != nil {
@@ -205,8 +207,5 @@ func TestEnvAppNameNotOverridable(t *testing.T) {
 	}
 	if cfg.App.Name != "app" {
 		t.Errorf("app.name = %q，期望仍是默认的 app（该值不可被环境变量覆盖）", cfg.App.Name)
-	}
-	if cfg.HTTP.Addr != ":9000" {
-		t.Errorf("http.addr = %q，期望仍是文件里的 :9000（前缀没被 HIJACK_ 抢走）", cfg.HTTP.Addr)
 	}
 }

@@ -6,6 +6,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -17,6 +18,7 @@ import (
 	"example.com/app/internal/infra/database"
 	"example.com/app/internal/infra/logger"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server"
 	"example.com/app/internal/service"
@@ -65,7 +67,6 @@ func New(cfg *config.Config, version string) (*App, error) {
 		}
 		log.Info("数据库结构已同步")
 	}
-
 	c, err := cache.New(cfg.Cache, log)
 	if err != nil {
 		_ = database.Close(db)
@@ -78,6 +79,20 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// 跨仓储的写入走它：ctx 里带事务，仓储按 ctx 自动加入。
 	// 示例服务是单表写入，用不到；接业务时把 txs 传给需要多处落库的服务。
 	txs := repository.NewTxManager(db)
+	// 连接既有库时启动期真读一次：只 ping 通不代表表名、主键类型、列名都对得上。
+	// 这一步失败就退出，避免带着一个「连上了但查不出东西」的连接对外服务。
+	// config.Validate 已经保证 legacy=true 时 auto_migrate 与 seed 都是 false。
+	if cfg.Database.Legacy {
+		// 用一个必然查不到的主键去读一次：只 ping 通不代表表名、主键类型、列名都对得上。
+		// 查得到或查不到都算连通，其余错误（表不存在、列不匹配）就让进程带错误退出。
+		if _, err := userRepo.FindByID(context.Background(), ""); err != nil &&
+			!errors.Is(err, errs.ErrNotFound) {
+			_ = database.Close(db)
+			_ = c.Close()
+			return nil, fmt.Errorf("读取既有库 users: %w", err)
+		}
+		log.Info("既有库 users 已连通")
+	}
 
 	// ---- 业务层 ----
 	authSvc := service.NewAuthService(userRepo, c, service.AuthConfig{
@@ -98,7 +113,9 @@ func New(cfg *config.Config, version string) (*App, error) {
 		User: handler.NewUserHandler(userSvc),
 	}, version)
 
-	app := &App{Config: cfg, Server: httpServer, DB: db, Cache: c, Tx: txs, Log: log}
+	app := &App{
+		Config: cfg, Server: httpServer, DB: db, Cache: c, Tx: txs, Log: log,
+	}
 
 	// 种子数据放在装配最后：它要往各表写数据，依赖上面全部就位。
 	if cfg.Database.Seed {

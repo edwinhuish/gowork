@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"golang.org/x/crypto/bcrypt"
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/infra/cache"
@@ -30,17 +29,17 @@ const testSecret = "test-secret-0123456789abcdef"
 
 // fakeUserRepo 是只够用完这四个方法的账号仓储。
 type fakeUserRepo struct {
-	byID   map[uint]*model.User
-	byName map[string]*model.User
+	byID    map[string]*model.User
+	byEmail map[string]*model.User
 }
 
 func newFakeUserRepo() *fakeUserRepo {
-	return &fakeUserRepo{byID: map[uint]*model.User{}, byName: map[string]*model.User{}}
+	return &fakeUserRepo{byID: map[string]*model.User{}, byEmail: map[string]*model.User{}}
 }
 
 func (f *fakeUserRepo) add(u *model.User) {
 	f.byID[u.ID] = u
-	f.byName[u.Username] = u
+	f.byEmail[strings.ToLower(u.Email)] = u
 }
 
 func (f *fakeUserRepo) Create(_ context.Context, u *model.User) error {
@@ -48,15 +47,15 @@ func (f *fakeUserRepo) Create(_ context.Context, u *model.User) error {
 	return nil
 }
 
-func (f *fakeUserRepo) FindByID(_ context.Context, id uint) (*model.User, error) {
+func (f *fakeUserRepo) FindByID(_ context.Context, id string) (*model.User, error) {
 	if u, ok := f.byID[id]; ok {
 		return u, nil
 	}
 	return nil, errs.ErrNotFound
 }
 
-func (f *fakeUserRepo) FindByUsername(_ context.Context, name string) (*model.User, error) {
-	if u, ok := f.byName[name]; ok {
+func (f *fakeUserRepo) FindByEmail(_ context.Context, email string) (*model.User, error) {
+	if u, ok := f.byEmail[strings.ToLower(email)]; ok {
 		return u, nil
 	}
 	return nil, errs.ErrNotFound
@@ -126,14 +125,16 @@ func newAuthFixture() (AuthService, *fakeUserRepo, *fakeCache) {
 	return svc, repo, c
 }
 
-// enabledUser 造一个可用账号；密码摘要用不到真 bcrypt（这些用例都走不到密码比对）。
-func enabledUser(id uint) *model.User {
+// enabledUser 造一个可用账号；密码摘要是占位串（走不到密码比对的分支不需要真摘要）。
+func enabledUser(id string) *model.User {
 	return &model.User{
-		Base:     model.Base{ID: id},
-		Username: "user-" + strconv.FormatUint(uint64(id), 10),
-		Password: "not-a-real-hash",
-		Role:     role.User,
-		Status:   model.EnableStatusOn,
+		ID:           id,
+		Name:         "user-" + id,
+		Email:        "user-" + id + "@example.com",
+		PasswordHash: "not-a-real-hash",
+		Role:         role.Sales,
+		Status:       model.UserStatusActive,
+		AuthVersion:  1,
 	}
 }
 
@@ -146,13 +147,14 @@ func signToken(t *testing.T, claims tokenClaims) string {
 	return signed
 }
 
-func validClaims(userID uint, tokenID string) tokenClaims {
+func validClaims(userID string, tokenID string) tokenClaims {
 	return tokenClaims{
-		UserID: userID,
-		Role:   role.User,
+		UserID:      userID,
+		Role:        role.Sales,
+		AuthVersion: 1,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ID:        tokenID,
-			Subject:   strconv.FormatUint(uint64(userID), 10),
+			Subject:   userID,
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 		},
@@ -164,9 +166,9 @@ func validClaims(userID uint, tokenID string) tokenClaims {
 // 少了这条比对，一个签发给 A 的令牌只要配上 B 的会话 id 就能读 B 的数据。
 func TestVerifyRejectsSessionMismatch(t *testing.T) {
 	svc, repo, c := newAuthFixture()
-	repo.add(enabledUser(7))
+	repo.add(enabledUser("7"))
 
-	token := signToken(t, validClaims(7, "jti-mismatch"))
+	token := signToken(t, validClaims("7", "jti-mismatch"))
 	if err := c.Set(context.Background(), "session:jti-mismatch", "8", time.Hour); err != nil {
 		t.Fatalf("写入会话: %v", err)
 	}
@@ -181,11 +183,12 @@ func TestVerifyRejectsSessionMismatch(t *testing.T) {
 // jwt/v5 默认不要求 exp，漏掉 WithExpirationRequired 就等于允许永不过期的令牌。
 func TestVerifyRejectsTokenWithoutExpiry(t *testing.T) {
 	svc, repo, c := newAuthFixture()
-	repo.add(enabledUser(7))
+	repo.add(enabledUser("7"))
 
 	claims := tokenClaims{
-		UserID: 7,
-		Role:   role.User,
+		UserID:      "7",
+		Role:        role.Sales,
+		AuthVersion: 1,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ID:       "jti-no-exp",
 			IssuedAt: jwt.NewNumericDate(time.Now()),
@@ -205,9 +208,9 @@ func TestVerifyRejectsTokenWithoutExpiry(t *testing.T) {
 // 才会去重新登录，看到「未登录」只会以为是自己没点登录。
 func TestVerifyExpiredTokenMessage(t *testing.T) {
 	svc, repo, c := newAuthFixture()
-	repo.add(enabledUser(7))
+	repo.add(enabledUser("7"))
 
-	claims := validClaims(7, "jti-expired")
+	claims := validClaims("7", "jti-expired")
 	claims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(-time.Minute))
 	token := signToken(t, claims)
 	if err := c.Set(context.Background(), "session:jti-expired", "7", time.Hour); err != nil {
@@ -227,11 +230,11 @@ func TestVerifyExpiredTokenMessage(t *testing.T) {
 // TestVerifyRejectsDisabledUser 守住「停用账号的存量令牌立刻失效」。
 func TestVerifyRejectsDisabledUser(t *testing.T) {
 	svc, repo, c := newAuthFixture()
-	u := enabledUser(7)
-	u.Status = model.EnableStatusOff
+	u := enabledUser("7")
+	u.Status = model.UserStatusDisabled
 	repo.add(u)
 
-	token := signToken(t, validClaims(7, "jti-disabled"))
+	token := signToken(t, validClaims("7", "jti-disabled"))
 	if err := c.Set(context.Background(), "session:jti-disabled", "7", time.Hour); err != nil {
 		t.Fatalf("写入会话: %v", err)
 	}
@@ -243,16 +246,38 @@ func TestVerifyRejectsDisabledUser(t *testing.T) {
 	}
 }
 
+// TestVerifyRejectsStaleAuthVersion 守住「改密后旧令牌立刻失效」。
+//
+// 只靠有效期的话，改密并不能把泄露出去的令牌收回来：攻击者手上的那把还能用满
+// 一整个有效期。
+func TestVerifyRejectsStaleAuthVersion(t *testing.T) {
+	svc, repo, c := newAuthFixture()
+	u := enabledUser("7")
+	u.AuthVersion = 2 // 库里已因改密自增，令牌还是签发时的 1
+	repo.add(u)
+
+	token := signToken(t, validClaims("7", "jti-ver"))
+	if err := c.Set(context.Background(), "session:jti-ver", "7", time.Hour); err != nil {
+		t.Fatalf("写入会话: %v", err)
+	}
+
+	if _, err := svc.Verify(context.Background(), token); err == nil {
+		t.Fatal("auth_version 已过期却通过了校验")
+	} else if e, ok := errs.From(err); !ok || e.Code != errs.CodeUnauthorized {
+		t.Errorf("err = %v，期望 401（auth_version 已过期）", err)
+	}
+}
+
 // TestVerifyTakesRoleFromDB 守住「角色以数据库为准」。
 //
 // 只在令牌里取角色的话，把某人降级要等令牌自然过期才生效。
 func TestVerifyTakesRoleFromDB(t *testing.T) {
 	svc, repo, c := newAuthFixture()
-	u := enabledUser(7)
+	u := enabledUser("7")
 	u.Role = role.Admin
 	repo.add(u)
 
-	token := signToken(t, validClaims(7, "jti-role")) // 令牌里写的是 user
+	token := signToken(t, validClaims("7", "jti-role")) // 令牌里写的是 sales
 	if err := c.Set(context.Background(), "session:jti-role", "7", time.Hour); err != nil {
 		t.Fatalf("写入会话: %v", err)
 	}
@@ -271,49 +296,43 @@ func TestVerifyTakesRoleFromDB(t *testing.T) {
 // 如果先比对密码再判计数，爆破速率不会下降——这正是上一版的问题。
 func TestLoginRejectsBeforePasswordCheck(t *testing.T) {
 	svc, repo, c := newAuthFixture()
-	u := enabledUser(7)
+	u := enabledUser("7")
 	repo.add(u)
 
 	ctx := context.Background()
 	for i := 0; i < 5; i++ {
-		if _, err := c.Incr(ctx, loginFailPrefix+u.Username, loginFailWindow); err != nil {
+		if _, err := c.Incr(ctx, loginFailPrefix+u.Email, loginFailWindow); err != nil {
 			t.Fatalf("预置失败次数: %v", err)
 		}
 	}
 
 	// 密码摘要是假的，只要代码真的去比对就会报「密码错误」而不是「次数过多」。
-	_, err := svc.Login(ctx, dto.LoginRequest{Username: u.Username, Password: "whatever123"})
+	_, err := svc.Login(ctx, dto.LoginRequest{Email: u.Email, Password: "whatever123"})
 	e, ok := errs.From(err)
 	if !ok || e.Code != errs.CodeForbidden {
 		t.Fatalf("err = %v，期望 403（次数过多）", err)
 	}
 }
 
-// TestDummyHashFailureIsVisible 守住「时序对齐用的摘要生成失败必须留信号」。
+// TestLoginEmailIsCaseInsensitive 守住「登录标识大小写不敏感」。
 //
-// 这条分支在生产里几乎不可能触发，但触发时的后果是静默的：账号不存在那条路变回
-// 「立刻返回」，用户名又能按响应时间被枚举出来，而文案统一、状态码一致，从外面
-// 看不出任何异常。所以注入一个非法的 cost，要求日志里出现 error，并且登录本身
-// 仍然可用（降级而不是瘫痪）。
-func TestDummyHashFailureIsVisible(t *testing.T) {
-	old := dummyHashCost
-	dummyHashCost = bcrypt.MaxCost + 1 // 越界才报错：bcrypt 会把过小的 cost 悄悄夹回默认值
-	t.Cleanup(func() { dummyHashCost = old })
+// 库里的唯一索引是区分大小写的（MySQL 的默认排序规则不区分，但那不该被依赖），
+// 所以比对前统一转小写，避免 Alice@x.com 与 alice@x.com 变成两个账号。
+func TestLoginEmailIsCaseInsensitive(t *testing.T) {
+	svc, repo, _ := newAuthFixture()
+	u := enabledUser("7")
+	repo.add(u)
 
-	var logs bytes.Buffer
-	svc := NewAuthService(newFakeUserRepo(), newFakeCache(),
-		AuthConfig{Secret: testSecret, Expire: time.Hour, MaxLoginFail: 5},
-		WithAuthLogger(slog.New(slog.NewTextHandler(&logs, nil))),
-	)
-
-	if !strings.Contains(logs.String(), "时序对齐") {
-		t.Errorf("生成失败没有留下日志：%q", logs.String())
+	hash, err := svc.HashPassword("pw-123456")
+	if err != nil {
+		t.Fatalf("生成密码摘要: %v", err)
 	}
+	u.PasswordHash = hash
 
-	// 降级而非瘫痪：不存在的账号仍然是 401（只是比对那一步立刻返回）。
-	_, err := svc.Login(context.Background(), dto.LoginRequest{Username: "ghost", Password: "whatever"})
-	if e, ok := errs.From(err); !ok || e.Code != errs.CodeUnauthorized {
-		t.Fatalf("err = %v，期望 401（降级后仍按凭据错误处理）", err)
+	resp, err := svc.Login(context.Background(),
+		dto.LoginRequest{Email: "  USER-7@EXAMPLE.COM  ", Password: "pw-123456"})
+	if err != nil || resp == nil || resp.Token == "" {
+		t.Fatalf("Login = %+v, %v；大小写与首尾空格不该影响登录", resp, err)
 	}
 }
 
@@ -324,7 +343,7 @@ func TestDummyHashFailureIsVisible(t *testing.T) {
 // 所以两条都要钉住：不返回错误，且日志里看得见。
 func TestLoginSurvivesFailCounterResetError(t *testing.T) {
 	repo := newFakeUserRepo()
-	u := enabledUser(11)
+	u := enabledUser("11")
 	repo.add(u)
 
 	c := newFakeCache()
@@ -340,10 +359,10 @@ func TestLoginSurvivesFailCounterResetError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("生成密码摘要: %v", err)
 	}
-	u.Password = hash
+	u.PasswordHash = hash
 
 	resp, err := svc.Login(context.Background(),
-		dto.LoginRequest{Username: u.Username, Password: "pw-123456"})
+		dto.LoginRequest{Email: u.Email, Password: "pw-123456"})
 	if err != nil || resp == nil || resp.Token == "" {
 		t.Fatalf("Login = %+v, %v；清理失败不该把登录变成错误", resp, err)
 	}

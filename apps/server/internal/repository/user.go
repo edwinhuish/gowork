@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -13,32 +14,57 @@ import (
 
 // UserRepository 是账号的数据访问接口。
 //
-// 接口定义在消费者（service）所依赖的这一侧，实现细节不外露；
-// 嵌入的 Base 已经提供 Create / FindByID / DeleteByID 等通用方法。
+// 不嵌入 Base[model.User]：那张表是 varchar(64) 主键、没有软删除，
+// Base 的 FindByID / DeleteByID 都假设自增整数主键加 deleted_at 标记。
 type UserRepository interface {
 	Create(ctx context.Context, u *model.User) error
-	FindByID(ctx context.Context, id uint) (*model.User, error)
-	FindByUsername(ctx context.Context, username string) (*model.User, error)
+	FindByID(ctx context.Context, id string) (*model.User, error)
+	// FindByEmail 按登录标识查账号。邮箱在库里大小写敏感（utf8mb4 的排序规则
+	// 也可能因部署而异），这里统一转小写后再比对，落库时同理。
+	FindByEmail(ctx context.Context, email string) (*model.User, error)
 	List(ctx context.Context) ([]model.User, error)
 }
 
 type userRepository struct {
-	*Base[model.User]
+	db *gorm.DB
 }
 
 // NewUserRepository 构造账号仓储。
 func NewUserRepository(db *gorm.DB) UserRepository {
-	return &userRepository{Base: NewBase[model.User](db)}
+	return &userRepository{db: db}
 }
 
-func (r *userRepository) FindByUsername(ctx context.Context, username string) (*model.User, error) {
+// conn 取这次操作该用的连接：ctx 里带着事务就用事务，否则用池子。
+func (r *userRepository) conn(ctx context.Context) *gorm.DB { return dbFor(ctx, r.db) }
+
+func (r *userRepository) Create(ctx context.Context, u *model.User) error {
+	u.Email = strings.ToLower(u.Email)
+	if err := r.conn(ctx).Create(u).Error; err != nil {
+		return fmt.Errorf("创建账号 %s: %w", u.Email, err)
+	}
+	return nil
+}
+
+func (r *userRepository) FindByID(ctx context.Context, id string) (*model.User, error) {
 	var u model.User
-	err := r.conn(ctx).Where("username = ?", username).First(&u).Error
+	err := r.conn(ctx).Where("id = ?", id).First(&u).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, errs.ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("按用户名查询账号 %s: %w", username, err)
+		return nil, fmt.Errorf("查询账号 id=%s: %w", id, err)
+	}
+	return &u, nil
+}
+
+func (r *userRepository) FindByEmail(ctx context.Context, email string) (*model.User, error) {
+	var u model.User
+	err := r.conn(ctx).Where("email = ?", strings.ToLower(email)).First(&u).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, errs.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("按邮箱查询账号 %s: %w", email, err)
 	}
 	return &u, nil
 }

@@ -87,7 +87,7 @@ func TestEnvelopeShape(t *testing.T) {
 
 	// ---- 鉴权：错误码与 request_id ----
 	status, hdr, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
-		`{"username":"admin","password":"wrong-password"}`, "")
+		`{"email":"admin@example.com","password":"wrong-password"}`, "")
 	if status != http.StatusUnauthorized {
 		t.Fatalf("登录失败的状态码 = %d，期望 401", status)
 	}
@@ -102,7 +102,7 @@ func TestEnvelopeShape(t *testing.T) {
 
 	// ---- 登录成功 ----
 	status, hdr, doc = call(t, srv, http.MethodPost, "/api/v1/auth/login",
-		`{"username":"admin","password":"admin123"}`, "")
+		`{"email":"admin@example.com","password":"admin123"}`, "")
 	if status != http.StatusOK {
 		t.Fatalf("登录成功的状态码 = %d，期望 200", status)
 	}

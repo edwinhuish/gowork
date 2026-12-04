@@ -52,7 +52,7 @@ func TestRepositoryAgainstRealDriver(t *testing.T) {
 	ctx := context.Background()
 
 	title := "probe-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	note := &model.Note{Title: title, Content: "v1", OwnerID: 1}
+	note := &model.Note{Title: title, Content: "v1", OwnerID: "1"}
 	if err := repo.Create(ctx, note); err != nil {
 		t.Fatalf("创建: %v", err)
 	}

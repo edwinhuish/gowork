@@ -1,9 +1,9 @@
 import { http } from '@/api/client'
 import type { LoginResult, UserInfo } from '@/types'
 
-/** 登录，返回令牌与账号信息。 */
-export function login(username: string, password: string) {
-  return http.post<LoginResult>('/auth/login', { username, password })
+/** 登录，返回令牌与账号信息。登录标识是邮箱（users.email）。 */
+export function login(email: string, password: string) {
+  return http.post<LoginResult>('/auth/login', { email, password })
 }
 
 /** 取当前登录身份。令牌失效时会抛 ApiError(401)，由调用方清登录态。 */

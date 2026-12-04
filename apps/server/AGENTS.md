@@ -26,8 +26,15 @@
   其余任务不读参数）。参数值本身写错（如 `--db=oracle`）仍然报错——那是本端自己的开关。
   `run`、`tidy`、`tool:air` 只在本地使用（`task -d apps/server <任务>` 或 `task server:<任务>`）。
   改名前先确认调用方。
-- 本端开发环境需要的容器由本端自己负责：编排文件是 `deploy/docker-compose.yml`，
-  由 `dev -- --db=pg` / `dev -- --db=mysql` 在使用前拉起。不要指望仓库根去启动容器。
+- 本端开发环境需要的容器由本端自己负责：编排文件是本目录的 `docker-compose.yml`
+  （没有 profile，起哪几个服务由 dev 任务的 --db 决定），数据落盘在 `.docker-data/`。
+  `dev -- --db=mysql` 与 `dev -- --db=pg` 都会在使用前拉起各自的容器（默认 SQLite 档不需要容器）。
+  不要指望仓库根去启动容器。
+- **演示库的初始结构与数据是本端的资产**：本目录的 `gowork.schema.sql`（233 张表）与
+  `gowork.data.sql`（真实行数据）来自既有系统 `goodjob_crm_dev` 的真实导出，
+  由 MySQL 容器 initdb 时按文件名顺序执行。它们是快照，不随既有系统演进自动更新；
+  重新导出时保持同样的文件头（库名说明 + `SET NAMES utf8mb4;`），否则中文字段会按 latin1 双编码。
+  不要往这两份文件里手写改动，也不要让服务在 `legacy: true` 下去建表或写种子。
 - **本目录是可运行样板，不是最终业务形状。** 接真实业务时，凡是与既有系统的库结构、
   字段名、响应形状冲突的实现细节，以那套既有契约为准；不要为了「模板干净」去动既有数据
   或既有前端。框架层面的分层与约束要守，业务形状不迁就模板。
@@ -45,6 +52,8 @@
 | 请求 ID | 中间件生成或透传，响应头 `X-Request-ID` 与响应体 `request_id` 一致 |
 | 字段命名 | json 一律 `snake_case` |
 | 时间 | `time.Time` 序列化为 RFC3339；「业务日期」存本地日历日的 UTC 零点（不带时分秒）；令牌过期 `expires_at` 用 Unix 秒 |
+| 账号标识 | 登录入参是 `{"email","password"}`；`email` 比对前做 `trim + 小写`。`user.id` 是字符串，`owner_id` 与令牌 claim 同类型，消费方不要转数字 |
+| 账号字段 | 登录响应与 `/api/v1/users` 列表项同形：`id`/`name`/`email`/`role`/`status`；`role` 取 `super_admin`/`admin`/`manager`/`sales`，`status` 取 `active`/`disabled`。`password_hash` 不出现在任何响应里 |
 
 响应体只有一种形状：
 
@@ -96,13 +105,15 @@
 - **按身份隔离的资源**（当前是 `/api/v1/notes`）：管理员可见全部；其他角色只能看到自己创建的
   记录，请求里带了别人的 `owner_id` 也不会放开。越权访问单条记录返回 **404（40401）而不是
   403**——403 等于确认「这条 id 存在」，连续试就能数出别人的数据量。
-- **登录失败锁定**：同一用户名连续失败达到 5 次后，15 分钟内一律返回 `40301`，期间不再比对
+- **登录失败锁定**：同一邮箱连续失败达到 5 次后，15 分钟内一律返回 `40301`，期间不再比对
   密码；登录成功清零计数。它是「真拒绝」而不是「事后换文案」，否则爆破速率一点不会降。
   清零失败（缓存删除报错）不把登录翻成 500——令牌已经签出——但会重试一次并打一条 warn：
   那条日志意味着该账号可能在窗口期内被误锁。
 - **登录按 IP 限流**：同一 IP 对 `/api/v1/auth/login` 超过 20 次/分钟返回 `42901`
   （`middleware.RateLimit`，计数走 `cache`）。两者互补：账号锁定限「猜同一个账号」，
-  IP 限流限「换着用户名刷」——后者每个账号只错一次，账号锁定一次都不会触发，CPU 却被打满。
+  IP 限流限「换着邮箱刷」——后者每个账号只错一次，账号锁定一次都不会触发，CPU 却被打满。
+- **账号过期单独一句文案**：`users.expires_at` 非空且已过期时返回 `40301`，文案与「密码错误」、
+  「账号停用」都不同——登录页原样展示 `message`，不要统一成一句。
 - **`PUT` 是全量覆盖**：省略 `content` 等于清空它。`omitempty` 只影响序列化，不影响反序列化，
   所以「没传」与「传空串」在服务端无法区分；要局部更新得先读后写，或另开 `PATCH`。
 
@@ -151,8 +162,10 @@ plugin ──> manifest / registry / builder / engine / node / bridge / static /
 ```
 
 `pkg` 里放的是**被多个层共用、又不属于任何一层**的纯判断与常量。角色就是这种：
-`pkg/role` 定义 `Admin`/`User` 与 `SeesAllData`，service 判数据范围、`ctxs.Principal.IsAdmin`
-判能不能进管理端接口，两边用同一份定义。别把它塞回 `model`——那会让 HTTP 层为了比较一个
+`pkg/role` 定义 `SuperAdmin`/`Admin`/`Manager`/`Sales` 与 `SeesAllData`（前两个可见全部数据），
+service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接口，两边用同一份定义。
+取值与真实库 `users.role` 列一致（`super_admin`/`admin`/`manager`/`sales`），
+别在两端各写一份字符串。别把它塞回 `model`——那会让 HTTP 层为了比较一个
 字符串去 import ORM，换持久化实现时 `ctxs` 也得跟着改。
 
 反向 import 一定是设计错了：要么这段逻辑放错了层，要么该用 Option 注入。
@@ -196,7 +209,8 @@ plugin ──> manifest / registry / builder / engine / node / bridge / static /
 - `response.Fail` 只给中间件与错误序列化器（`internal/server/hooks.go`）用——它们在
   Fuego 的 Flow 之外，拿不到 handler 的返回值，只能自己写响应。
 - **每个对外函数带 `ctx context.Context`** 并一路传到底：超时与取消靠它传导到驱动层。
-- **软删除用 `model.DeletedAt`**，唯一索引把 `deleted_at` 排进去（`priority` 见 `model/user.go`）。
+- **软删除用 `model.DeletedAt`**，唯一索引把 `deleted_at` 排进去（写法见 `model/note.go`）。
+  不是每张表都该有：`users` 来自既有库，那套表是硬删除、也没有 `updated_at`，不要给它补。
 - **跨表写入用 `repository.TxManager`**，不要在 service 里手写 `db.Begin()`。装配产物是
   `bootstrap.App.Tx`：接业务时把它当构造参数或选项传给需要多处落库的 service，
   仓储方法会自动加入同一个事务（它们从 ctx 取连接）。示例服务都是单表写入，所以启动路径上
@@ -270,36 +284,71 @@ plugin ──> manifest / registry / builder / engine / node / bridge / static /
 「换存储不改代码」是这个工程的前提：`database.driver` 改成 `postgres` / `mysql` / `sqlite`，
 `cache.driver` 改成 `redis` / `memory`，业务层零改动。改完至少跑一次 `task test`，再接真实库验证。
 
+**开发默认是 SQLite + 内存缓存**（零外部依赖）：`configs/config.yaml`（本地副本，已忽略）
+打底，同目录 `.env`（godotenv 加载，已忽略）用裸变量名覆盖同名字段——本机连演示库
+`gowork` 就是靠这份 `.env`（`DATABASE_DRIVER=mysql` + `DATABASE_LEGACY=true`）。
+入库模板 `config.sqlite.yaml` / `config.mysql.yaml` / `config.postgres.yaml` 三档齐备；
+`config.mysql.yaml` 自带 `legacy: true`（连接既有 233 表，只读不建表）。
+
+### 账号表 `users` 来自既有库，不套模板的 `Base`
+
+`model.User` 直接映射 GoodJob 的 `users` 表，**没有** `Base`、自增主键、软删除或 `updated_at`：
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `id` | `varchar(64)` 主键 | 业务生成的字符串 id，不是自增 |
+| `name` / `email` | `varchar(100)` / `varchar(180)` | `email` 唯一，登录标识；比对前统一 `strings.ToLower(strings.TrimSpace(...))` |
+| `password_hash` | `varchar(255)` | `scrypt$<salt>$<hash>`（Node `crypto.scrypt` 默认参数 N=16384,r=8,p=1，keylen 64，base64url）；非该前缀时按 sha256 回退比对旧数据 |
+| `role` | `varchar(20)` | `super_admin` / `admin` / `manager` / `sales`，与 `pkg/role` 相同 |
+| `team_id` | `varchar(64)` | 必有值，无默认 |
+| `avatar` | `varchar(8)` 可空 | 目前是短文本，不是 URL |
+| `status` | `varchar(20)` | `active` / `disabled`；只有 `active` 能登录 |
+| `auth_version` | `int` | 改密自增；令牌 claim `ver` 与之不等即失效 |
+| `created_at` | `datetime(3)` | |
+| `expires_at` | `datetime(3)` 可空 | 非空且已过期即拒绝登录，文案与账号停用分开 |
+
+删除 `users` 行是硬删除。写仓储时因此**不能**用 `Base[T]`，`repository.UserRepository`
+自己持 `*gorm.DB` 并复用 `dbFor(ctx, db)` 以支持事务；换新方法时照这个形状加。
+
 ## 7. 配置与密钥
 
-优先级：**配置文件 < 环境变量**，生产模板 `configs/config.prod.yaml`。
+加载用 **godotenv + viper**：`Load` 先由 godotenv 读工作目录下的 `.env`（不存在则跳过，
+它也不覆盖进程里已有的变量），再由 viper 读 `-config` 指定的 yaml。优先级：
+**配置文件 < `.env` < 进程环境变量**（容器编排注入的变量始终最高）。
 
-变量名由字段的 yaml 路径推导，**不需要单独登记**：前缀取自 `app.name`（转大写 + `_`，非 ASCII
-字母数字换成下划线），后面接路径，层级与键名统一用下划线、`app` 段并进前缀。例：
+变量名由字段的 yaml 路径推导，**不需要单独登记**：层级与键名统一换成下划线、全大写、
+无前缀，`app` 段自然带出 `APP_`。例：
 
-| `app.name` | `http.addr` | `database.dsn` | `cache.memory.save_interval` |
-|---|---|---|---|
-| `app` | `APP_HTTP_ADDR` | `APP_DATABASE_DSN` | `APP_CACHE_MEMORY_SAVE_INTERVAL` |
-| `orders` | `ORDERS_HTTP_ADDR` | `ORDERS_DATABASE_DSN` | `ORDERS_CACHE_MEMORY_SAVE_INTERVAL` |
-| `app-server` | `APP_SERVER_HTTP_ADDR` | `APP_SERVER_DATABASE_DSN` | `APP_SERVER_CACHE_MEMORY_SAVE_INTERVAL` |
+| yaml 键 | 环境变量 |
+|---|---|
+| `app.env` | `APP_ENV` |
+| `http.addr` | `HTTP_ADDR` |
+| `database.dsn` | `DATABASE_DSN` |
+| `cache.memory.save_interval` | `CACHE_MEMORY_SAVE_INTERVAL` |
 
-前缀随项目名走，同一个模板跑两套服务时两套变量互不覆盖。**`app.name` 自己不能被环境变量改**：
-它决定前缀，再让它走环境变量就成了自指。加一个字段就自动多一个变量。
+**`app.name` 自己不能被环境变量改**：改名会让已部署环境按旧名注入的变量全部静默失效。
+加一个字段就自动多一个变量；变量在 yaml 里没有对应键也生效（viper 里显式 Set，
+不依赖 AutomaticEnv 的「键必须先存在」）。
 
-- 列表用逗号分隔，自动去首尾空格与空项：`APP_HTTP_CORS_ORIGINS="https://a,https://b"`。
+- 列表用逗号分隔，自动去首尾空格与空项：`HTTP_CORS_ORIGINS="https://a,https://b"`。
 - 空字符串视为「未设置」，保持配置文件里的值——`VAR=${VAR}` 展开成空串不会把生产密钥清空。
-- 取值非法（`APP_HTTP_SHUTDOWN_TIMEOUT=abc`）直接拒绝启动，并点名是哪个变量。
+- 取值非法（`HTTP_SHUTDOWN_TIMEOUT=abc`）直接拒绝启动，并在报错里点名本次生效的变量。
+- `jwt.expire` 在环境变量里额外接受时长写法（`JWT_EXPIRE=24h`），只对这一个键生效；
+  非整小时（如 `90m`）拒绝启动。
 - `database.params` 这类 map 没有环境变量出口，改它们请直接改配置文件。
+- `database.driver` 配 mysql/pg 时 dsn 不能是 sqlite 连接串（`file:` 前缀）：那是 yaml 模板
+  没清干净、`.env` 只切了驱动导致的串档事故，启动期直接点名报错。
 
 | 项 | 默认 | 说明 |
 |---|---|---|
 | `http.addr` | `:8080` | 监听地址；消费方连的就是这个端口 |
 | `http.cors_origins` | 本地 `5173` 两个来源 | 跨域白名单；**生产必须非空**，空名单的语义是允许任意来源，`Validate` 会拒绝启动 |
-| `app.seed_admin_*` | `admin` / `admin123` | 仅在 `database.seed: true` 时建号，上线前必须改 |
+| `app.seed_admin_email` / `app.seed_admin_password` | `admin@example.com` / `admin123` | 仅在 `database.seed: true` 时建号，上线前必须改；邮箱是登录标识 |
+| `database.legacy` | `false` | 连接指向既有系统的库时为 `true`：禁止结构同步与种子写入，只读既有表。要求同时 `auto_migrate: false`、`seed: false` |
 | `database.auto_migrate` | `true` | 启动即同步表结构；生产建议改显式迁移 |
 | `database.driver` | `sqlite` | 也可 `postgres` / `mysql`，字段名一致 |
 | `cache.driver` | `memory`（落盘 `data/cache.snapshot`） | 也可 `redis`；`fallback_to_memory` 生产应为 false |
-| `jwt.secret` | 开发用固定串 | 生产必须用 `APP_JWT_SECRET` 注入 32 位以上随机串 |
+| `jwt.secret` | 开发用固定串 | 生产必须用 `JWT_SECRET` 注入 32 位以上随机串 |
 | `plugins.dir` | `data/plugins` | 插件安装目录；`data/` 已被忽略，不要为此新增忽略规则 |
 | `plugins.enabled` | 空 | 空 = 加载目录下全部（仅非生产）；生产必须显式列出白名单 |
 | `plugins.watch` | 非生产 `true` | 热重载开关；生产必须 `false` |
@@ -312,6 +361,8 @@ plugin ──> manifest / registry / builder / engine / node / bridge / static /
   失败就退出，而不是等到第一个请求才 500。
 - 新增配置项要同时改：结构体字段（带 `yaml` tag）+ 默认值 + 校验 + 本节表格；只加结构体字段等于给了个零值。
   环境变量出口由 `yaml` tag 自动推导，不用再登记一次——但 tag 写错，变量名就会跟着错。
+- 配置模板有 sqlite / mysql / postgres 三份（`configs/config.*.yaml`），`config.yaml` 是本地副本
+  （已忽略）；改模板字段后跑 `go test ./internal/config` 守住它们都能通过校验。
 
 ## 8. 注释与命名
 
@@ -319,7 +370,7 @@ plugin ──> manifest / registry / builder / engine / node / bridge / static /
   `// 计数与取数分别构建查询：复用同一个 *gorm.DB 会让 Count 的 statement 残留到 Find 上` 才是。
 - 踩过的坑值得写进注释：它比文档更靠近代码，改代码的人一定会看到。
 - 命名用业务语言（`Note`、`OwnerID`），不要用技术缩写（`Nt`、`oid`）。
-- 表名 `sys_` / `biz_` 前缀，和现有保持一致。
+- 表名 `sys_` / `biz_` 前缀，和现有保持一致。既有库的表保持原名（`users` 不再加前缀）。
 
 ## 9. 运行与自检
 
@@ -328,9 +379,9 @@ plugin ──> manifest / registry / builder / engine / node / bridge / static /
 ```bash
 task install             # go mod download + tidy
 task install -- --ci     # 只 go mod download，不改 go.mod / go.sum
-task dev                 # air 热重载，默认 SQLite + 内存缓存，监听 :8080（不需要容器）
+task dev                 # air 热重载，默认 SQLite + 内存缓存（零外部依赖）
+task dev -- --db=mysql   # 连 MySQL 演示库 gowork + Redis：先拉起容器，再热重载
 task dev -- --db=pg      # PostgreSQL + Redis：先拉起本端容器，再热重载
-task dev -- --db=mysql   # MySQL + Redis：同上
 task dev -- --once       # 单次启动、不监听（可与 --db 组合）
 task dev -- --down       # 停掉上面拉起的容器（数据卷保留）
 task fmt                 # gofmt
@@ -339,8 +390,17 @@ task test                # 单元测试
 task build               # 产物到 bin/app-server，版本号构建期注入
 ```
 
-首次启动会自动建表并写入 `app.seed_admin_*` 那个账号；`data/` 下是 SQLite 与缓存快照，
-要推倒重来就删 `data/app.db*` 与 `data/cache.snapshot`。
+默认档（SQLite）读 `configs/config.yaml`（本地副本，已在 `.gitignore` 里，各机器可随意改），
+再叠加工作目录 `.env` 的覆盖。连演示库 `gowork` 有两种方式：本机 `.env` 写
+`DATABASE_DRIVER=mysql` + `DATABASE_LEGACY=true` 等裸变量名（本机现在就是这样连的），
+或 `task dev -- --db=mysql` 读入库模板 `config.mysql.yaml` 并拉起容器。演示库的结构与数据
+在容器首次创建时由 `gowork.schema.sql` 与 `gowork.data.sql` 导入，且必须
+`database.legacy: true`：`auto_migrate` 与 `seed` 同时为 `false`，本服务不建表、不写种子。
+要回到初始演示数据，停掉容器后删掉 `.docker-data/mysql` 目录再启动即可。
+
+`--db=sqlite / --db=mysql / --db=pg` 只决定配置文件来源（默认与 `--db=sqlite` 读
+`config.yaml`，其余读各自模板）与容器编排；`.env` 里的变量在三种档位下都会覆盖 yaml，
+所以换档前先确认 `.env` 里的 `DATABASE_DRIVER` 与目标档位一致。
 
 驱动相关的语义（MySQL 的 UPDATE 行数、软删除唯一索引、乐观锁时间精度）在 SQLite 上
 跑不出来，`cache` 两套实现「语义一致」的对照表也只有真 Redis 能验。这两个用例默认

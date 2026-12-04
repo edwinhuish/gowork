@@ -16,17 +16,19 @@ export interface NoteItem {
   id: number
   title: string
   content: string
-  owner_id: number
+  /** 创建者的 users.id（字符串，形如 "usr_xxx"）。 */
+  owner_id: string
   created_at: string
   updated_at: string
 }
 
-/** 当前登录账号。 */
+/** 当前登录账号。字段与后端 dto.UserInfo 一一对应。 */
 export interface UserInfo {
-  id: number
-  username: string
-  nickname: string
+  id: string
+  name: string
+  email: string
   role: string
+  status: string
 }
 
 /** 登录成功的响应体。 */

@@ -1,12 +1,10 @@
 package dto
 
-// UserItem 是账号列表的一行：账号信息 + 状态。
+// UserItem 是账号列表的一行。
 //
-// 嵌入 UserInfo 而不是把四个字段再列一遍：登录响应里的 user、Profile 的返回体、
-// 列表里的每一行是同一个形状，分头声明的结果是加一个字段时漏掉一处，
-// 同一个账号在两处接口里长得不一样，而编译不会报错。
+// 直接复用 UserInfo：登录响应里的 user、Profile 的返回体、列表里的每一行是同一个
+// 形状，分头声明的结果是加字段时漏一处，同一个账号在两处接口里长得不一样，而编译
+// 不会报错。状态已经是 UserInfo 里的字符串列，不再额外开一个 int8 字段。
 type UserItem struct {
 	UserInfo
-	// Status 1 启用 / 0 停用。
-	Status int8 `json:"status"`
 }

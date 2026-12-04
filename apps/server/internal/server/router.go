@@ -73,7 +73,7 @@ func New(
 ) *Server {
 	fg := newFuegoServer(cfg, log, version)
 
-	registerRoutes(fg, log, h, auth, limiter)
+	registerRoutes(fg, log, h, auth, limiter, cfg.Database.Legacy)
 
 	// 文档路由最后注册：它自己也是两条路由，先注册会让它们排在业务路由之前，
 	// 出问题时不容易判断「文档是不是把业务路由盖住了」。
@@ -191,7 +191,7 @@ func docsEnabled(cfg *config.Config) bool {
 // 两者都靠这一处集中表达，而不是散在 handler 里。
 func registerRoutes(
 	s *fuego.Server, log *slog.Logger, h Handlers, auth service.AuthService,
-	limiter middleware.Limiter,
+	limiter middleware.Limiter, legacy bool,
 ) {
 	// 需要登录的路由统一带：鉴权中间件、文档里的 security、以及最常见的失败码。
 	// 加同类接口时复用 secured，别自己拼 OptionMiddleware —— 漏挂不会报错。
@@ -240,6 +240,25 @@ func registerRoutes(
 		slices.Concat(doc("logout", "登出并失效当前会话", "auth"), secured)...,
 	)
 
+	// 示例资源只在模板自己的库里注册。
+	//
+	// 连接既有库时 biz_note 不存在：照常注册的话，每次请求都变成 500
+	// 「Table doesn't exist」——错误码本身没错，错在把一个纯示例资源挂到了
+	// 一套没有它的库上。不注册，它就是一个诚实的 404。
+	if !legacy {
+		registerNoteRoutes(s, h, secured)
+	}
+
+	fuego.Get(s, "/api/v1/users", h.User.List,
+		slices.Concat(doc("listUsers", "账号目录（仅管理员）", "user"), adminOnly)...,
+	)
+}
+
+// registerNoteRoutes 注册示例资源 note 的全部路由。
+//
+// 单独拆出来是为了让「这批路由可以被整体跳过」这件事在调用处一眼可见，
+// 而不是在一长串注册里夹一个 if。
+func registerNoteRoutes(s *fuego.Server, h Handlers, secured []fuego.RouteOption) {
 	fuego.Get(s, "/api/v1/notes", h.Note.List,
 		slices.Concat(
 			doc("listNotes", "分页查询示例记录", "note"),
@@ -277,10 +296,6 @@ func registerRoutes(
 	fuego.Delete(s, "/api/v1/notes/{id}", h.Note.Delete,
 		slices.Concat(doc("deleteNote", "软删除示例记录", "note"), secured,
 			errorResponses(http.StatusNotFound))...,
-	)
-
-	fuego.Get(s, "/api/v1/users", h.User.List,
-		slices.Concat(doc("listUsers", "账号目录（仅管理员）", "user"), adminOnly)...,
 	)
 }
 

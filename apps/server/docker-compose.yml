@@ -1,19 +1,20 @@
-# 后端开发环境需要的容器：PostgreSQL + Redis（MySQL 用 profile 按需启动）。
+# 后端开发环境需要的容器：postgres / mysql / redis，按需启动。
 #
-# 这份文件属于本端的开发环境，放在本目录里：换了数据库的开发方式由本端自己负责，
-# 不依赖仓库根再维护一份基础设施编排。
+# 这份文件放在本端根目录：换了数据库的开发方式由本端自己负责，
+# 不依赖仓库根再维护一份基础设施编排。没有 profile：起哪几个服务由命令决定。
 #
 # 用法（都不需要手动敲 docker 命令，dev 任务会自己拉起）：
-#   task dev -- --db=pg     # 拉起 postgres + redis，再以 config.postgres.yaml 热重载
 #   task dev -- --db=mysql  # 拉起 mysql + redis，再以 config.mysql.yaml 热重载
-#   task dev -- --down      # 停掉上面拉起的容器（数据卷保留）
+#   task dev -- --db=pg     # 拉起 postgres + redis，再以 config.postgres.yaml 热重载
+#   task dev -- --down      # 停掉上面拉起的容器（.docker-data 里的数据保留）
 #
 # 默认的 task dev 走 SQLite + 内存缓存，不碰这里的任何容器。
+
+name: gowork
 
 services:
   postgres:
     image: postgres:17-alpine
-    container_name: app-postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: app
@@ -24,7 +25,8 @@ services:
     ports:
       - '5432:5432'
     volumes:
-      - pg-data:/var/lib/postgresql/data
+      # 数据目录用点前缀：git 忽略它，Go 工具链遍历 ./... 时也会跳过。
+      - ./.docker-data/pg:/var/lib/postgresql/data
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U app -d app']
       interval: 5s
@@ -33,14 +35,12 @@ services:
 
   mysql:
     image: mysql:8.4
-    container_name: app-mysql
     restart: unless-stopped
-    profiles: ['mysql']
     environment:
       MYSQL_ROOT_PASSWORD: root123
-      MYSQL_DATABASE: app
-      MYSQL_USER: app
-      MYSQL_PASSWORD: app
+      MYSQL_DATABASE: gowork
+      MYSQL_USER: gowork
+      MYSQL_PASSWORD: gowork
       TZ: Asia/Shanghai
     command:
       - --character-set-server=utf8mb4
@@ -48,28 +48,25 @@ services:
     ports:
       - '3306:3306'
     volumes:
-      - mysql-data:/var/lib/mysql
+      - ./.docker-data/mysql:/var/lib/mysql
+      # 只读挂载：容器初始化时按文件名顺序执行，宿主上的文件不会被改动。
+      - ./gowork.schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./gowork.data.sql:/docker-entrypoint-initdb.d/02-data.sql:ro
     healthcheck:
-      test: ['CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1', '-papp']
+      test: ['CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1', '-pgowork']
       interval: 10s
       timeout: 5s
       retries: 10
 
   redis:
     image: redis:7-alpine
-    container_name: app-redis
     restart: unless-stopped
     ports:
       - '6379:6379'
     volumes:
-      - redis-data:/data
+      - ./.docker-data/redis:/data
     healthcheck:
       test: ['CMD', 'redis-cli', 'ping']
       interval: 5s
       timeout: 3s
       retries: 10
-
-volumes:
-  pg-data:
-  mysql-data:
-  redis-data:

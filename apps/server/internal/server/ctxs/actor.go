@@ -10,10 +10,12 @@ import (
 
 // Principal 是鉴权通过后的身份信息，由 Auth 中间件写进请求上下文。
 type Principal struct {
-	UserID    uint
-	Username  string
-	Nickname  string
+	// UserID 是 users.id（varchar(64)），不是自增整数。
+	UserID    string
+	Name      string
+	Email     string
 	Role      string
+	Status    string
 	TokenID   string
 	ExpiresAt time.Time
 }
@@ -29,10 +31,11 @@ func (p *Principal) IsAdmin() bool { return role.SeesAllData(p.Role) }
 // 拿不到账号模型，而登录响应走的是 model.User，两条来源的字段清单必须一致。
 func (p *Principal) Info() dto.UserInfo {
 	return dto.UserInfo{
-		ID:       p.UserID,
-		Username: p.Username,
-		Nickname: p.Nickname,
-		Role:     p.Role,
+		ID:     p.UserID,
+		Name:   p.Name,
+		Email:  p.Email,
+		Role:   p.Role,
+		Status: p.Status,
 	}
 }
 
