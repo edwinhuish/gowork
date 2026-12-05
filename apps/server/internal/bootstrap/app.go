@@ -59,6 +59,9 @@ var models = []any{
 	&model.Memo{},
 	&model.PlanTask{},
 	&model.PlanTemplate{},
+	&model.Peer{},
+	&model.Competitor{},
+	&model.CaseStudy{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
