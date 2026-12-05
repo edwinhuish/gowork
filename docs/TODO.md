@@ -6,7 +6,7 @@
 >
 > - 任务从哪里来、为什么这样排，属于背景资料，不写在这里；策略与排期讨论在 `.ai/plan/`（本地，不入库）。
 > - 一条任务 = 一个可独立提交、可独立验证的单元；多条同类改动请拆行，不要合并成一行「做完某阶段」。
-> - 基线：2026-12-05 · A10 完成后（已实现 33 条真实 GET + 2 条 POST；兼容壳剩 1 条；业务写端点 0 个）。
+> - 基线：2026-12-05 · A11 完成后（已实现 34 条真实 GET + 2 条 POST；兼容层已删除；业务写端点 0 个）。
 > - **总前提：GoWork 是 GoodJob 的重构，最终只保留 GoWork。** GoodJob 是过渡实现，
 >   为回滚而暂时运行；不存在长期双活，也不需要为「两套并存」设计任何机制（见 §5）。
 
@@ -30,14 +30,10 @@
 
 ---
 
-## 1. P0 · 阶段 A 收口（只读真实化，剩 1 条）
+## 1. P0 · 阶段 A 收口（只读真实化，已完成）
 
-现状：`apps/server/internal/server/router.go` 只剩 1 条 `compatGet`
-（`/api/tools/website-opportunities`），其余首屏 GET 均已接真实查询。
-
-| ID | 任务 | 优先级 | 状态 | 负责端 | 依赖 | 预计 | 备注 | 验收（完成判定） |
-|---|---|---|---|---|---|---|---|---|
-| A11 | 网站商机 `GET /api/tools/website-opportunities` | P0 | 待开始 | 后端+契约 | 60+ 列大表需一次性建模型 | 1 工作单元 | JSON 大块原样透传，不在 Go 里重建 TS 结构 | 主字段与 Node 一致；8 个 JSON 大块（`source_evidence_json`、`extracted_contacts_json`、`contact_enrichment_attempts_json`、`verification_report_json`、`search_report_json`、`scorecard_json`、`invalid_contact_channels_json`、`website_probe_attempts_json`）原样透传；三条降级（`researchRunning` 恒 `false`、跳过 `expireContactEnrichmentAttempt` 写库、跳过 `reloadProspectCandidates`）写进契约 |
+现状：首屏 GET 全部接真实查询，`router.go` 中 `compatGet` 为 0 条，
+`handler/compat.go` 与 `dto/compat_empty.go` 已删除。本节无剩余任务，下一阶段见 §2、§3。
 
 **阶段 A 整体收口判定**：`grep -c "compatGet(" apps/server/internal/server/router.go` 为 `0`，
 且 `handler/compat.go`、`dto/compat_empty.go` 全部删除；首屏 `refreshAll` 在有数据的库上与 Node 逐字段对拍一致。
@@ -48,11 +44,11 @@
 
 | ID | 任务 | 优先级 | 状态 | 负责端 | 依赖 | 预计 | 备注 | 验收（完成判定） |
 |---|---|---|---|---|---|---|---|---|
-| Q1 | 契约章节重编号：`## 6i. 提成`→`## 6m`；`## 7. IAM 能力快照`→`## 8`；`## 8` 锚点表→`## 9`；`## 9. 变更流程`→`## 10`；`docs/architecture.md:76` 的「契约正本第 7 节」改为「第 10 节（变更流程）」 | P1 | 待开始 | 后端+契约 | 无 | 1 工作单元（小） | 纯文档，不改代码，便于单独回退 | `grep -n "^## " docs/contracts/api.md` 的顶层编号无重复；`api.md:557` 的「见 6k、6l」、`dashboard.go:22/:569` 的 `6k` 无需改动且仍可解析；无 Go 代码 diff |
-| Q2 | 删除兼容层死代码：`handler/compat.go` 中已不再注册路由的 `TradeDocuments`/`DocumentDefaults`/`DocumentAssets`/`Exams` 四个方法，及 `dto/compat_empty.go` 中对应 4 个空 DTO | P1 | 待开始 | 后端 | 无 | 1 工作单元（小） | 这 4 条已由真实 handler 接管，仅剩死代码 | `go build ./... && go test ./internal/...` 绿；`grep -rn "EmptyTradeDocuments\|EmptyDocumentDefaults\|EmptyDocumentAssets\|EmptyExams"` 无命中；staticcheck 无新增告警 |
+| Q1 | 契约章节重编号：`## 6i. 提成`→`## 6m`；两个 `## 7`（兼容层、IAM 能力快照）与后续章节顺延；`docs/architecture.md:76` 的「契约正本第 7 节」改为「第 10 节（变更流程）」 | P1 | 待开始 | 后端+契约 | 无 | 1 工作单元（小） | 纯文档，不改代码，便于单独回退 | `grep -n "^## " docs/contracts/api.md` 的顶层编号无重复；`api.md` 的「见 6k、6l」、`dashboard.go:22/:569` 的 `6k` 无需改动且仍可解析；无 Go 代码 diff |
 | Q3 | 清掉 3 条既有 staticcheck U1000：`service/customer_test.go:22` 字段 `activitiesIn`、`service/iam_catalog.go:142` 变量 `platformPermissionCodes`、`service/iam_catalog.go:350` 函数 `sortedKeys` | P1 | 待开始 | 后端 | 无 | 1 工作单元（小） | 实测 3 条，历史记录中的「4 条」已过时 | `staticcheck ./...` 零输出 |
 
-> Q1–Q3 建议与 A7 分开提交，便于单独回退。
+> Q1、Q3 建议单独提交，便于单独回退。原 Q2（删兼容层死代码）已随 A11 一并完成：
+> `handler/compat.go`、`dto/compat_empty.go` 整体删除。
 
 ---
 
@@ -132,7 +128,7 @@
 
 **已确认删除的过时条目**（勿再翻回）：
 
-- 「29 条首屏 GET 全部为空壳」——已真实化 27 条，仅剩 A10–A11。
+- 「29 条首屏 GET 全部为空壳」——已全部真实化（A7–A11 完成，兼容层已删除）。
 - 「仪表盘摘要 / 导入导出任务 / 考试列表待做」——已由 `1659f0e`、`bc252f0`、`4d043d8` 完成。
 - 「契约 6k 私有 `canSeeKnowledgeAsset`」——随 A10 提升为共享实现后消失，不再单列。
 - 「4 项待确认阻塞 A9/D5/E3」——2026-12-05 已全部拍定，见 §5；不再有阻塞任务。

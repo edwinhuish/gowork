@@ -209,7 +209,6 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 空值兜底：`durationMinutes→20`、`passScore→80`、`targetRole→"sales"`、`maxAttempts→1`、`teamId→"all"`
 （`withDefaultInt`/`withDefaultString` 复刻 Node `||`，NULL 与 0/空串都回落）。入口 `handler/exam.go`
 → `service/exam.go` → `repository/exam.go`，模型 `model/exam.go`（6 张只读表）、响应 `dto/exam.go`。
-`CompatHandler.Exams` 保留形状参考，不再注册路由。
 
 `user` 由鉴权链路装配成 `dto.UserResponse`（`publicUser` + IAM 三字段）；其余端点各自返回
 自己的对象。
@@ -254,8 +253,13 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 账号过期 / 凭据错都返回 401（不是 403）：账号过期带 `code=TEAM_EXPIRED`，凭据错 / 停用带
 `code=INVALID_CREDENTIALS`。
 
-其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表、考试列表、仪表盘摘要、导入导出任务列表、企微消息列表、AI 配置、OCR 当前任务、知识库素材已移出兼容层、改走真实查询（兼容壳现只剩 `GET /api/tools/website-opportunities`）。
+其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节。
+**阶段 A 已收口：首屏这批 GET 已全部接真实查询，兼容层 `handler/compat.go` 与
+`dto/compat_empty.go` 已删除**（不再有 `compatGet`）。已接真实查询的端点（客户列表、线索列表、
+商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、
+问题列表、产品列表、发货单列表、考试列表、仪表盘摘要、导入导出任务列表、企微消息列表、AI 配置、
+OCR 当前任务、知识库素材、网站商机）逐个列在下面的段落里；新增只读端点按同一范式接线，
+表为空时返回合法空结构（`{assets:[]}`、`{opportunities:[]}` 等）而不是 `null`。
 
 **仪表盘摘要已接真实查询**：`GET /api/dashboard/summary`，响应形状与前端 `DashboardSummary`
 逐字段对应（`scope`、`scopeLabels`、`updatedAt`、`periods{today,week,month}`、`briefing`、
@@ -285,6 +289,23 @@ order.teamId)` 过滤，元素 `{id,orderNo,companyOrderNo,status,kind}`）与 `
 （`ListAll`）+ `repository/order.go`，模型 `model/order.go`、DTO `dto/knowledge_asset.go`。
 `canSeeKnowledgeAsset` 已提为 service 包内共享实现，仪表盘摘要复用同一判定（摘要侧不反查归属人团队，
 `team_id` 空或 `"all"` 按当前登录人团队处理）。
+
+**网站商机列表已接真实查询**：`GET /api/tools/website-opportunities` → `{opportunities:[...]}`，
+空表为 `[]`。取 `website_opportunities` 全集按 `created_at DESC`，逐条 `canSeeOwner(ownerId, teamId)`
+（平台身份不可见）。`ownerId`/`teamId` 不输出。八个 JSON 大块（`sourceEvidence`、
+`extractedContacts`、`contactEnrichmentAttempts`、`invalidContactChannels`、`websiteProbeAttempts`、
+`websiteDiscoveryAttempts`、`identityBootstrapAttempts`）原样透传库文本、空值 `[]`；
+`verificationReport`/`searchReport`/`scorecard` 空值缺键。默认值：`parseMode→"rule"`、
+`outreachState→"uncontacted"`、`coverageReasonCode`/`excludedReason`/`nextFollowAt`→`""`、
+`openCount`/`clickCount`→`0`；`customerId`/`dealId`/`leadId`/`source`/`sourceLabel`/`confidence`
+及 `shortlisted*`、`tenantProspectId`、`organizationId`、`coverage*`、`lastTouchpointChannel`、
+`lastReplyClassification` 空值缺键。派生字段：`researchRunning` 恒 `false`；`searchReport` 总是存在
+（库里无则按 Node `prospectSearchReport` 从证据块派生）；`emailEligibility` 为发信灯三态
+`ready`/`missing_email`/`blocked`。四条降级（`researchRunning` 恒 false、不写
+`expireContactEnrichmentAttempt`、不执行 `reloadProspectCandidates`、不重算 `scorecard`/`verificationReport`
+且不做 `canonicalOrganizationId` 归一）写进契约 6r，勿在别处补齐。入口
+`handler/website_opportunity.go` → `service/website_opportunity.go` → `repository/website_opportunity.go`，
+模型 `model/website_opportunity.go`、DTO `dto/website_opportunity.go`。
 
 **AI 配置已接真实查询（只读）**：`GET /api/tools/ai-config` →
 `{config: AiModelConfig|null, configs:[AiModelConfig...]}`，空库 `config=null`、`configs=[]`。
@@ -435,15 +456,8 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 7. `internal/server/router.go`：把 handler 直接交给 `fuego.Get/Post/...`，再用
    `slices.Concat(doc(...), secured)` 复用「鉴权 + 安全声明」。需要登录的接口必须挂 `secured`，
    漏了会把接口变成公开且不报错——由 `internal/server/access_test.go` 兜住，所以别删那个文件。
-   只有空数据、形状与契约一致的只读占位接口，走 `compatGet` 泛型 helper 统一挂载；
-   单证三端点已移出兼容层，`CompatHandler` 上保留的同名方法不再注册路由；问题列表同理，已改由
-   `handler/problem.go` 提供、`CompatHandler.Problems` 不再注册路由；考试列表同样已改由
-   `handler/exam.go` 提供、`CompatHandler.Exams` 不再注册路由；企微消息列表已改由
-   `handler/wecom_message.go` 提供、`CompatHandler.WecomMessages` 已删除；AI 配置已改由
-   `handler/ai_config.go` 提供、`CompatHandler.AiConfig` 已删除（`dto.AiConfigResponse` 现为真实响应类型）；
-   OCR 当前任务已改由 `handler/ocr_job.go` 提供、`CompatHandler.OcrJobCurrent` 与 `dto.EmptyOcrJob` 已删除；
-   知识库素材已改由 `handler/knowledge_asset.go` 提供、`CompatHandler.KnowledgeAssets` 与
-   `dto.EmptyKnowledgeAssets` 已删除（兼容壳只剩 `GET /api/tools/website-opportunities`）。
+   新增只读端点直接注册到自己的 handler，**不要**再引入空结构兼容层：首屏这批 GET 已全部接真实查询，
+   `handler/compat.go`（`compatGet` 泛型 helper）与 `dto/compat_empty.go` 已整体删除。
 8. 测试：至少覆盖 service 的校验分支；仓储的特殊查询补集成测试。
 9. 第 4 步定下的字段名，就是第 1 节那份对外承诺的一部分：改名按破坏性变更处理。
 

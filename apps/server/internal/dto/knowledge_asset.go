@@ -13,18 +13,18 @@ type KnowledgeAssetList struct {
 // category / status / version 在库里可为 NULL，Node 原样透出 null；其余字符串
 // 字段在 Node 侧都有兜底值（见 service/knowledgeAssetFromModel）。
 type KnowledgeAsset struct {
-	ID             string  `json:"id"`
-	Title          string  `json:"title"`
-	Category       *string `json:"category"`
-	Status         *string `json:"status"`
-	OwnerID        string  `json:"ownerId"`
-	TeamID         string  `json:"teamId"`
-	Version        *string `json:"version"`
-	SourceType     string  `json:"sourceType"`
-	SourceURL      string  `json:"sourceUrl"`
-	ShareCode      string  `json:"shareCode"`
-	FileType       string  `json:"fileType"`
-	Description    string  `json:"description"`
+	ID             string   `json:"id"`
+	Title          string   `json:"title"`
+	Category       *string  `json:"category"`
+	Status         *string  `json:"status"`
+	OwnerID        string   `json:"ownerId"`
+	TeamID         string   `json:"teamId"`
+	Version        *string  `json:"version"`
+	SourceType     string   `json:"sourceType"`
+	SourceURL      string   `json:"sourceUrl"`
+	ShareCode      string   `json:"shareCode"`
+	FileType       string   `json:"fileType"`
+	Description    string   `json:"description"`
 	Tags           []string `json:"tags"`
 	AccessCount    int      `json:"accessCount"`
 	Verified       bool     `json:"verified"`

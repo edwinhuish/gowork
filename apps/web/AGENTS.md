@@ -144,6 +144,15 @@
   前端直接渲染「关联 N 单」即可。`teamId` 空值为 `"all"`；`sourceType`/`fileType` 缺省
   `legacy`/`other`；`category`/`status`/`version` 可为 `null`；`lastAccessedAt`/`createdAt`/`updatedAt`
   无值时**键缺失**（按可选字段处理），有值为 ISO 字符串。
+- 网站商机列表已接真实数据：`GET /api/tools/website-opportunities` 响应
+  `{ opportunities: WebsiteOpportunity[] }`，空表为 `[]`，可直接 `.map`。每项对应
+  `src/modules/models.ts` 的 `WebsiteOpportunity`；可见性由服务端按归属算好，前端不再二次过滤。
+  八个 JSON 大块（`sourceEvidence`/`extractedContacts`/`contactEnrichmentAttempts`/
+  `invalidContactChannels`/`websiteProbeAttempts`/`websiteDiscoveryAttempts`/
+  `identityBootstrapAttempts`）恒为数组；`verificationReport`/`searchReport`/`scorecard` 可为 `null` 或缺失，
+  `searchReport` 服务端总是派生、可直接渲染。`researchRunning` 当前恒 `false`。
+  `emailEligibility` 为发信灯三态 `{ready,state,label,code,message,recipient}`，服务端算好，前端只渲染徽标。
+  其余默认值：`parseMode` 缺省 `rule`、`outreachState` 缺省 `uncontacted`、计数缺省 `0`。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、
@@ -152,6 +161,7 @@
   `memos`（含 `?trash=true`）、`plan-tasks`、`plan-templates`、`competitors`、`peers`、
   `case-studies`、`commission/products`、`commission/sales-records`、`commission/calculations`。
   任一端点失败都会让首屏整体失败——所以后端必须让它们全部返回 200 与合法空结构。
+  这批 GET 已在后端全部接真实查询，返回的是真实数据而不是空壳。
 - `tools/ai-config` 已接真实查询（只读）：返回 `{config: AiModelConfig|null, configs: AiModelConfig[]}`，
   只含当前用户本人的配置，`configs` 空时 `[]`、`config` 无可用时为 `null`。`apiKey` 是打码值
   （`****` + 后 4 位，空为 `""`），用 `hasApiKey` 判断是否已配置；提交表单时若 `apiKey` 含 `****`

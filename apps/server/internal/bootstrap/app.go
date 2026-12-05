@@ -95,6 +95,8 @@ var models = []any{
 	// 知识库素材的关联订单读取 orders / order_files；同样来自既有库，只读。
 	&model.Order{},
 	&model.OrderFile{},
+	// 网站商机读取 website_opportunities；同样来自既有库，只读。
+	&model.WebsiteOpportunity{},
 	// 提醒规则：仪表盘要读已启用的提醒数，同样来自既有库；新库需要能建表。
 	&model.Reminder{},
 }
@@ -234,37 +236,42 @@ func New(cfg *config.Config, version string) (*App, error) {
 	orderRepo := repository.NewOrderRepository(db)
 	knowledgeAssetSvc := service.NewKnowledgeAssetService(knowledgeAssetRepo, orderRepo, userRepo)
 
+	// 网站商机：沿用 Node 原库 website_opportunities，只读；按 canSeeOwner 过滤，
+	// 派生 searchReport 与发信资格灯（见契约 6r 的降级清单）。
+	websiteOpportunityRepo := repository.NewWebsiteOpportunityRepository(db)
+	websiteOpportunitySvc := service.NewWebsiteOpportunityService(websiteOpportunityRepo)
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数：登录接口按 IP 分桶，计数与会话共享同一套存储，
 	// 切 redis 之后多实例也共用一份。
 	httpServer := server.New(cfg, log, authSvc, c, server.Handlers{
-		Auth:             handler.NewAuthHandler(authSvc, userSvc, cfg),
-		User:             handler.NewUserHandler(userSvc),
-		Iam:              handler.NewIamHandler(iamSvc),
-		Customer:         handler.NewCustomerHandler(customerSvc),
-		Lead:             handler.NewLeadHandler(leadSvc),
-		Deal:             handler.NewDealHandler(dealSvc),
-		Todo:             handler.NewTodoHandler(todoSvc),
-		Memo:             handler.NewMemoHandler(memoSvc),
-		PlanTask:         handler.NewPlanTaskHandler(planTaskSvc),
-		PlanTemplate:     handler.NewPlanTemplateHandler(planTemplateSvc),
-		Peer:             handler.NewPeerHandler(peerSvc),
-		Competitor:       handler.NewCompetitorHandler(competitorSvc),
-		CaseStudy:        handler.NewCaseStudyHandler(caseStudySvc),
-		Problem:          handler.NewProblemHandler(problemSvc),
-		Product:          handler.NewProductHandler(productSvc),
-		Shipment:         handler.NewShipmentHandler(shipmentSvc),
-		Commission:       handler.NewCommissionHandler(commissionSvc),
-		Reminder:         handler.NewReminderHandler(service.NewReminderService(memoReminderRepo)),
-		ProspectAssignee: handler.NewProspectAssigneeHandler(service.NewProspectAssigneeService(userRepo)),
-		TradeDocument:    handler.NewTradeDocumentHandler(tradeDocumentSvc, documentAssetSvc),
-		Exam:             handler.NewExamHandler(examSvc),
-		Dashboard:        handler.NewDashboardHandler(dashboardSvc, importExportSvc),
-		WecomMessage:     handler.NewWecomMessageHandler(wecomMessageSvc),
-		AiConfig:         handler.NewAiConfigHandler(aiConfigSvc),
-		OcrJob:           handler.NewOcrJobHandler(ocrJobSvc),
-		KnowledgeAsset:   handler.NewKnowledgeAssetHandler(knowledgeAssetSvc),
-		Compat:           handler.NewCompatHandler(),
+		Auth:               handler.NewAuthHandler(authSvc, userSvc, cfg),
+		User:               handler.NewUserHandler(userSvc),
+		Iam:                handler.NewIamHandler(iamSvc),
+		Customer:           handler.NewCustomerHandler(customerSvc),
+		Lead:               handler.NewLeadHandler(leadSvc),
+		Deal:               handler.NewDealHandler(dealSvc),
+		Todo:               handler.NewTodoHandler(todoSvc),
+		Memo:               handler.NewMemoHandler(memoSvc),
+		PlanTask:           handler.NewPlanTaskHandler(planTaskSvc),
+		PlanTemplate:       handler.NewPlanTemplateHandler(planTemplateSvc),
+		Peer:               handler.NewPeerHandler(peerSvc),
+		Competitor:         handler.NewCompetitorHandler(competitorSvc),
+		CaseStudy:          handler.NewCaseStudyHandler(caseStudySvc),
+		Problem:            handler.NewProblemHandler(problemSvc),
+		Product:            handler.NewProductHandler(productSvc),
+		Shipment:           handler.NewShipmentHandler(shipmentSvc),
+		Commission:         handler.NewCommissionHandler(commissionSvc),
+		Reminder:           handler.NewReminderHandler(service.NewReminderService(memoReminderRepo)),
+		ProspectAssignee:   handler.NewProspectAssigneeHandler(service.NewProspectAssigneeService(userRepo)),
+		TradeDocument:      handler.NewTradeDocumentHandler(tradeDocumentSvc, documentAssetSvc),
+		Exam:               handler.NewExamHandler(examSvc),
+		Dashboard:          handler.NewDashboardHandler(dashboardSvc, importExportSvc),
+		WecomMessage:       handler.NewWecomMessageHandler(wecomMessageSvc),
+		AiConfig:           handler.NewAiConfigHandler(aiConfigSvc),
+		OcrJob:             handler.NewOcrJobHandler(ocrJobSvc),
+		KnowledgeAsset:     handler.NewKnowledgeAssetHandler(knowledgeAssetSvc),
+		WebsiteOpportunity: handler.NewWebsiteOpportunityHandler(websiteOpportunitySvc),
 	}, version)
 
 	app := &App{

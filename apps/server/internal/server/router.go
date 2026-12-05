@@ -28,33 +28,33 @@ import (
 // 显式字段而不是 map 或反射：少一个 handler 编译期就会报错，
 // 而 map 要等到运行到那条路由才发现是 nil。
 type Handlers struct {
-	Auth             *handler.AuthHandler
-	User             *handler.UserHandler
-	Iam              *handler.IamHandler
-	Customer         *handler.CustomerHandler
-	Lead             *handler.LeadHandler
-	Deal             *handler.DealHandler
-	Todo             *handler.TodoHandler
-	Memo             *handler.MemoHandler
-	PlanTask         *handler.PlanTaskHandler
-	PlanTemplate     *handler.PlanTemplateHandler
-	Peer             *handler.PeerHandler
-	Competitor       *handler.CompetitorHandler
-	CaseStudy        *handler.CaseStudyHandler
-	Problem          *handler.ProblemHandler
-	Product          *handler.ProductHandler
-	Shipment         *handler.ShipmentHandler
-	Commission       *handler.CommissionHandler
-	Reminder         *handler.ReminderHandler
-	ProspectAssignee *handler.ProspectAssigneeHandler
-	TradeDocument    *handler.TradeDocumentHandler
-	Exam             *handler.ExamHandler
-	Dashboard        *handler.DashboardHandler
-	WecomMessage     *handler.WecomMessageHandler
-	AiConfig         *handler.AiConfigHandler
-	OcrJob           *handler.OcrJobHandler
-	KnowledgeAsset   *handler.KnowledgeAssetHandler
-	Compat           *handler.CompatHandler
+	Auth               *handler.AuthHandler
+	User               *handler.UserHandler
+	Iam                *handler.IamHandler
+	Customer           *handler.CustomerHandler
+	Lead               *handler.LeadHandler
+	Deal               *handler.DealHandler
+	Todo               *handler.TodoHandler
+	Memo               *handler.MemoHandler
+	PlanTask           *handler.PlanTaskHandler
+	PlanTemplate       *handler.PlanTemplateHandler
+	Peer               *handler.PeerHandler
+	Competitor         *handler.CompetitorHandler
+	CaseStudy          *handler.CaseStudyHandler
+	Problem            *handler.ProblemHandler
+	Product            *handler.ProductHandler
+	Shipment           *handler.ShipmentHandler
+	Commission         *handler.CommissionHandler
+	Reminder           *handler.ReminderHandler
+	ProspectAssignee   *handler.ProspectAssigneeHandler
+	TradeDocument      *handler.TradeDocumentHandler
+	Exam               *handler.ExamHandler
+	Dashboard          *handler.DashboardHandler
+	WecomMessage       *handler.WecomMessageHandler
+	AiConfig           *handler.AiConfigHandler
+	OcrJob             *handler.OcrJobHandler
+	KnowledgeAsset     *handler.KnowledgeAssetHandler
+	WebsiteOpportunity *handler.WebsiteOpportunityHandler
 }
 
 const (
@@ -332,8 +332,7 @@ func registerRoutes(
 	// ---- 首屏 refreshAll 的端点：一律需要登录 ----
 	//
 	// 每条都挂 secured：这些是「按当前用户取数据」的接口，未登录应当 401 让前端回登录页，
-	// 而不是返回一份空数据假装成功。其中未接真实查询的仍走 compatGet 返回空结构。
-	compat := h.Compat
+	// 而不是返回一份空数据假装成功。首屏 GET 已全部接真实查询，兼容层（compatGet）已删除。
 	// 仪表盘摘要与导入导出任务均已接真实查询：前者按 canSeeOwner / canSeePersonalData /
 	// canSeeKnowledgeAsset / canAccessExam 逐类过滤，后者按可见操作人过滤。
 	fuego.Get(s, "/api/dashboard/summary", h.Dashboard.Summary,
@@ -368,7 +367,10 @@ func registerRoutes(
 	fuego.Get(s, "/api/tools/ocr/jobs/current", h.OcrJob.Current,
 		slices.Concat(doc("getCurrentOcrJob", "当前 OCR 任务", "ocrJob"), secured)...,
 	)
-	compatGet(s, secured, "/api/tools/website-opportunities", "listWebsiteOpportunities", "网站商机", compat.WebsiteOpportunities)
+	// 网站商机已接真实查询（只读）：按 canSeeOwner 过滤，派生 searchReport 与发信资格灯。
+	fuego.Get(s, "/api/tools/website-opportunities", h.WebsiteOpportunity.List,
+		slices.Concat(doc("listWebsiteOpportunities", "网站商机", "websiteOpportunity"), secured)...,
+	)
 	// 公海负责人已接真实查询：有 lead.assign（legacy 为 admin/manager）时返回本团队在职账号，否则空列表。
 	fuego.Get(s, "/api/prospect-list/assignees", h.ProspectAssignee.List,
 		slices.Concat(doc("listProspectAssignees", "公海负责人", "prospectList"), secured)...,
@@ -412,18 +414,6 @@ func doc(operationID, summary, tag string) []fuego.RouteOption {
 		fuego.OptionTags(tag),
 		fuego.OptionSummary(summary),
 	}
-}
-
-// compatGet 注册一条兼容层 GET 路由。
-//
-// 用泛型而不是把 handler 统一写成 (any, error)：Fuego 的响应 schema 由返回类型生成，
-// 统一成 any 会让文档里 29 个端点共用一份空 schema。fn 的具体返回类型由各 handler 决定，
-// 这里只负责拼上 doc 与 secured 两组选项。
-func compatGet[T any](
-	s *fuego.Server, secured []fuego.RouteOption,
-	path, operationID, summary string, fn func(fuego.ContextNoBody) (T, error),
-) {
-	fuego.Get(s, path, fn, slices.Concat(doc(operationID, summary, "compat"), secured)...)
 }
 
 // errorResponses 为指定的状态码声明失败响应。

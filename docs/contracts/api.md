@@ -717,21 +717,87 @@
 → `repository/knowledge_asset.go`、`repository/order.go`；模型 `model/order.go`、
 `dto/knowledge_asset.go`。
 
+## 6r. 网站商机列表（已接真实查询）
+
+`GET /api/tools/website-opportunities` 返回当前身份可见的网站商机。
+
+| 项 | 约定 |
+|---|---|
+| 成功响应 | `{"opportunities":[WebsiteOpportunity...]}`，空为 `[]` |
+| 取数 | `SELECT * FROM website_opportunities ORDER BY created_at DESC` |
+| 可见性 | `canSeeOwner(ownerId, teamId)`；平台运营身份不可见任何行 |
+| 分页 | 不分页 |
+| 未登录 | `401` |
+
+`ownerId`、`teamId` 原样输出（前端据此判断「是否本人」，与 Node 一致）。`status` 可为 `null`。
+其余字段与 Node `loadWebsiteOpportunities` 的映射逐条一致：
+
+- 原样透传：`id`、`company`、`business`、`country`、`website`、`contact`、`contactInfo`、
+  `description`、`status`、`ownerId`、`teamId`、`createdAt`。
+- 八个 JSON 大块按库文本**原样透传**，Go 不重建 TS 结构：`sourceEvidence`、
+  `extractedContacts`、`contactEnrichmentAttempts`、`invalidContactChannels`、
+  `websiteProbeAttempts`、`websiteDiscoveryAttempts`、`identityBootstrapAttempts`
+  空值 → `[]`；`verificationReport`、`searchReport`、`scorecard` 空值 → **缺键**。
+- 默认值：`parseMode` 空 → `"rule"`、`outreachState` 空 → `"uncontacted"`、
+  `coverageReasonCode` / `excludedReason` / `nextFollowAt` 空 → `""`、
+  `openCount` / `clickCount` 空 → `0`；`customerId` / `dealId` / `leadId` /
+  `source` / `sourceLabel` / `confidence` / `shortlistedAt` / `shortlistedBy` /
+  `shortlistSourceRunId` / `tenantProspectId` / `organizationId` /
+  `coverageClassification` / `coverageQueueState` / `lastTouchpointChannel` /
+  `lastReplyClassification` 空值 → **缺键**。
+- 时间：`createdAt` 与各 `*At` 一律 `YYYY-MM-DDTHH:mm:ss.sssZ`（UTC）；无值的
+  `lastDevelopmentEmailAt` / `lastDevelopmentEmailSubject` / `lastDevelopmentEmailTo` /
+  `verifiedAt` / `statusChangedAt` / `lastTouchpointAt` / `lastOpenedAt` / `lastClickedAt`
+  输出 `""`（不是缺键）。
+
+派生字段（服务端算好，前端只渲染）：
+
+- `researchRunning` 恒 `false`（降级，见下）。
+- `searchReport` 总是存在：库里没有 `search_report_json` 时，按 Node `prospectSearchReport`
+  从 `sourceEvidence` / `extractedContacts` 派生（`sourceAuthenticity`、
+  `checkedSources`、`contactFinding`、`nextAction`、`summary`）。
+- `emailEligibility` 为发信资格灯三态 `{ready,state,label,code,message,recipient}`：
+  按「上次发信收件人 → `contactInfo` → `contact` → 抽取邮箱」取第一个邮箱，
+  无邮箱为 `missing_email`；`status="synced"` 或 `status="excluded"` /
+  `outreachState="suppressed"` 为 `blocked`；其余为 `ready`。
+
+**四条降级**（与 Node 的差异，均在实现文件头标明）：
+
+1. `researchRunning` 恒 `false`：Go 未接 `engine_jobs` 的 research 运行态查询。
+2. 不执行 `expireContactEnrichmentAttempt` 的写库副作用——本端点纯只读。
+3. 不执行 `reloadProspectCandidates`（Go 直接读库，无内存 store 需回填）。
+4. `refreshProspectScorecard` / `ensureProspectVerificationReport` 不重算：
+   `scorecard` / `verificationReport` 库里有的原样透传，没有就缺键；
+   `organizationId` 不做 `canonicalOrganizationId` 归一，原值透传。
+   发信资格灯也因此只保留**不依赖** `tenantProspects` / 人工批准记录的分支。
+
+`searchReport` 不在此列：它按 Node `prospectSearchReport` 复刻（含 `normalizeWebsite`：
+空串原样、缺协议补 `https://`、最多 20 条、`sourceAuthenticity` 四档）。
+
+**实现入口**：`apps/server/internal/handler/website_opportunity.go` →
+`service/website_opportunity.go` → `repository/website_opportunity.go`；模型
+`model/website_opportunity.go`、DTO `dto/website_opportunity.go`。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
-的 `refreshAll`）。任一失败会中断整页首屏，因此本服务必须让下表全部返回 `200` 与合法空结构
-（后端实现见 `apps/server/internal/handler/compat.go`）：
+的 `refreshAll`）。任一失败会中断整页首屏，因此这一批端点必须全部返回 `200`。
 
-`GET /api/dashboard/summary`、`GET /api/import-export/jobs`、`GET /api/wecom/messages`、
-`GET /api/tools/ai-config`、`GET /api/tools/ocr/jobs/current`、`GET /api/knowledge/assets`
-已接真实查询（见 6k、6l、6n、6o、6p、6q），仍是 `refreshAll` 的成员，但不再走兼容层。
+**阶段 A 已收口：这一批端点全部接真实查询，兼容层 `handler/compat.go`（返回空结构的
+`compatGet`）已删除。** 已接真实查询的成员与对应章节：
 
-| 路径 | 空结构 |
+| 路径 | 契约章节 |
 |---|---|
-| `GET /api/tools/website-opportunities` | `{opportunities:[]}` |
+| `GET /api/dashboard/summary` | 6k |
+| `GET /api/import-export/jobs` | 6l |
+| `GET /api/wecom/messages` | 6n |
+| `GET /api/tools/ai-config` | 6o |
+| `GET /api/tools/ocr/jobs/current` | 6p |
+| `GET /api/knowledge/assets` | 6q |
+| `GET /api/tools/website-opportunities` | 6r |
 
-所有兼容端点都需登录（未登录应 401 让前端回登录页，而不是假装成功返回空数据）。
+这批端点都需登录（未登录应 401 让前端回登录页，而不是假装成功返回空数据）。
+表为空时返回合法空结构（`{assets:[]}`、`{opportunities:[]}` 等），不是 `null`。
 
 ## 7. IAM 能力快照
 
@@ -751,8 +817,9 @@
 | 成功裸 JSON | `apps/server/internal/server/envelope.go`（去掉信封的序列化钩子） |
 | 失败 `{message, code?}` | `apps/server/internal/pkg/response/response.go` |
 | 机器码定义 | `apps/server/internal/service/auth.go`（`INVALID_CREDENTIALS` / `TEAM_EXPIRED`） |
-| 路由表与兼容端点 | `apps/server/internal/server/router.go`、`handler/compat.go` |
+| 路由表 | `apps/server/internal/server/router.go` |
 | 知识库素材列表实现 | `apps/server/internal/handler/knowledge_asset.go`、`service/knowledge_asset.go`、`repository/knowledge_asset.go`、`repository/order.go`、`model/order.go`、`dto/knowledge_asset.go` |
+| 网站商机列表实现 | `apps/server/internal/handler/website_opportunity.go`、`service/website_opportunity.go`、`repository/website_opportunity.go`、`model/website_opportunity.go`、`dto/website_opportunity.go` |
 | 客户列表实现 | `apps/server/internal/handler/customer.go`、`service/customer.go`、`service/customer_scope.go`、`repository/customer.go` |
 | 单证三端点实现 | `apps/server/internal/handler/trade_document.go`、`service/trade_document.go`、`service/document_asset.go`、`repository/trade_document.go` |
 | 问题列表实现 | `apps/server/internal/handler/problem.go`、`service/problem.go`、`repository/problem.go`、`model/problem.go`、`dto/problem.go` |
