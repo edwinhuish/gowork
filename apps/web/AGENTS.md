@@ -105,6 +105,13 @@
   默认抬头拼出。`GET /api/document-assets` 响应 `{ letterheads, stamps, signatures, canManage }`，
   只含本团队，`canManage`（`system.settings.manage`）才返回停用素材；排序默认优先、`updatedAt` 倒序。
   三端点的 `canManage` 都来自 `system.settings.manage` 权限。
+- 问题列表已接真实数据：`GET /api/problems` 响应 `{ problems: ProblemItem[] }`，逐字段对应
+  `src/modules/models.ts` 的 `ProblemItem`；可见性由服务端按 `canSeeOwner` 决定（普通成员只看本人，
+  admin/manager 看同团队，平台身份为空）。服务端已排好序（未解决在前、同组内按 `createdAt` 倒序），
+  前端不需要再排。序列化：`category`/`severity`/`status`/`relatedCustomer`/`rootCause`/`solution`/
+  `nextAction` 无值为 `null`；`dueAt` 是字符串（可为自然语言）；`createdAt` 无值为 `null`；
+  `resolvedAt` **恒为字符串**（未解决为 `""`）。库列改名：`related_customer → relatedCustomer`、
+  `root_cause → rootCause`、`next_action → nextAction`、`due_at → dueAt`。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、

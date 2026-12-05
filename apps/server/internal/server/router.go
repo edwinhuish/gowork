@@ -41,6 +41,7 @@ type Handlers struct {
 	Peer             *handler.PeerHandler
 	Competitor       *handler.CompetitorHandler
 	CaseStudy        *handler.CaseStudyHandler
+	Problem          *handler.ProblemHandler
 	Commission       *handler.CommissionHandler
 	Reminder         *handler.ReminderHandler
 	ProspectAssignee *handler.ProspectAssigneeHandler
@@ -347,7 +348,10 @@ func registerRoutes(
 		slices.Concat(doc("listProspectAssignees", "公海负责人", "prospectList"), secured)...,
 	)
 	compatGet(s, secured, "/api/tools/ai-config", "getAiConfig", "AI 配置", compat.AiConfig)
-	compatGet(s, secured, "/api/problems", "listProblems", "问题列表", compat.Problems)
+	// 问题列表已接上真实查询：按 canSeeOwner 过滤团队全集，未解决的排前面。
+	fuego.Get(s, "/api/problems", h.Problem.List,
+		slices.Concat(doc("listProblems", "问题列表", "problem"), secured)...,
+	)
 	// 提成模块的三条查询端点已接上真实数据（见 handler/commission.go），
 	// 因此挂在 commission 标签下，而不再走兼容层。
 	fuego.Get(s, "/api/commission/products", h.Commission.Products,

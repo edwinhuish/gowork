@@ -136,6 +136,15 @@ competitors `threat_level='high'` 优先；case-studies `status='published'` 优
 共享四列与 `sharedAt` 恒为字符串（NULL → `""`）；其余可空列 Node 不兜底，用 `*string` 输出 `null`。
 入口 `handler/{peer,competitor,case_study}.go` → `service/*.go` → `repository/*.go`。
 
+**问题列表也已接真实查询**：`GET /api/problems` → `{problems:[...]}`。业务数据，可见性用 `canSeeOwner`
+（平台身份、带 IAM 权限的身份不可见；admin/manager 看同团队；sales 只看本人）。排序
+`status='resolved' ASC, created_at DESC`（未解决在前，同组内新→旧）。序列化为**混合口径**：
+`category`/`severity`/`status`/`relatedCustomer`/`rootCause`/`solution`/`nextAction` 可空列 NULL 输出 `null`；
+`dueAt`（VARCHAR，可为自然语言）与 `createdAt` 无值分别为 `""` / `null`；`resolvedAt` **恒为字符串**
+（有值为 ISO、无值为 `""`）。库列改名：`related_customer → relatedCustomer`、`root_cause → rootCause`、
+`next_action → nextAction`、`due_at → dueAt`。入口 `handler/problem.go` → `service/problem.go` →
+`repository/problem.go`，模型 `model/problem.go`、响应 `dto/problem.go`。
+
 **提成三个查询端点也已接真实查询**：`GET /api/commission/products`、
 `GET /api/commission/sales-records?month=&ownerId=`、`GET /api/commission/calculations?month=&ownerId=`。
 审核人（`commission.manage` 且作用域含 `org_subtree` / `tenant`；legacy 对应 `role=manager|admin`）
@@ -218,7 +227,7 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表已移出兼容层、改走真实查询。
 
 ### 登录锁定与兼容层
 
@@ -345,7 +354,8 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
    `slices.Concat(doc(...), secured)` 复用「鉴权 + 安全声明」。需要登录的接口必须挂 `secured`，
    漏了会把接口变成公开且不报错——由 `internal/server/access_test.go` 兜住，所以别删那个文件。
    只有空数据、形状与契约一致的只读占位接口，走 `compatGet` 泛型 helper 统一挂载；
-   单证三端点已移出兼容层，`CompatHandler` 上保留的同名方法不再注册路由。
+   单证三端点已移出兼容层，`CompatHandler` 上保留的同名方法不再注册路由；问题列表同理，已改由
+   `handler/problem.go` 提供、`CompatHandler.Problems` 不再注册路由。
 8. 测试：至少覆盖 service 的校验分支；仓储的特殊查询补集成测试。
 9. 第 4 步定下的字段名，就是第 1 节那份对外承诺的一部分：改名按破坏性变更处理。
 

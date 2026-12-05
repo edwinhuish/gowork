@@ -113,11 +113,6 @@ func (h *CompatHandler) AiConfig(c fuego.ContextNoBody) (dto.AiConfigResponse, e
 	return dto.AiConfigResponse{Configs: emptyList()}, nil
 }
 
-// Problems 处理 GET /api/problems。
-func (h *CompatHandler) Problems(c fuego.ContextNoBody) (dto.EmptyProblems, error) {
-	return dto.EmptyProblems{Problems: emptyList()}, nil
-}
-
 // ToolsProducts 处理 GET /api/tools/products（前端带 .catch，失败也会继续）。
 func (h *CompatHandler) ToolsProducts(c fuego.ContextNoBody) (dto.EmptyProducts, error) {
 	return dto.EmptyProducts{Products: emptyList(), Categories: []string{}}, nil

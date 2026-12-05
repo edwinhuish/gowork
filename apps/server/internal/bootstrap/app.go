@@ -62,6 +62,7 @@ var models = []any{
 	&model.Peer{},
 	&model.Competitor{},
 	&model.CaseStudy{},
+	&model.Problem{},
 	&model.CommissionProduct{},
 	&model.CommissionRule{},
 	&model.MonthlySalesRecord{},
@@ -171,6 +172,8 @@ func New(cfg *config.Config, version string) (*App, error) {
 	competitorSvc := service.NewCompetitorService(competitorRepo)
 	caseStudyRepo := repository.NewCaseStudyRepository(db)
 	caseStudySvc := service.NewCaseStudyService(caseStudyRepo)
+	problemRepo := repository.NewProblemRepository(db)
+	problemSvc := service.NewProblemService(problemRepo)
 	commissionRepo := repository.NewCommissionRepository(db)
 	commissionSvc := service.NewCommissionService(commissionRepo)
 
@@ -197,6 +200,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Peer:             handler.NewPeerHandler(peerSvc),
 		Competitor:       handler.NewCompetitorHandler(competitorSvc),
 		CaseStudy:        handler.NewCaseStudyHandler(caseStudySvc),
+		Problem:          handler.NewProblemHandler(problemSvc),
 		Commission:       handler.NewCommissionHandler(commissionSvc),
 		Reminder:         handler.NewReminderHandler(service.NewReminderService(repository.NewReminderRepository(db))),
 		ProspectAssignee: handler.NewProspectAssigneeHandler(service.NewProspectAssigneeService(userRepo)),

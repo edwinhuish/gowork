@@ -89,11 +89,6 @@ type AiConfigResponse struct {
 // AiModelConfig 占位：阶段三没有 AI 配置。
 type AiModelConfig struct{}
 
-// EmptyProblems 对应 GET /api/problems。
-type EmptyProblems struct {
-	Problems []any `json:"problems"`
-}
-
 // EmptyProducts 对应 GET /api/tools/products（前端带 .catch，可失败）。
 type EmptyProducts struct {
 	Products   []any    `json:"products"`
