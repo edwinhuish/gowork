@@ -43,11 +43,6 @@ func (h *CompatHandler) DocumentAssets(c fuego.ContextNoBody) (dto.EmptyDocument
 	}, nil
 }
 
-// WecomMessages 处理 GET /api/wecom/messages。
-func (h *CompatHandler) WecomMessages(c fuego.ContextNoBody) (dto.EmptyWecomMessages, error) {
-	return dto.EmptyWecomMessages{Messages: emptyList()}, nil
-}
-
 // KnowledgeAssets 处理 GET /api/knowledge/assets。
 func (h *CompatHandler) KnowledgeAssets(c fuego.ContextNoBody) (dto.EmptyKnowledgeAssets, error) {
 	return dto.EmptyKnowledgeAssets{Assets: emptyList()}, nil

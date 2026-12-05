@@ -50,6 +50,7 @@ type Handlers struct {
 	TradeDocument    *handler.TradeDocumentHandler
 	Exam             *handler.ExamHandler
 	Dashboard        *handler.DashboardHandler
+	WecomMessage     *handler.WecomMessageHandler
 	Compat           *handler.CompatHandler
 }
 
@@ -325,10 +326,10 @@ func registerRoutes(
 		slices.Concat(doc("listCaseStudies", "案例", "caseStudy"), secured)...,
 	)
 
-	// ---- 兼容层：前端首屏 refreshAll 的端点，一律需要登录、返回成功空数据 ----
+	// ---- 首屏 refreshAll 的端点：一律需要登录 ----
 	//
 	// 每条都挂 secured：这些是「按当前用户取数据」的接口，未登录应当 401 让前端回登录页，
-	// 而不是返回一份空数据假装成功。
+	// 而不是返回一份空数据假装成功。其中未接真实查询的仍走 compatGet 返回空结构。
 	compat := h.Compat
 	// 仪表盘摘要与导入导出任务均已接真实查询：前者按 canSeeOwner / canSeePersonalData /
 	// canSeeKnowledgeAsset / canAccessExam 逐类过滤，后者按可见操作人过滤。
@@ -348,7 +349,10 @@ func registerRoutes(
 	fuego.Get(s, "/api/document-assets", h.TradeDocument.Assets,
 		slices.Concat(doc("listDocumentAssets", "单证素材", "tradeDocument"), secured)...,
 	)
-	compatGet(s, secured, "/api/wecom/messages", "listWecomMessages", "企微消息", compat.WecomMessages)
+	// 企微消息已接真实查询：取团队全集 → canSeeOwner 过滤，只透出 id/summary/status。
+	fuego.Get(s, "/api/wecom/messages", h.WecomMessage.List,
+		slices.Concat(doc("listWecomMessages", "企微消息", "wecom"), secured)...,
+	)
 	compatGet(s, secured, "/api/knowledge/assets", "listKnowledgeAssets", "知识库素材", compat.KnowledgeAssets)
 	// 考试列表已接真实查询：按 canAccessExam 过滤，报告与候选人对齐 Node 派生逻辑。
 	fuego.Get(s, "/api/exams", h.Exam.List,

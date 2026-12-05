@@ -31,11 +31,6 @@ type EmptyDocumentAssets struct {
 	CanManage   bool  `json:"canManage"`
 }
 
-// EmptyWecomMessages 对应 GET /api/wecom/messages。
-type EmptyWecomMessages struct {
-	Messages []any `json:"messages"`
-}
-
 // EmptyKnowledgeAssets 对应 GET /api/knowledge/assets。
 type EmptyKnowledgeAssets struct {
 	Assets []any `json:"assets"`

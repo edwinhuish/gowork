@@ -255,7 +255,7 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表、考试列表、仪表盘摘要、导入导出任务列表已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表、考试列表、仪表盘摘要、导入导出任务列表、企微消息列表已移出兼容层、改走真实查询。
 
 **仪表盘摘要已接真实查询**：`GET /api/dashboard/summary`，响应形状与前端 `DashboardSummary`
 逐字段对应（`scope`、`scopeLabels`、`updatedAt`、`periods{today,week,month}`、`briefing`、
@@ -265,6 +265,12 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 `ExamService.DashboardStats`；日期键统一 `Asia/Shanghai`。入口 `handler/dashboard.go`
 → `service/dashboard.go`，仓储用 `repository/knowledge_asset.go`、`repository/import_export.go`
 与各域既有仓储，DTO 在 `dto/dashboard.go`。
+
+**企微消息列表已接真实查询**：`GET /api/wecom/messages` → `{messages:[{id,summary,status}]}`，
+空表为 `[]`。只透出这三个字段，`summary`/`status` 可空列兜底 `""`（无 `omitempty`）；不排序、
+不分页。可见性走 `canSeeOwner`（sales 只看本人、admin/manager 看同团队、super_admin 全量、
+平台身份空）。入口 `handler/wecom_message.go` → `service/wecom_message.go` →
+`repository/wecom_message.go`，DTO 在 `dto/wecom_message.go`。
 
 **导入导出任务列表已接真实查询**：`GET /api/import-export/jobs` → `{jobs:[...]}`，空表为 `[]`。
 先取全量账号按 `canSeeOwner` 得到可见操作人，再按 `operator_id` 过滤任务；库列 `rows_count → rows`，
@@ -398,7 +404,8 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
    只有空数据、形状与契约一致的只读占位接口，走 `compatGet` 泛型 helper 统一挂载；
    单证三端点已移出兼容层，`CompatHandler` 上保留的同名方法不再注册路由；问题列表同理，已改由
    `handler/problem.go` 提供、`CompatHandler.Problems` 不再注册路由；考试列表同样已改由
-   `handler/exam.go` 提供、`CompatHandler.Exams` 不再注册路由。
+   `handler/exam.go` 提供、`CompatHandler.Exams` 不再注册路由；企微消息列表已改由
+   `handler/wecom_message.go` 提供、`CompatHandler.WecomMessages` 已删除。
 8. 测试：至少覆盖 service 的校验分支；仓储的特殊查询补集成测试。
 9. 第 4 步定下的字段名，就是第 1 节那份对外承诺的一部分：改名按破坏性变更处理。
 

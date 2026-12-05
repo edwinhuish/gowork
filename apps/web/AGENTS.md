@@ -133,6 +133,10 @@
   空表为 `[]`（不是 `null`），可直接 `.map`。`rows` 恒为数字（库中 `NULL` 记 0），`createdAt` 是库中的
   字符串原样返回（可能是「刚刚」这类文案，不要当 ISO 解析），`operatorId` 不返回——服务端已按可见性
   过滤，前端拿到的就是本人可见的任务。
+- 企微消息列表已接真实数据：`GET /api/wecom/messages` 响应 `{ messages: WecomMessage[] }`，空表为 `[]`
+  （不是 `null`）。每行只有 `id`/`summary`/`status` 三个字符串字段（恒存在、无缺键，可空列兜底 `""`）；
+  可见性由服务端按 `canSeeOwner` 决定（sales 只看本人、admin/manager 看同团队、super_admin 全量、
+  平台身份空），服务端不保证顺序，前端不要依赖排序。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、

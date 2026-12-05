@@ -548,18 +548,45 @@
 可见性：取本团队可见操作人集合（`users` 中 `canSeeOwner` 命中的 id），只返回 `operator_id` 在其中
 的任务；顺序沿用 Node `loadImportExportJobs` 的 `SELECT *`，Go 侧按 `created_at DESC, id DESC` 稳定输出。
 
+## 6n. 企微消息列表（已接真实查询）
+
+`GET /api/wecom/messages`
+
+| 项 | 约定 |
+|---|---|
+| 成功响应 | `{"messages":[WecomMessage...]}`；永远是数组，空表为 `[]` |
+| 可见性 | **业务数据**，走 `canSeeOwner`：`sales` 只看本人、`admin`/`manager` 看同团队、`super_admin` 全量；平台身份不可见 |
+| 排序 | 不排序，保持库返回顺序（对齐 Node `loadWecomMessages` 的 `SELECT *`）；前端不依赖顺序 |
+| 分页 | 不分页，全量返回 |
+| 未登录 | `401`（走 `secured`），不返回空数组 |
+
+`WecomMessage` 只透出三个字段（前端 `apps/web/src/modules/models.ts` 的 `WecomMessage`，
+恒存在、无 `omitempty`）：
+
+| 库列 | JSON | 说明 |
+|---|---|---|
+| `id` | `id` | |
+| `summary` | `summary` | 可空列，`NULL` 兜底为 `""` |
+| `status` | `status` | 可空列，`NULL` 兜底为 `""`；仪表盘按 `pending` 计未归档 |
+| `customer_id` | — | 不返回 |
+| `owner_id` | — | 仅用于可见性，不返回 |
+| `team_id` | — | 仅用于可见性，不返回 |
+| `created_at` | — | 不返回 |
+
+字段裁剪的依据是前端只读这三个字段，多返回会改变响应形状。Go 侧没有可对拍的 Node 源
+（`loadWecomMessages` 不在仓库内），以上口径以本文档为准。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
 的 `refreshAll`）。任一失败会中断整页首屏，因此本服务必须让下表全部返回 `200` 与合法空结构
 （后端实现见 `apps/server/internal/handler/compat.go`）：
 
-`GET /api/dashboard/summary` 与 `GET /api/import-export/jobs` 已接真实查询（见 6k、6l），
-仍是 `refreshAll` 的成员，但不再走兼容层。
+`GET /api/dashboard/summary`、`GET /api/import-export/jobs`、`GET /api/wecom/messages`
+已接真实查询（见 6k、6l、6n），仍是 `refreshAll` 的成员，但不再走兼容层。
 
 | 路径 | 空结构 |
 |---|---|
-| `GET /api/wecom/messages` | `{messages:[]}` |
 | `GET /api/knowledge/assets` | `{assets:[]}` |
 | `GET /api/tools/ocr/jobs/current` | `{job:null}` |
 | `GET /api/tools/website-opportunities` | `{opportunities:[]}` |
@@ -602,6 +629,7 @@
 | 考试列表实现 | `apps/server/internal/handler/exam.go`、`service/exam.go`、`repository/exam.go`、`model/exam.go`、`dto/exam.go` |
 | 仪表盘摘要实现 | `apps/server/internal/handler/dashboard.go`、`service/dashboard.go`、`repository/knowledge_asset.go`、`repository/import_export.go`、`dto/dashboard.go` |
 | 导入导出任务实现 | `apps/server/internal/handler/dashboard.go`、`service/import_export.go`、`repository/import_export.go`、`model/import_export_job.go` |
+| 企微消息列表实现 | `apps/server/internal/handler/wecom_message.go`、`service/wecom_message.go`、`repository/wecom_message.go`、`model/wecom_message.go`、`dto/wecom_message.go` |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |

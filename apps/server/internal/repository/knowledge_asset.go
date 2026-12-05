@@ -41,30 +41,3 @@ func (r *knowledgeAssetRepository) ListVisible(ctx context.Context, teamID strin
 	}
 	return list, nil
 }
-
-// WecomMessageRepository 是企微消息的只读数据访问接口。
-//
-// 仪表盘只统计 status=="pending" 的条数，并复刻 Node 的 canSeeOwner 过滤。
-type WecomMessageRepository interface {
-	// ListByTeam 取某团队的全部企微消息，顺序对齐 Node loadWecomMessages（不排序）。
-	ListByTeam(ctx context.Context, teamID string) ([]model.WecomMessage, error)
-}
-
-type wecomMessageRepository struct {
-	db *gorm.DB
-}
-
-// NewWecomMessageRepository 构造企微消息仓储。
-func NewWecomMessageRepository(db *gorm.DB) WecomMessageRepository {
-	return &wecomMessageRepository{db: db}
-}
-
-func (r *wecomMessageRepository) conn(ctx context.Context) *gorm.DB { return dbFor(ctx, r.db) }
-
-func (r *wecomMessageRepository) ListByTeam(ctx context.Context, teamID string) ([]model.WecomMessage, error) {
-	var list []model.WecomMessage
-	if err := r.conn(ctx).Where("team_id = ?", teamID).Find(&list).Error; err != nil {
-		return nil, fmt.Errorf("查询团队 %s 的企微消息: %w", teamID, err)
-	}
-	return list, nil
-}

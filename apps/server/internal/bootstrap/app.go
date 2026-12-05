@@ -197,6 +197,8 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// 仪表盘：把各域仓储复用给 dashboard 做聚合；导入导出按操作人可见性过滤任务。
 	knowledgeAssetRepo := repository.NewKnowledgeAssetRepository(db)
 	wecomMessageRepo := repository.NewWecomMessageRepository(db)
+	// 企微消息列表端点与仪表盘共用同一个仓储：前者按 canSeeOwner 过滤后返回 id/summary/status。
+	wecomMessageSvc := service.NewWecomMessageService(wecomMessageRepo)
 	memoReminderRepo := repository.NewReminderRepository(db)
 	dashboardSvc := service.NewDashboardService(customerRepo, leadRepo, dealRepo, todoRepo,
 		memoReminderRepo, knowledgeAssetRepo, wecomMessageRepo, examSvc)
@@ -241,6 +243,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		TradeDocument:    handler.NewTradeDocumentHandler(tradeDocumentSvc, documentAssetSvc),
 		Exam:             handler.NewExamHandler(examSvc),
 		Dashboard:        handler.NewDashboardHandler(dashboardSvc, importExportSvc),
+		WecomMessage:     handler.NewWecomMessageHandler(wecomMessageSvc),
 		Compat:           handler.NewCompatHandler(),
 	}, version)
 
