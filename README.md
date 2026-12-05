@@ -135,7 +135,8 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   ├── plan-task-parity.sh      计划任务对拍：按 id 排序后深比较
 │   ├── plan-template-parity.sh  计划模板对拍：按 id 排序后深比较
 │   ├── reminder-parity.sh       提醒列表对拍：按 id 排序后深比较（含可省略键）
-│   └── peers-parity.sh          同行/竞争/案例三端点对拍：含 peers 两个 scope 与三个计数
+│   ├── peers-parity.sh          同行/竞争/案例三端点对拍：含 peers 两个 scope 与三个计数
+│   └── prospect-assignees-parity.sh  公海负责人下拉对拍：按 id 排序后深比较四字段
 ├── Taskfile.yml                 命令总入口：includes 给出 <子项目>:<命令>，8 个全局命令转调脚本
 └── VERSION.txt                  版本号正本
 ```
@@ -375,6 +376,8 @@ PARITY_TOKEN=<token> scripts/reminder-parity.sh
 PARITY_TOKEN=<token> scripts/peers-parity.sh
 
 scripts/peers-parity.sh --only peers-shared    # 只比共享池
+
+PARITY_TOKEN=<token> scripts/prospect-assignees-parity.sh
 ```
 
 依赖 `curl` 与 `jq`；退出码 `0` 一致、`1` 有差异、`2` 用法或环境问题。
@@ -388,6 +391,8 @@ scripts/peers-parity.sh --only peers-shared    # 只比共享池
 两边须用同一个用户的令牌。
 同行/竞争/案例一次跑四个请求，列表按 id 排序后逐字段比对，`peers` 的三个计数一起比
 （计数与列表同源，列表对但计数错同样判红）；可见性走 `canSeeOwner`，两边须用同一个用户的令牌。
+公海负责人下拉按 id 排序后逐字段比对（`id`/`name`/`role`/`teamId`）；权限（`lead.assign`）与
+团队过滤都以调用者身份为准，两边须用同一个用户的令牌。
 
 ## 替换前端 / 替换后端
 
