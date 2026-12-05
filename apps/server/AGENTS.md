@@ -77,6 +77,14 @@
 可见性复用客户列表的 `canSeeOwner`（见 `service/customer_scope.go`），平台身份得空列表。
 入口 `handler/lead.go` → `service/lead.go` → `repository/lead.go`，`dto/lead.go` 显式映射。
 
+**商机列表也已接真实查询**：`GET /api/deals` → `{deals:[...], events:[...]}`。`deals` 按团队取、
+`canSeeOwner` 过滤、**不排序**（对齐 Node 的 `SELECT *`）；`events` 只含可见商机的事件、按 `createdAt` 倒序、
+补 `operatorName`（查不到回退「未知操作人」）。派生兜底与 Node 读库一致：`currency→"USD"`、
+`nextAction→"安排下一步跟进"`、`amountType` 空时按阶段推导（成交/已报价·样品·谈判/其它）、
+`stageChangedAt` 空→服务端当前时间、`items` 由 `items_json` 解析并过滤空 `product`。
+入口 `handler/deal.go` → `service/deal.go` → `repository/deal.go`，`dto/deal.go` 显式映射；`Deal`/`DealEvent`
+模型在 `model/customer_activity.go`（客户派生复用同一 `Deal`）。
+
 `user` 由鉴权链路装配成 `dto.UserResponse`（`publicUser` + IAM 三字段）；其余端点各自返回
 自己的对象。
 
@@ -122,7 +130,7 @@
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表与线索列表已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表已移出兼容层、改走真实查询。
 
 ### 登录锁定与兼容层
 

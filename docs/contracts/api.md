@@ -194,6 +194,32 @@
 `deletedAt`/`purgeAt`/`assignedAt` 无值为 `null`，有值为 UTC 毫秒 ISO 串；
 `lastEmailReplyAt`/`statusBeforeDelete` 无值时**不出现该键**。
 
+## 6b. 商机列表（已接真实查询）
+
+`GET /api/deals`
+
+| 项 | 约定 |
+|---|---|
+| 成功响应 | `{"deals": [Deal...], "events": [DealEvent...]}`；两段永远是数组 |
+| deals 顺序 | **不排序**（对齐 Node 的 `SELECT * FROM deals`，原样返回） |
+| events 顺序 | 按 `createdAt` 倒序；只包含「可见商机」的事件 |
+| 可见性 | 同线索/客户：非平台身份按团队取，`canSeeOwner` 过滤；平台身份两段都为空 |
+
+`Deal` 与 Node 的 `Deal` 一一对应（camelCase），不裁剪字段：
+`id`/`customerId`/`title`/`stage`/`product`/`quantity`/`unitPrice`/`items`/`amount`/`currency`/
+`amountType`/`ownerId`/`teamId`/`nextAction`/`nextActionAt`/`expectedCloseAt`/`stageChangedAt`/
+`closedAt`/`archivedAt`/`wonReason`/`lostReason`/`lostReasonCategory`/`revisitAt`/`orderId`/
+`packagingPlanId`/`updatedAt`。派生兜底与 Node 读库一致：`currency` 空→`"USD"`、
+`nextAction` 空→`"安排下一步跟进"`、`amountType` 空→按阶段推导（成交→`won`、已报价/样品/谈判→`quoted`、否则 `estimate`）、
+`stageChangedAt` 空→服务端当前时间；`items` 由 `items_json` 解析，逐项过滤空 `product`、缺 `id` 补 `deal_item_<序号>`。
+`closedAt`/`archivedAt`/`revisitAt`/`wonReason`/`lostReason`/`lostReasonCategory`/`orderId`/`packagingPlanId`
+无值时**不出现该键**。
+
+`DealEvent`：`id`/`dealId`/`type`（库列 `event_type`）/`content`/`operatorId`/`operatorName`/
+`fromStage`/`toStage`/`nextAction`/`nextActionAt`/`relatedDocumentId`/`createdAt`。
+`operatorName` = 用户姓名，查不到时回退 `"未知操作人"`；`fromStage`/`toStage`/`nextAction`/
+`nextActionAt`/`relatedDocumentId` 无值时不出现该键。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -204,7 +230,6 @@
 |---|---|
 | `GET /api/dashboard/summary` | 全零 `DashboardSummary`（各 breakdown 为 `[]`） |
 | `GET /api/todos` | `{todos:[]}` |
-| `GET /api/deals` | `{deals:[], events:[]}` |
 | `GET /api/reminders` | `{reminders:[]}` |
 | `GET /api/import-export/jobs` | `{jobs:[]}` |
 | `GET /api/trade-documents` | `{documents:[]}` |
@@ -253,6 +278,7 @@
 | 路由表与兼容端点 | `apps/server/internal/server/router.go`、`handler/compat.go` |
 | 客户列表实现 | `apps/server/internal/handler/customer.go`、`service/customer.go`、`service/customer_scope.go`、`repository/customer.go` |
 | 线索列表实现 | `apps/server/internal/handler/lead.go`、`service/lead.go`、`repository/lead.go`、`model/lead.go` |
+| 商机列表实现 | `apps/server/internal/handler/deal.go`、`service/deal.go`、`repository/deal.go`、`model/customer_activity.go`（Deal/DealEvent） |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |

@@ -16,12 +16,6 @@ type EmptyTodos struct {
 	Todos []any `json:"todos"`
 }
 
-// EmptyDeals 对应 GET /api/deals：deals 与事件流一起返回。
-type EmptyDeals struct {
-	Deals  []any `json:"deals"`
-	Events []any `json:"events"`
-}
-
 // EmptyReminders 对应 GET /api/reminders。
 type EmptyReminders struct {
 	Reminders []any `json:"reminders"`

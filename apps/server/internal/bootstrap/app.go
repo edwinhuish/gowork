@@ -54,6 +54,7 @@ var models = []any{
 	&model.WhatsAppBinding{},
 	&model.CustomerIntelligenceSuggestion{},
 	&model.Lead{},
+	&model.DealEvent{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -123,6 +124,10 @@ func New(cfg *config.Config, version string) (*App, error) {
 	leadRepo := repository.NewLeadRepository(db)
 	leadSvc := service.NewLeadService(leadRepo)
 
+	// 商机列表：{deals, events}，事件补 operatorName（复用 userRepo 批量取姓名）。
+	dealRepo := repository.NewDealRepository(db)
+	dealSvc := service.NewDealService(dealRepo, userRepo)
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数：登录接口按 IP 分桶，计数与会话共享同一套存储，
 	// 切 redis 之后多实例也共用一份。
@@ -132,6 +137,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Iam:      handler.NewIamHandler(iamSvc),
 		Customer: handler.NewCustomerHandler(customerSvc),
 		Lead:     handler.NewLeadHandler(leadSvc),
+		Deal:     handler.NewDealHandler(dealSvc),
 		Compat:   handler.NewCompatHandler(),
 	}, version)
 

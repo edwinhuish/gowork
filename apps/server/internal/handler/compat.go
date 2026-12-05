@@ -59,11 +59,6 @@ func (h *CompatHandler) Todos(c fuego.ContextNoBody) (dto.EmptyTodos, error) {
 	return dto.EmptyTodos{Todos: emptyList()}, nil
 }
 
-// Deals 处理 GET /api/deals。
-func (h *CompatHandler) Deals(c fuego.ContextNoBody) (dto.EmptyDeals, error) {
-	return dto.EmptyDeals{Deals: emptyList(), Events: emptyList()}, nil
-}
-
 // Reminders 处理 GET /api/reminders。
 func (h *CompatHandler) Reminders(c fuego.ContextNoBody) (dto.EmptyReminders, error) {
 	return dto.EmptyReminders{Reminders: emptyList()}, nil

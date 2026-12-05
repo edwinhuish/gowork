@@ -55,6 +55,13 @@
   **无派生字段**（不补 `ownerName`），空值兜底由后端按 Node 口径补齐
   （`intent`→`"中"`、`stage`→`"新线索"`、`status`→`"new"`、`sourceType`→`"outbound"`、`sourceChannel`→`"manual"`）。
   `deletedAt`/`purgeAt`/`assignedAt` 无值为 `null`；`lastEmailReplyAt`/`statusBeforeDelete` 无值时该键不出现。
+- 商机列表：`GET /api/deals`，响应 `{ deals: Deal[], events: DealEvent[] }`。
+  `Deal` 逐字段对应 `src/modules/models.ts` 的 `Deal`，**无派生字段**；后端兜底 `currency`→`"USD"`、
+  `nextAction`→`"安排下一步跟进"`、`amountType` 空时按阶段推导、`stageChangedAt` 空时给服务端当前时间；
+  `items` 由后端从 `items_json` 解析（过滤空 `product`、缺 `id` 补 `deal_item_<序号>`）。
+  `deals` 不保证顺序；`events` 按 `createdAt` 倒序、只含可见商机的事件，`operatorName` 查不到时为 `"未知操作人"`。
+  `closedAt`/`archivedAt`/`revisitAt`/`wonReason`/`lostReason`/`lostReasonCategory`/`orderId`/`packagingPlanId`
+  以及事件的 `fromStage`/`toStage`/`nextAction`/`nextActionAt`/`relatedDocumentId` 无值时该键不出现。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、
