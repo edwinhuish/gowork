@@ -322,6 +322,33 @@ func registerRoutes(
 		slices.Concat(doc("listLeads", "线索列表", "lead"), secured)...,
 	)
 
+	// 线索写端点（契约 6a 节）：创建 / 更新 / 回收站 / 恢复 / 永久删除 / 跟进。
+	// restore、permanent 是静态段，Fuego 底层 mux 静态优先于 {id} 通配。
+	fuego.Post(s, "/api/leads", h.Lead.Create,
+		slices.Concat(doc("createLead", "创建线索", "lead"),
+			secured, errorResponses(http.StatusConflict))...,
+	)
+	fuego.Patch(s, "/api/leads/{id}", h.Lead.Update,
+		slices.Concat(doc("updateLead", "更新线索", "lead"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
+	fuego.Delete(s, "/api/leads/{id}", h.Lead.Delete,
+		slices.Concat(doc("deleteLead", "线索移入回收站", "lead"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/leads/{id}/restore", h.Lead.Restore,
+		slices.Concat(doc("restoreLead", "从回收站恢复线索", "lead"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Delete(s, "/api/leads/{id}/permanent", h.Lead.PermanentDelete,
+		slices.Concat(doc("permanentDeleteLead", "永久删除回收站线索", "lead"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/leads/{id}/activities", h.Lead.CreateActivity,
+		slices.Concat(doc("createLeadActivity", "新增线索跟进", "lead"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
+
 	// 商机列表也已接上真实查询：{deals, events}。
 	fuego.Get(s, "/api/deals", h.Deal.List,
 		slices.Concat(doc("listDeals", "商机列表", "deal"), secured)...,

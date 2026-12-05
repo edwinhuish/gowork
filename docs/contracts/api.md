@@ -129,8 +129,9 @@
 | `CUSTOMER_DUPLICATE` | 409 | 团队内「公司名+国家」重复（客户创建查重） | 原样展示 `message`（含重复客户名与国家） |
 | `SUPPLIER_DUPLICATE` | 409 | 团队内「公司名+国家」重复（供应商创建查重） | 原样展示 `message`（含重复供应商名与国家） |
 | `SUPPLIER_CODE_DUPLICATE` | 409 | 团队内供应商编码已被占用 | 原样展示 `message`，提示换编码 |
+| `LEAD_DUPLICATE` | 409 | 团队内「公司名+国家」重复（线索创建查重） | 原样展示 `message`（含重复线索名与国家） |
 
-除这三个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 即可区分。
+除上述外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 即可区分。
 
 ### 4.2 登录锁定
 

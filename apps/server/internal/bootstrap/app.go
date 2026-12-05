@@ -100,6 +100,9 @@ var models = []any{
 	&model.WebsiteOpportunity{},
 	// 提醒规则：仪表盘要读已启用的提醒数，同样来自既有库；新库需要能建表。
 	&model.Reminder{},
+	// 线索写端点（契约 6a 节）：跟进留痕与来源事件两张表。
+	&model.LeadActivity{},
+	&model.LeadSourceEvent{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -170,9 +173,9 @@ func New(cfg *config.Config, version string) (*App, error) {
 	supplierRepo := repository.NewSupplierRepository(db)
 	supplierSvc := service.NewSupplierService(supplierRepo, txs)
 
-	// 线索列表：纯读，复用客户可见性规则（canSeeOwner）。
+	// 线索：列表复用客户可见性规则（canSeeOwner）；写端点用 txs 包事务（契约 6a 节）。
 	leadRepo := repository.NewLeadRepository(db)
-	leadSvc := service.NewLeadService(leadRepo)
+	leadSvc := service.NewLeadService(leadRepo, txs)
 
 	// 商机列表：{deals, events}，事件补 operatorName（复用 userRepo 批量取姓名）。
 	dealRepo := repository.NewDealRepository(db)

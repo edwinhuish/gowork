@@ -109,6 +109,26 @@ grade/status 非法值清洗（→C / →active）而不是拒绝；`leadTimeDay
 可见性复用客户列表的 `canSeeOwner`（见 `service/customer_scope.go`），平台身份得空列表。
 入口 `handler/lead.go` → `service/lead.go` → `repository/lead.go`，`dto/lead.go` 显式映射。
 
+**线索写端点已接**（创建 / PATCH / 回收站 / 恢复 / 永久删除 / 跟进，共 6 条）：
+- `POST /api/leads`：团队口径「公司名 + 国家」查重（复用客户域 `entityDuplicateKey`，压平
+  空白成单空格 + 小写；回收站里的线索也算重复）→ `409 code=LEAD_DUPLICATE`「线索已存在：
+  「X」（国家）已在线索列表中，不能重复添加」；来源事件幂等回放：同操作人 + 同渠道 +
+  同外部 ID 命中 → 返回原线索且 `duplicate=true`，不再新建。`sourceType`/`intent` 枚举非法
+  → 400（与 Node zod parse 一致，不静默回退）。落库三张：线索 + `lead_source_events`
+  （外部 ID 留空时用线索 ID 兜底）+ `lead_activities`（system 留痕）。
+- `PATCH /api/leads/{id}`：部分更新，未提交字段保留原值；`status`/`intent`/`sourceType`
+  提交了非法值 → 400；阶段变更留一条 `stage` 活动；`lastActivityAt` 固定「刚刚」。
+- `DELETE /api/leads/{id}`：移入回收站（已在回收站 → 400）；打 `statusBeforeDelete`
+  暂存、`deletedAt`、`deletedReason`（缺省「暂时无效或不适合继续跟进」）、`deletedBy`、
+  `purgeAt`（30 天），status → invalid，留 system 活动。
+- `POST /api/leads/{id}/restore`：恢复（不在回收站 → 400），status 回暂存值（无暂存回 following）。
+- `DELETE /api/leads/{id}/permanent`：只允许删回收站里的；**已转客户（`convertedCustomerId`
+  非空）→ 400「必须保留来源追溯」**；级联删来源事件与活动，回 `{ok, id, sourceEventsDeleted}`。
+- `POST /api/leads/{id}/activities`：type 缺省 `note`（非法值也回 note）、content 必填、
+  `nextFollowAt` 有值时同步线索、status 为 new 时推进 following。
+  可见性一律 `canSeeOwner`，不可见或不存在 → 404「线索不存在或无权访问」。
+  写端点全部包事务（单表也包）。
+
 **商机列表也已接真实查询**：`GET /api/deals` → `{deals:[...], events:[...]}`。`deals` 按团队取、
 `canSeeOwner` 过滤、**不排序**（对齐 Node 的 `SELECT *`）；`events` 只含可见商机的事件、按 `createdAt` 倒序、
 补 `operatorName`（查不到回退「未知操作人」）。派生兜底与 Node 读库一致：`currency→"USD"`、
@@ -255,8 +275,9 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 | `CUSTOMER_DUPLICATE` | 409 | 团队内「公司名+国家」重复（客户创建查重） |
 | `SUPPLIER_DUPLICATE` | 409 | 团队内「公司名+国家」重复（供应商创建查重） |
 | `SUPPLIER_CODE_DUPLICATE` | 409 | 团队内供应商编码已被占用 |
+| `LEAD_DUPLICATE` | 409 | 团队内「公司名+国家」重复（线索创建查重） |
 
-除这五个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 区分。HTTP 状态码语义：| HTTP | 语义 |
+除上述外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 区分。HTTP 状态码语义：| HTTP | 语义 |
 |---|---|
 | 200 | 成功 |
 | 400 | 参数错误 / 业务校验不通过 |

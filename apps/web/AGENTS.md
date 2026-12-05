@@ -36,7 +36,8 @@
   `{message, code?}`，`code` 为字符串机器码，现有：`TEAM_EXPIRED`（401）、`INVALID_CREDENTIALS`（401）、
   `CUSTOMER_DUPLICATE`（409，客户创建查重，原样展示 `message`）、
   `SUPPLIER_DUPLICATE`（409，供应商创建查重）、`SUPPLIER_CODE_DUPLICATE`
-  （409，供应商编码被占用，提示换编码）。
+  （409，供应商编码被占用，提示换编码）、
+  `LEAD_DUPLICATE`（409，线索创建查重，原样展示 `message`）。
 - 登录：`POST /api/auth/login`，入参 `{ email, password }`，响应 `{ token, csrfToken, user }`；
   `mfaRequired` 缺省即视为 false，直接 `completeLogin(user)`。后端同时下发 `gj_session`
   （HttpOnly）与 `gj_csrf`（可读）两枚 cookie，前端只读 `gj_csrf`。
@@ -83,6 +84,25 @@
   **无派生字段**（不补 `ownerName`），空值兜底由后端按 Node 口径补齐
   （`intent`→`"中"`、`stage`→`"新线索"`、`status`→`"new"`、`sourceType`→`"outbound"`、`sourceChannel`→`"manual"`）。
   `deletedAt`/`purgeAt`/`assignedAt` 无值为 `null`；`lastEmailReplyAt`/`statusBeforeDelete` 无值时该键不出现。
+- 线索写端点（已接，共 6 条）。创建/编辑/删除的 payload 与 Node 一致：
+  - `POST /api/leads`（body `{company, contact?, country?, email?, phone?, wechat?, source?, intent?, stage?,
+    estimatedAmount?, nextFollowAt?, remark?, inquiryContent?, sourceType?, sourceChannel?, sourceCampaign?,
+    externalId?, sourceUrl?}`）→ `{ lead, sourceEvent, duplicate }`。只传 `company` 即可，缺省值由后端补
+    （`source`→手动录入、`intent`→中、`stage`→新线索、`sourceType`→outbound、`sourceChannel`→manual）；
+    `intent` ∈ 高/中/低、`sourceType` ∈ outbound/inbound/offline/referral/import，非法值 400。
+    团队内「公司名+国家」重复（大小写不敏感、空白压平）回
+    `409 {"message":"线索已存在：「X」（Y）已在线索列表中，不能重复添加","code":"LEAD_DUPLICATE"}`；
+    `externalId` + `sourceChannel` 与本人已有来源事件相同时返回原线索且 `duplicate=true`（幂等回放，不新建）。
+  - `PATCH /api/leads/{id}` → `{ lead }`。全字段可选（另加 `status` ∈ new/following/converted/invalid），
+    未提交保留原值；阶段变更由后端自动留 stage 活动，前端无需再发活动请求。
+  - `DELETE /api/leads/{id}`（body `{reason?}` 可空）→ `{ lead }`：移入回收站（30 天后清除），
+    `status` 变 invalid、`statusBeforeDelete` 暂存原状态、`purgeAt` 给出清除时间。
+  - `POST /api/leads/{id}/restore` → `{ lead }`：恢复，`status` 回删除前状态。
+  - `DELETE /api/leads/{id}/permanent` → `{ ok, id, sourceEventsDeleted }`：**只允许删回收站里的**；
+    已转客户的线索回 400「必须保留来源追溯」。
+  - `POST /api/leads/{id}/activities`（body `{type?, content, nextFollowAt?}`，
+    type ∈ call/wechat/whatsapp/linkedin/email/meeting/note，非法或缺省回 note）→ `{ activity, lead }`；
+    `nextFollowAt` 非空时后端同步线索的下次跟进，status 为 new 时自动推进 following。
 - 商机列表：`GET /api/deals`，响应 `{ deals: Deal[], events: DealEvent[] }`。
   `Deal` 逐字段对应 `src/modules/models.ts` 的 `Deal`，**无派生字段**；后端兜底 `currency`→`"USD"`、
   `nextAction`→`"安排下一步跟进"`、`amountType` 空时按阶段推导、`stageChangedAt` 空时给服务端当前时间；
