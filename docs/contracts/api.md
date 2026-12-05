@@ -303,6 +303,57 @@
 `section` 空→`"knowledge"`、`phase` 空→`"计划任务"`、`category` 空→`"客户开发"`、`priority` 空→`"normal"`；
 其余字符串列空值为 `""`；`sortOrder` 恒为数字；`updatedAt` 无值为 **空串 `""`**。
 
+## 6g. 同行池 / 竞争对手 / 案例（已接真实查询）
+
+三个只读列表端点，均为 `GET`、均需登录。可见性统一走 `canSeeOwner`（团队全集上过滤）：
+平台身份（`iamSource=platform`，或 `iamSource` 为空且 `role=super_admin`）不可见任何业务数据。
+
+前端 `apps/web` 目前尚未真实消费这三个端点（仅原型代码有同名 state），因此这里只约定契约形状。
+
+| 端点 | 成功响应 | 排序 |
+|---|---|---|
+| `GET /api/peers` | `{"peers":[...],"scope":"mine"\|"shared","mineCount":n,"sharedCount":n,"sharedByMeCount":n}` | `updatedAt` 倒序 |
+| `GET /api/competitors` | `{"competitors":[...]}` | `threatLevel='high'` 优先，同组 `updatedAt` 倒序 |
+| `GET /api/case-studies` | `{"caseStudies":[...]}` | `status='published'` 优先，同组 `updatedAt` 倒序 |
+
+### 6g.1 `GET /api/peers` 的 scope 与计数
+
+- `scope` 缺省为 `mine`；只接受 `mine` / `shared`，其它值回 `400`（`code=BAD_REQUEST`，`message="同行范围参数无效"`）。
+- `mine`：团队全集按 `canSeeOwner` 过滤后的可见同行。
+- `shared`：**全公司共享池，不按团队过滤**（`poolStatus === "shared"`）；平台身份为空。
+- 三个计数与列表取自同一批过滤结果，不会漂移：
+  - `mineCount` = 可见同行数（**不是** `ownerId === 我` 的数量）；
+  - `sharedCount` = 共享池总数（平台身份为 `0`）；
+  - `sharedByMeCount` = 可见同行中 `poolStatus="shared"` 且 `sharedBy === 我` 的数量。
+- 空列表必须是 `[]`，不能是 `null`。
+
+### 6g.2 字段与序列化
+
+`Peer` 字段与前端 `models.ts` 一一对应（camelCase）：`id`/`company`/`country`/`industry`/
+`relations`/`contact`/`phone`/`email`/`wechat`/`website`/`remark`/`source`/`ownerId`/`teamId`/
+`createdAt`/`updatedAt`/`poolStatus`/`sharedBy`/`sharedAt`/`shareReason`/`sharedFromTeamId`/
+`adoptedFromPeerId`。
+
+`Competitor`：`id`/`company`/`country`/`segment`/`threatLevel`/`website`/`strengths`/
+`weaknesses`/`competingProducts`/`ourStrategy`/`ownerId`/`teamId`/`updatedAt`。
+库列名映射：`threat_level → threatLevel`、`competing_products → competingProducts`、
+`our_strategy → ourStrategy`。
+
+`CaseStudy`：`id`/`title`/`customer`/`country`/`product`/`industry`/`result`/`story`/
+`reusablePoints`/`status`/`ownerId`/`teamId`/`updatedAt`。
+库列名映射：`result_text → result`、`reusable_points → reusablePoints`。
+
+兜底口径与 Node 读库一致，**两类列要分清**：
+
+- **`relations` 恒为数组**：库里是逗号分隔字符串，按 `split(",")` 去掉空串后输出；空/NULL → `[]`。
+- **`poolStatus` 恒为字符串**：只认 `"shared"`，其余（含 NULL / 空串）一律 `"private"`。
+- **`sharedBy` / `shareReason` / `sharedFromTeamId` / `adoptedFromPeerId` / `sharedAt` 恒为字符串**：
+  NULL → `""`（对齐 Node 的 `row.x || ""`），`sharedAt` 无值同样是 `""`。
+- **其余可空字符串列**（`Peer` 的 `country`/`industry`/`contact`/`phone`/`email`/`wechat`/`website`/
+  `remark`/`source`，以及 `Competitor` / `CaseStudy` 除主键与 `company`/`title` 外的所有字符串列）
+  Node **不做兜底**，NULL 原样输出为 `null`，Go 侧用 `*string` 保持一致。
+- **时间**：有值输出 `2006-01-02T15:04:05.000Z`（Node `toISOString` 同形）；空值为 `null`。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -325,9 +376,6 @@
 | `GET /api/prospect-list/assignees` | `{assignees:[]}` |
 | `GET /api/tools/ai-config` | `{config:null, configs:[]}` |
 | `GET /api/problems` | `{problems:[]}` |
-| `GET /api/competitors` | `{competitors:[]}` |
-| `GET /api/peers` | `{peers:[], mineCount:0, sharedCount:0, sharedByMeCount:0}` |
-| `GET /api/case-studies` | `{caseStudies:[]}` |
 | `GET /api/commission/products` | 产品/规则/负责人空集 |
 | `GET /api/commission/sales-records` | `{records:[], ...}` |
 | `GET /api/commission/calculations` | `{calculations:[], items:[], ...}` |
@@ -362,6 +410,7 @@
 | 备忘列表实现 | `apps/server/internal/handler/memo.go`、`service/memo.go`、`repository/memo.go`、`model/memo.go` |
 | 计划任务列表实现 | `apps/server/internal/handler/plan_task.go`、`service/plan_task.go`、`repository/plan_task.go`、`model/plan_task.go` |
 | 计划模板列表实现 | `apps/server/internal/handler/plan_template.go`、`service/plan_template.go`、`repository/plan_template.go`、`model/plan_template.go` |
+| 同行池 / 竞争对手 / 案例实现 | `apps/server/internal/handler/{peer,competitor,case_study}.go`、`service/{peer,competitor,case_study}.go`、`repository/{peer,competitor,case_study}.go`、`model/{peer,competitor,case_study}.go` |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |

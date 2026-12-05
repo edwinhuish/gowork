@@ -148,6 +148,14 @@ func New(cfg *config.Config, version string) (*App, error) {
 	planTemplateRepo := repository.NewPlanTemplateRepository(db)
 	planTemplateSvc := service.NewPlanTemplateService(planTemplateRepo)
 
+	// 同行池 / 竞争对手 / 案例：三个只读列表，可见性走 canSeeOwner。
+	peerRepo := repository.NewPeerRepository(db)
+	peerSvc := service.NewPeerService(peerRepo)
+	competitorRepo := repository.NewCompetitorRepository(db)
+	competitorSvc := service.NewCompetitorService(competitorRepo)
+	caseStudyRepo := repository.NewCaseStudyRepository(db)
+	caseStudySvc := service.NewCaseStudyService(caseStudyRepo)
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数：登录接口按 IP 分桶，计数与会话共享同一套存储，
 	// 切 redis 之后多实例也共用一份。
@@ -162,6 +170,9 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Memo:         handler.NewMemoHandler(memoSvc),
 		PlanTask:     handler.NewPlanTaskHandler(planTaskSvc),
 		PlanTemplate: handler.NewPlanTemplateHandler(planTemplateSvc),
+		Peer:         handler.NewPeerHandler(peerSvc),
+		Competitor:   handler.NewCompetitorHandler(competitorSvc),
+		CaseStudy:    handler.NewCaseStudyHandler(caseStudySvc),
 		Compat:       handler.NewCompatHandler(),
 	}, version)
 

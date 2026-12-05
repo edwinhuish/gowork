@@ -81,6 +81,15 @@
   **只返回当前登录用户本人**；服务端已按 `sortOrder` 升序、同序内 `updatedAt` 倒序排好。
   每个键恒存在：`section` 空为 `"knowledge"`、`phase` 空为 `"计划任务"`、`category` 空为 `"客户开发"`、
   `priority` 空为 `"normal"`，其余字符串与 `updatedAt` 无值为 `""`，`sortOrder` 恒为数字。
+- 同行池 / 竞争对手 / 案例：三个只读列表，均需登录。
+  `GET /api/peers?scope=mine|shared` 响应 `{ peers, scope, mineCount, sharedCount, sharedByMeCount }`；
+  `scope` 缺省 `mine`，非法值回 400。`shared` 是全公司共享池（不按团队过滤）。
+  `GET /api/competitors` 响应 `{ competitors }`，`GET /api/case-studies` 响应 `{ caseStudies }`。
+  可见性由服务端按 `canSeeOwner` 决定（普通成员只看本人，admin/manager 看同团队，平台身份为空）。
+  序列化：`relations` 恒为数组；`poolStatus` 只认 `"shared"`，其余 `"private"`；
+  `sharedBy`/`shareReason`/`sharedFromTeamId`/`adoptedFromPeerId`/`sharedAt` 恒为字符串（无值为 `""`）；
+  其余可空列（`country`/`industry`/`contact`…、竞争对手与案例除 `company`/`title` 外的字符串列）无值为 `null`；
+  时间有值为 ISO 字符串、无值为 `null`。库列改名：`result_text → result`、`reusable_points → reusablePoints`。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、

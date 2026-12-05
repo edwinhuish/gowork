@@ -127,24 +127,6 @@ type EmptyProblems struct {
 	Problems []any `json:"problems"`
 }
 
-// EmptyCompetitors 对应 GET /api/competitors。
-type EmptyCompetitors struct {
-	Competitors []any `json:"competitors"`
-}
-
-// PeersResponse 对应 GET /api/peers：三个计数都给 0。
-type PeersResponse struct {
-	Peers           []any `json:"peers"`
-	MineCount       int   `json:"mineCount"`
-	SharedCount     int   `json:"sharedCount"`
-	SharedByMeCount int   `json:"sharedByMeCount"`
-}
-
-// EmptyCaseStudies 对应 GET /api/case-studies。
-type EmptyCaseStudies struct {
-	CaseStudies []any `json:"caseStudies"`
-}
-
 // CommissionProductsResponse 对应 GET /api/commission/products。
 type CommissionProductsResponse struct {
 	Products       []any `json:"products"`

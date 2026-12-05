@@ -55,9 +55,9 @@ func TestPeerListByTeam(t *testing.T) {
 	f := newPeerFixture(t)
 	older := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	newer := older.Add(time.Hour)
-	f.mustCreate(t, &model.Peer{ID: "p-old", Company: "甲", Relations: "互补", PoolStatus: "private", OwnerID: "u1", TeamID: "team-a", UpdatedAt: &older})
-	f.mustCreate(t, &model.Peer{ID: "p-new", Company: "乙", Relations: "竞争", PoolStatus: "private", OwnerID: "u2", TeamID: "team-a", UpdatedAt: &newer})
-	f.mustCreate(t, &model.Peer{ID: "p-other", Company: "丙", Relations: "", PoolStatus: "private", OwnerID: "u1", TeamID: "team-b", UpdatedAt: &newer})
+	f.mustCreate(t, &model.Peer{ID: "p-old", Company: "甲", Relations: ptr("互补"), PoolStatus: ptr("private"), OwnerID: "u1", TeamID: "team-a", UpdatedAt: &older})
+	f.mustCreate(t, &model.Peer{ID: "p-new", Company: "乙", Relations: ptr("竞争"), PoolStatus: ptr("private"), OwnerID: "u2", TeamID: "team-a", UpdatedAt: &newer})
+	f.mustCreate(t, &model.Peer{ID: "p-other", Company: "丙", Relations: ptr(""), PoolStatus: ptr("private"), OwnerID: "u1", TeamID: "team-b", UpdatedAt: &newer})
 
 	list, err := f.peers.ListByTeam(context.Background(), "team-a")
 	if err != nil {
@@ -78,9 +78,9 @@ func TestPeerListByTeam(t *testing.T) {
 func TestPeerListShared(t *testing.T) {
 	f := newPeerFixture(t)
 	ts := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	f.mustCreate(t, &model.Peer{ID: "s1", Company: "共享甲", PoolStatus: "shared", SharedBy: "u1", OwnerID: "u1", TeamID: "team-a", UpdatedAt: &ts})
-	f.mustCreate(t, &model.Peer{ID: "s2", Company: "共享乙", PoolStatus: "shared", SharedBy: "u9", OwnerID: "u9", TeamID: "team-b", UpdatedAt: &ts})
-	f.mustCreate(t, &model.Peer{ID: "priv", Company: "私有", PoolStatus: "private", OwnerID: "u1", TeamID: "team-a", UpdatedAt: &ts})
+	f.mustCreate(t, &model.Peer{ID: "s1", Company: "共享甲", PoolStatus: ptr("shared"), SharedBy: ptr("u1"), OwnerID: "u1", TeamID: "team-a", UpdatedAt: &ts})
+	f.mustCreate(t, &model.Peer{ID: "s2", Company: "共享乙", PoolStatus: ptr("shared"), SharedBy: ptr("u9"), OwnerID: "u9", TeamID: "team-b", UpdatedAt: &ts})
+	f.mustCreate(t, &model.Peer{ID: "priv", Company: "私有", PoolStatus: ptr("private"), OwnerID: "u1", TeamID: "team-a", UpdatedAt: &ts})
 
 	list, err := f.peers.ListShared(context.Background())
 	if err != nil {
@@ -102,3 +102,6 @@ func peerIDsOf(list []model.Peer) []string {
 	}
 	return out
 }
+
+// ptr 供测试构造可空列。
+func ptr(s string) *string { return &s }

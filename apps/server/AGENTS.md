@@ -114,6 +114,17 @@
 其余字符串列与 `updatedAt` 无值为 `""`。注意库列到线上字段的改名：`section_name → section`、
 `output_text → output`。入口 `handler/plan_template.go` → `service/plan_template.go` → `repository/plan_template.go`。
 
+**同行池 / 竞争对手 / 案例也已接真实查询**（三个只读列表，可见性统一用 `canSeeOwner`）：
+`GET /api/peers`（`?scope=mine|shared`，缺省 `mine`，非法值回 400）、`GET /api/competitors`、
+`GET /api/case-studies`。平台身份三者皆空。`scope=shared` 是**全公司共享池，不按团队过滤**。
+响应形状：`{peers, scope, mineCount, sharedCount, sharedByMeCount}`、`{competitors}`、`{caseStudies}`。
+计数与列表同源：`mineCount` 是 `canSeeOwner` 可见数（不是 `ownerId===我`），`sharedByMeCount` 只数
+可见且 `poolStatus="shared"` 且 `sharedBy===我` 的。排序：peers `updated_at DESC`；
+competitors `threat_level='high'` 优先；case-studies `status='published'` 优先，后两者同组内 `updated_at DESC`。
+序列化两类口径：`relations` 恒为数组（逗号拆分、丢空串）、`poolStatus` 只认 `"shared"` 其余 `"private"`、
+共享四列与 `sharedAt` 恒为字符串（NULL → `""`）；其余可空列 Node 不兜底，用 `*string` 输出 `null`。
+入口 `handler/{peer,competitor,case_study}.go` → `service/*.go` → `repository/*.go`。
+
 `user` 由鉴权链路装配成 `dto.UserResponse`（`publicUser` + IAM 三字段）；其余端点各自返回
 自己的对象。
 

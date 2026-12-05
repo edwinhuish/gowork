@@ -38,6 +38,9 @@ type Handlers struct {
 	Memo         *handler.MemoHandler
 	PlanTask     *handler.PlanTaskHandler
 	PlanTemplate *handler.PlanTemplateHandler
+	Peer         *handler.PeerHandler
+	Competitor   *handler.CompetitorHandler
+	CaseStudy    *handler.CaseStudyHandler
 	Compat       *handler.CompatHandler
 }
 
@@ -293,6 +296,21 @@ func registerRoutes(
 		slices.Concat(doc("listPlanTemplates", "计划模板", "planTemplate"), secured)...,
 	)
 
+	// 同行池已接上真实查询：?scope=mine|shared，缺省 mine，非法值回 400。
+	fuego.Get(s, "/api/peers", h.Peer.List,
+		slices.Concat(doc("listPeers", "同行池", "peer"), secured)...,
+	)
+
+	// 竞争对手列表已接上真实查询：按 canSeeOwner 过滤团队全集。
+	fuego.Get(s, "/api/competitors", h.Competitor.List,
+		slices.Concat(doc("listCompetitors", "竞争对手", "competitor"), secured)...,
+	)
+
+	// 案例列表已接上真实查询：按 canSeeOwner 过滤团队全集。
+	fuego.Get(s, "/api/case-studies", h.CaseStudy.List,
+		slices.Concat(doc("listCaseStudies", "案例", "caseStudy"), secured)...,
+	)
+
 	// ---- 兼容层：前端首屏 refreshAll 的端点，一律需要登录、返回成功空数据 ----
 	//
 	// 每条都挂 secured：这些是「按当前用户取数据」的接口，未登录应当 401 让前端回登录页，
@@ -312,9 +330,6 @@ func registerRoutes(
 	compatGet(s, secured, "/api/prospect-list/assignees", "listProspectAssignees", "公海负责人", compat.ProspectAssignees)
 	compatGet(s, secured, "/api/tools/ai-config", "getAiConfig", "AI 配置", compat.AiConfig)
 	compatGet(s, secured, "/api/problems", "listProblems", "问题列表", compat.Problems)
-	compatGet(s, secured, "/api/competitors", "listCompetitors", "竞争对手", compat.Competitors)
-	compatGet(s, secured, "/api/peers", "listPeers", "同行池", compat.Peers)
-	compatGet(s, secured, "/api/case-studies", "listCaseStudies", "案例", compat.CaseStudies)
 	compatGet(s, secured, "/api/commission/products", "listCommissionProducts", "提成产品", compat.CommissionProducts)
 	compatGet(s, secured, "/api/commission/sales-records", "listCommissionSalesRecords", "提成销售记录", compat.CommissionSalesRecords)
 	compatGet(s, secured, "/api/commission/calculations", "listCommissionCalculations", "提成计算", compat.CommissionCalculations)

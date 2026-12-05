@@ -14,7 +14,8 @@ type Peer struct {
 	Industry *string `gorm:"column:industry" json:"industry"`
 
 	// Relations 在库里是逗号分隔字符串（如 "互补,竞争"），映射时拆成数组。
-	Relations string `gorm:"column:relations" json:"relations"`
+	// 列可空，用指针避免 NULL 扫进 string 报错。
+	Relations *string `gorm:"column:relations" json:"relations"`
 
 	Contact *string `gorm:"column:contact" json:"contact"`
 	Phone   *string `gorm:"column:phone" json:"phone"`
@@ -31,17 +32,18 @@ type Peer struct {
 	UpdatedAt *time.Time `gorm:"column:updated_at" json:"updatedAt"`
 
 	// PoolStatus 只有 "shared" 与 "private" 两种语义，NULL/空串都当 "private"。
-	PoolStatus string `gorm:"column:pool_status" json:"poolStatus"`
+	PoolStatus *string `gorm:"column:pool_status" json:"poolStatus"`
 
-	SharedBy          string     `gorm:"column:shared_by" json:"sharedBy"`
+	// 共享四列在 Node 里都有 `|| ""` 兜底，但列本身可空，用指针统一处理 NULL。
+	SharedBy          *string    `gorm:"column:shared_by" json:"sharedBy"`
 	SharedAt          *time.Time `gorm:"column:shared_at" json:"sharedAt"`
-	ShareReason       string     `gorm:"column:share_reason" json:"shareReason"`
-	SharedFromTeamID  string     `gorm:"column:shared_from_team_id" json:"sharedFromTeamId"`
-	AdoptedFromPeerID string     `gorm:"column:adopted_from_peer_id" json:"adoptedFromPeerId"`
+	ShareReason       *string    `gorm:"column:share_reason" json:"shareReason"`
+	SharedFromTeamID  *string    `gorm:"column:shared_from_team_id" json:"sharedFromTeamId"`
+	AdoptedFromPeerID *string    `gorm:"column:adopted_from_peer_id" json:"adoptedFromPeerId"`
 }
 
 // TableName 固定表名：Node 原库用的是复数 peers。
 func (Peer) TableName() string { return "peers" }
 
 // IsShared 判断是否处于跨团队共享池。
-func (p *Peer) IsShared() bool { return p.PoolStatus == "shared" }
+func (p *Peer) IsShared() bool { return p.PoolStatus != nil && *p.PoolStatus == "shared" }
