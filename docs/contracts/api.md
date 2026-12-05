@@ -440,6 +440,46 @@
   `settlementCurrency="CNY"`、`basisType="deal_amount"`、`sourceType="manual"`、`status` 记录为 `"draft"` /
   计算单为 `"pending"`、`exchangeRate` 为 `1`、`enabled` 为 `true`；计算单 `version` 对应库列 `version_no`。
 
+## 6j. 考试列表（已接真实查询）
+
+`GET /api/exams` 已接真实查询（不再是兼容层空数据），响应
+`{"exams":[Exam...], "report":ExamReport, "canManage":bool, "candidates":[ExamCandidate...]}`，
+四段永远存在（`exams` / `candidates` 空为 `[]`，`report` 是对象不是 `null`）。
+语义照搬 Node `routes/knowledge-exams.ts` 与 `server-core.ts` 的 `examWithRuntimeStats` / `examReport`。
+
+可见性（`canAccessExam`，逐条判定）：
+
+- 非本团队（`team_id` 非空、非 `"all"`、非本人团队）先排除；
+- `training.manage` 的持有者可见全部；
+- 其余只认 `status="published"`：该考试有任何指派时，仅当「指派给自己且同团队」可见，否则不可见；
+  没有任何指派时，带自定义 IAM 权限的身份看 `training.read`，否则看 `target_role`
+  （空值按 `"sales"` 兜底，等于 `"all"` 或本人角色即可见）。
+
+统计口径（`Exam` 运行时字段）：
+
+| 字段 | 口径 |
+|---|---|
+| `runtimeStatus` | `closed`；未发布 `draft`；`startAt` 未到 `upcoming`；`endAt` 已过 `expired`；否则 `open` |
+| `passRate` | 有已提交作答时按「通过数 / 提交数」四舍五入为整数百分比；否则主管或无身份取 `exam.pass_rate` 取整，普通用户为 0 |
+| `questionCount` | 优先用发布快照的题目数；为 0 时回落到 `exam.question_count` |
+| `assignedCount` / `completedCount` | 本考试的指派数 / `attemptCount>0` 的指派数 |
+| `attemptsUsed` / `bestScore` | 本人有指派且已作答则取指派的 `attemptCount`/`bestScore`，否则按本人的已提交作答计数 / 最高分 |
+| `inProgressAttemptId` | 本人（主管为可见范围）最近一条未提交作答的 id，无则为 `""` |
+| `assignment` | 本人对应的指派对象，无则 `null`（键恒存在） |
+
+`report`（`examReport`）汇总可见考试的已提交作答：`totalAttempts`/`passedAttempts`/`retakeAttempts`
+（= 未通过数）、`averageScore`（**原始分** `Math.round(sum/total)`，不是百分比）、`questionCount`
+（主管或无身份按题库计、其余按可见考试题目累加）、`categoryRows`（每场考试的参与人数 / 通过率 / 平均分，
+平均分同为原始分取整）、`difficultyRows`（`easy`/`medium`/`hard` 的题数与占比）、`latestAttempts`
+（最近 6 条、倒序，补 `examTitle`/`category`/`userName`，查不到分别回退「未知考试」「未分类」「未知用户」）。
+
+题目按团队过滤：考试题目 / 题库 / 发布快照三处题目集合，只有在带身份请求时才按
+`team_id 为空 / "all" / 本团队` 过滤；平台或无身份分支不过滤。
+
+空值兜底与 Node 读库一致：`durationMinutes→20`、`passScore→80`、`targetRole→"sales"`、
+`maxAttempts→1`、`teamId→"all"`。可空时间列无值时**键缺失**（`omitempty`）；
+`candidates` 只在 `canManage` 时非空，含本团队其它在职账号的 `{id,name,role,avatar}`。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -452,7 +492,6 @@
 | `GET /api/import-export/jobs` | `{jobs:[]}` |
 | `GET /api/wecom/messages` | `{messages:[]}` |
 | `GET /api/knowledge/assets` | `{assets:[]}` |
-| `GET /api/exams` | `{exams:[], report:{...}, canManage:false, candidates:[]}` |
 | `GET /api/tools/ocr/jobs/current` | `{job:null}` |
 | `GET /api/tools/website-opportunities` | `{opportunities:[]}` |
 | `GET /api/tools/ai-config` | `{config:null, configs:[]}` |
@@ -491,6 +530,7 @@
 | 计划模板列表实现 | `apps/server/internal/handler/plan_template.go`、`service/plan_template.go`、`repository/plan_template.go`、`model/plan_template.go` |
 | 同行池 / 竞争对手 / 案例实现 | `apps/server/internal/handler/{peer,competitor,case_study}.go`、`service/{peer,competitor,case_study}.go`、`repository/{peer,competitor,case_study}.go`、`model/{peer,competitor,case_study}.go` |
 | 提成实现 | `apps/server/internal/handler/commission.go`、`service/commission.go`、`repository/commission.go`、`model/commission.go`、`dto/commission.go` |
+| 考试列表实现 | `apps/server/internal/handler/exam.go`、`service/exam.go`、`repository/exam.go`、`model/exam.go`、`dto/exam.go` |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |

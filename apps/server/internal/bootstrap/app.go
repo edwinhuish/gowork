@@ -79,6 +79,13 @@ var models = []any{
 	&model.DocumentLetterhead{},
 	&model.DocumentStamp{},
 	&model.DocumentSignature{},
+	// 考试域六张表同样来自既有库，只读；新库需要能建表。
+	&model.Exam{},
+	&model.ExamQuestion{},
+	&model.ExamQuestionLink{},
+	&model.ExamAttempt{},
+	&model.ExamAssignment{},
+	&model.ExamSnapshot{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -177,6 +184,9 @@ func New(cfg *config.Config, version string) (*App, error) {
 	caseStudySvc := service.NewCaseStudyService(caseStudyRepo)
 	problemRepo := repository.NewProblemRepository(db)
 	problemSvc := service.NewProblemService(problemRepo)
+	// 考试：只读，按团队取相关表后在 service 里复刻 Node 的过滤与报告派生。
+	examRepo := repository.NewExamRepository(db)
+	examSvc := service.NewExamService(examRepo)
 	productRepo := repository.NewProductRepository(db)
 	productSvc := service.NewProductService(productRepo)
 	shipmentRepo := repository.NewShipmentRepository(db)
@@ -214,6 +224,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Reminder:         handler.NewReminderHandler(service.NewReminderService(repository.NewReminderRepository(db))),
 		ProspectAssignee: handler.NewProspectAssigneeHandler(service.NewProspectAssigneeService(userRepo)),
 		TradeDocument:    handler.NewTradeDocumentHandler(tradeDocumentSvc, documentAssetSvc),
+		Exam:             handler.NewExamHandler(examSvc),
 		Compat:           handler.NewCompatHandler(),
 	}, version)
 

@@ -48,6 +48,7 @@ type Handlers struct {
 	Reminder         *handler.ReminderHandler
 	ProspectAssignee *handler.ProspectAssigneeHandler
 	TradeDocument    *handler.TradeDocumentHandler
+	Exam             *handler.ExamHandler
 	Compat           *handler.CompatHandler
 }
 
@@ -342,7 +343,10 @@ func registerRoutes(
 	)
 	compatGet(s, secured, "/api/wecom/messages", "listWecomMessages", "企微消息", compat.WecomMessages)
 	compatGet(s, secured, "/api/knowledge/assets", "listKnowledgeAssets", "知识库素材", compat.KnowledgeAssets)
-	compatGet(s, secured, "/api/exams", "listExams", "考试", compat.Exams)
+	// 考试列表已接真实查询：按 canAccessExam 过滤，报告与候选人对齐 Node 派生逻辑。
+	fuego.Get(s, "/api/exams", h.Exam.List,
+		slices.Concat(doc("listExams", "考试", "exam"), secured)...,
+	)
 	compatGet(s, secured, "/api/tools/ocr/jobs/current", "getCurrentOcrJob", "当前 OCR 任务", compat.OcrJobCurrent)
 	compatGet(s, secured, "/api/tools/website-opportunities", "listWebsiteOpportunities", "网站商机", compat.WebsiteOpportunities)
 	// 公海负责人已接真实查询：有 lead.assign（legacy 为 admin/manager）时返回本团队在职账号，否则空列表。

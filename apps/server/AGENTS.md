@@ -198,6 +198,19 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 → `repository/trade_document.go`，模型 `model/trade_document.go`、`model/document_default.go`、
 `model/document_asset.go`，响应 `dto/trade_document.go`。
 
+**考试列表也已接真实查询**：`GET /api/exams` → `{exams, report, canManage, candidates}`，四段恒存在
+（`exams`/`candidates` 空为 `[]`，`report` 是对象）。语义复刻 Node `examWithRuntimeStats` / `examReport`：
+一次性取回团队相关表，在内存里逐条判定 `canAccessExam`（团队 → `training.manage` → 已发布 →
+指派给自己 / 无指派时按 `training.read` 或 `target_role`，空 `target_role` 按 `"sales"` 兜底）。
+`passRate` 有提交按通过率、否则主管取 `pass_rate`；`questionCount` 快照优先、回落到 `question_count`；
+`attemptsUsed`/`bestScore` 优先取本人指派，否则按已提交作答；`report.averageScore` 是**原始分**
+`Math.round(sum/total)`（不是百分比，Go 用 `roundScore`），`passRate`/`ratio` 才用 `roundPercent`。
+题目集合在带身份请求时按 `team_id 为空 / "all" / 本团队` 过滤，平台或无身份分支不过滤。
+空值兜底：`durationMinutes→20`、`passScore→80`、`targetRole→"sales"`、`maxAttempts→1`、`teamId→"all"`
+（`withDefaultInt`/`withDefaultString` 复刻 Node `||`，NULL 与 0/空串都回落）。入口 `handler/exam.go`
+→ `service/exam.go` → `repository/exam.go`，模型 `model/exam.go`（6 张只读表）、响应 `dto/exam.go`。
+`CompatHandler.Exams` 保留形状参考，不再注册路由。
+
 `user` 由鉴权链路装配成 `dto.UserResponse`（`publicUser` + IAM 三字段）；其余端点各自返回
 自己的对象。
 
@@ -243,7 +256,7 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表、考试列表已移出兼容层、改走真实查询。
 
 ### 登录锁定与兼容层
 
@@ -371,7 +384,8 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
    漏了会把接口变成公开且不报错——由 `internal/server/access_test.go` 兜住，所以别删那个文件。
    只有空数据、形状与契约一致的只读占位接口，走 `compatGet` 泛型 helper 统一挂载；
    单证三端点已移出兼容层，`CompatHandler` 上保留的同名方法不再注册路由；问题列表同理，已改由
-   `handler/problem.go` 提供、`CompatHandler.Problems` 不再注册路由。
+   `handler/problem.go` 提供、`CompatHandler.Problems` 不再注册路由；考试列表同样已改由
+   `handler/exam.go` 提供、`CompatHandler.Exams` 不再注册路由。
 8. 测试：至少覆盖 service 的校验分支；仓储的特殊查询补集成测试。
 9. 第 4 步定下的字段名，就是第 1 节那份对外承诺的一部分：改名按破坏性变更处理。
 
