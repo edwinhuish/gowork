@@ -154,6 +154,13 @@ competitors `threat_level='high'` 优先；case-studies `status='published'` 优
 入口 `handler/product.go` → `service/product.go` → `repository/product.go`，模型
 `model/product.go`、`model/team_system_settings.go`、响应 `dto/product.go`。
 
+**发货单列表也已接真实查询**：`GET /api/tools/shipments` → `{shipments:[...]}`。**可见性不同于
+`canSeeOwner`**：平台身份不可见；`super_admin`/`admin`/`manager` 看本团队全部，其余角色（含 sales）
+只看 `ownerId` 为自己；`updatedAt` 倒序。序列化：字符串空值 `""`；`status` 缺省 `draft`、
+`statusSource` 缺省 `local`；`lastSyncedAt` 空串时**键缺失**（指针+`omitempty`）；`trackingEvents`/`items`
+恒为数组（JSON 解析，空/非法回 `[]`）。入口 `handler/shipment.go` → `service/shipment.go` →
+`repository/shipment.go`，模型 `model/shipment.go`、响应 `dto/shipment.go`。
+
 **提成三个查询端点也已接真实查询**：`GET /api/commission/products`、
 `GET /api/commission/sales-records?month=&ownerId=`、`GET /api/commission/calculations?month=&ownerId=`。
 审核人（`commission.manage` 且作用域含 `org_subtree` / `tenant`；legacy 对应 `role=manager|admin`）
@@ -236,7 +243,7 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表已移出兼容层、改走真实查询。
 
 ### 登录锁定与兼容层
 

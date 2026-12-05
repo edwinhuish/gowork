@@ -118,6 +118,11 @@
   恒数字；`netWeight`/`packWeight`/`packLength`/`packWidth`/`packHeight`/`unitsPerCarton` 未填时**键缺失**
   （不是 0，前端读出来是 `undefined`）；`hasBattery` 恒 bool；`tags` 恒数组；`updatedAt` 为 ISO。
   `categories` 已去重排序，前端可直接用作下拉选项。
+- 发货单列表已接真实数据：`GET /api/tools/shipments` 响应 `{ shipments: Shipment[] }`，对应
+  `src/modules/models.ts` 的 `Shipment`。**可见性由服务端按角色决定，不是 `canSeeOwner`**：管理/经理看
+  本团队全部、普通销售只看本人，前端不需要自己过滤。服务端已按 `updatedAt` 倒序。序列化：字符串列
+  空值 `""`；`status` 缺省 `draft`、`statusSource` 缺省 `local`；`lastSyncedAt` 空串时**键缺失**
+  （前端读出来是 `undefined`）；`trackingEvents`/`items` 恒为数组；`updatedAt` 为 ISO。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、

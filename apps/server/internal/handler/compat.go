@@ -112,8 +112,3 @@ func (h *CompatHandler) WebsiteOpportunities(c fuego.ContextNoBody) (dto.EmptyWe
 func (h *CompatHandler) AiConfig(c fuego.ContextNoBody) (dto.AiConfigResponse, error) {
 	return dto.AiConfigResponse{Configs: emptyList()}, nil
 }
-
-// ToolsShipments 处理 GET /api/tools/shipments（前端带 .catch）。
-func (h *CompatHandler) ToolsShipments(c fuego.ContextNoBody) (dto.EmptyShipments, error) {
-	return dto.EmptyShipments{Shipments: emptyList()}, nil
-}

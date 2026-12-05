@@ -429,6 +429,13 @@
   有值为 ISO。库列改名：`name_zh→nameZh`、`hs_code→hsCode`、`size_spec→sizeSpec`、
   `net_weight→netWeight` 等。`categories` = `team_system_settings.product_categories_json`
   ∪ 可见产品 `category`，`trim`+压缩空白后按小写去重、排序（Go 用字节序近似 Node `localeCompare("zh-CN")`）。
+- 发货单列表 `GET /api/tools/shipments` 已接真实查询：`{shipments:[...]}`。**可见性不同于 `canSeeOwner`**：
+  平台身份不可见；`super_admin`/`admin`/`manager` 看本团队全部，其余角色（含 sales）只看 `ownerId` 为自己；
+  按 `updatedAt` 倒序。序列化：字符串列空值 `""`；`status` 缺省 `draft`、`statusSource` 缺省 `local`；
+  `lastSyncedAt` 空串时**键缺失**（`|| undefined`，Go 用指针+`omitempty`）；`trackingEvents`/`items`
+  恒为数组（JSON 列解析，空/非法回 `[]`）；`updatedAt` 为 ISO。库列改名：`shipment_no→shipmentNo`、
+  `customer_name→customerName`、`tracking_code→trackingCode`、`last_synced_at→lastSyncedAt`、
+  `order_id→orderId` 等。
 - 可空列兜底（对齐 Node `row.x || 默认值`）：`currency="USD"`、`exchangeRateSource="pending"`、
   `settlementCurrency="CNY"`、`basisType="deal_amount"`、`sourceType="manual"`、`status` 记录为 `"draft"` /
   计算单为 `"pending"`、`exchangeRate` 为 `1`、`enabled` 为 `true`；计算单 `version` 对应库列 `version_no`。
@@ -449,7 +456,6 @@
 | `GET /api/tools/ocr/jobs/current` | `{job:null}` |
 | `GET /api/tools/website-opportunities` | `{opportunities:[]}` |
 | `GET /api/tools/ai-config` | `{config:null, configs:[]}` |
-| `GET /api/tools/shipments` | `{shipments:[]}` |
 
 所有兼容端点都需登录（未登录应 401 让前端回登录页，而不是假装成功返回空数据）。
 
@@ -476,6 +482,7 @@
 | 单证三端点实现 | `apps/server/internal/handler/trade_document.go`、`service/trade_document.go`、`service/document_asset.go`、`repository/trade_document.go` |
 | 问题列表实现 | `apps/server/internal/handler/problem.go`、`service/problem.go`、`repository/problem.go`、`model/problem.go`、`dto/problem.go` |
 | 产品列表实现 | `apps/server/internal/handler/product.go`、`service/product.go`、`repository/product.go`、`model/product.go`、`model/team_system_settings.go`、`dto/product.go` |
+| 发货单列表实现 | `apps/server/internal/handler/shipment.go`、`service/shipment.go`、`repository/shipment.go`、`model/shipment.go`、`dto/shipment.go` |
 | 线索列表实现 | `apps/server/internal/handler/lead.go`、`service/lead.go`、`repository/lead.go`、`model/lead.go` |
 | 商机列表实现 | `apps/server/internal/handler/deal.go`、`service/deal.go`、`repository/deal.go`、`model/customer_activity.go`（Deal/DealEvent） |
 | 待办列表实现 | `apps/server/internal/handler/todo.go`、`service/todo.go`、`repository/todo.go`、`model/todo.go` |

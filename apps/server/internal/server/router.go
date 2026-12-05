@@ -43,6 +43,7 @@ type Handlers struct {
 	CaseStudy        *handler.CaseStudyHandler
 	Problem          *handler.ProblemHandler
 	Product          *handler.ProductHandler
+	Shipment         *handler.ShipmentHandler
 	Commission       *handler.CommissionHandler
 	Reminder         *handler.ReminderHandler
 	ProspectAssignee *handler.ProspectAssigneeHandler
@@ -371,7 +372,10 @@ func registerRoutes(
 	fuego.Get(s, "/api/tools/products", h.Product.List,
 		slices.Concat(doc("listProducts", "产品列表", "product"), secured)...,
 	)
-	compatGet(s, secured, "/api/tools/shipments", "listShipments", "发货列表", compat.ToolsShipments)
+	// 发货单列表已接真实查询：管理/经理看本团队，销售只看本人，平台身份看不到。
+	fuego.Get(s, "/api/tools/shipments", h.Shipment.List,
+		slices.Concat(doc("listShipments", "发货列表", "shipment"), secured)...,
+	)
 }
 
 // doc 是一条路由的通用文档选项。

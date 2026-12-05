@@ -88,8 +88,3 @@ type AiConfigResponse struct {
 
 // AiModelConfig 占位：阶段三没有 AI 配置。
 type AiModelConfig struct{}
-
-// EmptyShipments 对应 GET /api/tools/shipments（前端带 .catch，可失败）。
-type EmptyShipments struct {
-	Shipments []any `json:"shipments"`
-}
