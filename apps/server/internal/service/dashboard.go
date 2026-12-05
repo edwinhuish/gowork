@@ -24,8 +24,9 @@ import (
 // 把同一份语义用 Go 写一遍，逐条对齐 Node 的过滤、四舍五入与文案拼接。
 //
 // 已知降级：Go 尚未解析 iamDataScope，所以 scopeLabels 恒为「本人业务 / 本人待办」，
-// hasFullTeamDashboardScope 固定 false；知识库素材在 team_id 为空或 "all" 时
-// 无法反查归属人团队，按当前登录人的团队处理。
+// hasFullTeamDashboardScope 固定 false；摘要里的知识库素材在 team_id 为空或 "all" 时
+// 不反查归属人团队，按当前登录人的团队处理（见 knowledgeAssetSummaryTeam）。
+// 素材列表端点 GET /api/knowledge/assets 已按 Node 语义反查 users.team_id，见 6q 节。
 
 // DashboardService 是仪表盘摘要的业务入口。
 type DashboardService interface {
@@ -185,7 +186,7 @@ func (s *dashboardService) Summary(ctx context.Context, actor *ctxs.Principal) (
 
 	scopedKnowledge := make([]model.KnowledgeAsset, 0, len(knowledge))
 	for i := range knowledge {
-		if canSeeKnowledgeAsset(actor, knowledge[i]) {
+		if canSeeKnowledgeAsset(actor, &knowledge[i], knowledgeAssetSummaryTeam(actor, &knowledge[i])) {
 			scopedKnowledge = append(scopedKnowledge, knowledge[i])
 		}
 	}
@@ -561,27 +562,6 @@ func (s *dashboardService) Summary(ctx context.Context, actor *ctxs.Principal) (
 		},
 		PriorityTasks: priorityTasks,
 	}, nil
-}
-
-// canSeeKnowledgeAsset 对齐 server-core.ts canSeeKnowledgeAsset。
-//
-// team_id 为空或 "all" 时 Node 会反查归属人团队；Go 侧没有把 users 表一起取回，
-// 这里退化为「按当前登录人团队」判断，已在契约 6k 节登记为已知降级。
-func canSeeKnowledgeAsset(actor *ctxs.Principal, asset model.KnowledgeAsset) bool {
-	if actor == nil || IsPlatformIdentity(actor) {
-		return false
-	}
-	teamID := derefString(asset.TeamID)
-	if teamID == "" || teamID == "all" {
-		teamID = actor.TeamID()
-	}
-	if teamID != actor.TeamID() {
-		return false
-	}
-	if derefString(asset.Status) == "published" {
-		return true
-	}
-	return canSeeOwner(actor, asset.OwnerID, teamID)
 }
 
 // ── 纯函数：逐条对齐 reports.ts ────────────────────────────────────────────
@@ -1094,4 +1074,14 @@ func formatIntUS(value float64) string {
 		builder.WriteString(digits[i : i+3])
 	}
 	return builder.String()
+}
+
+// knowledgeAssetSummaryTeam 是摘要口径的素材归属团队：team_id 为空或 "all" 时
+// 按当前登录人团队处理（摘要不查 users 表，见文件头「已知降级」）。
+func knowledgeAssetSummaryTeam(actor *ctxs.Principal, asset *model.KnowledgeAsset) string {
+	teamID := derefString(asset.TeamID)
+	if teamID == "" || teamID == "all" {
+		return actor.TeamID()
+	}
+	return teamID
 }

@@ -53,6 +53,7 @@ type Handlers struct {
 	WecomMessage     *handler.WecomMessageHandler
 	AiConfig         *handler.AiConfigHandler
 	OcrJob           *handler.OcrJobHandler
+	KnowledgeAsset   *handler.KnowledgeAssetHandler
 	Compat           *handler.CompatHandler
 }
 
@@ -355,7 +356,10 @@ func registerRoutes(
 	fuego.Get(s, "/api/wecom/messages", h.WecomMessage.List,
 		slices.Concat(doc("listWecomMessages", "企微消息", "wecom"), secured)...,
 	)
-	compatGet(s, secured, "/api/knowledge/assets", "listKnowledgeAssets", "知识库素材", compat.KnowledgeAssets)
+	// 知识库素材已接真实查询：素材全集逐条过 canSeeKnowledgeAsset，再附当前身份可见的关联订单。
+	fuego.Get(s, "/api/knowledge/assets", h.KnowledgeAsset.List,
+		slices.Concat(doc("listKnowledgeAssets", "知识库素材", "knowledgeAsset"), secured)...,
+	)
 	// 考试列表已接真实查询：按 canAccessExam 过滤，报告与候选人对齐 Node 派生逻辑。
 	fuego.Get(s, "/api/exams", h.Exam.List,
 		slices.Concat(doc("listExams", "考试", "exam"), secured)...,

@@ -31,11 +31,6 @@ type EmptyDocumentAssets struct {
 	CanManage   bool  `json:"canManage"`
 }
 
-// EmptyKnowledgeAssets 对应 GET /api/knowledge/assets。
-type EmptyKnowledgeAssets struct {
-	Assets []any `json:"assets"`
-}
-
 // EmptyExams 对应 GET /api/exams：report 是对象，不能为 null，给零值。
 type EmptyExams struct {
 	Exams      []any      `json:"exams"`

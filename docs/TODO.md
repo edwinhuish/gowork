@@ -6,7 +6,7 @@
 >
 > - 任务从哪里来、为什么这样排，属于背景资料，不写在这里；策略与排期讨论在 `.ai/plan/`（本地，不入库）。
 > - 一条任务 = 一个可独立提交、可独立验证的单元；多条同类改动请拆行，不要合并成一行「做完某阶段」。
-> - 基线：2026-12-05 · `c2f47dd`（已实现 32 条真实 GET + 2 条 POST；兼容壳剩 2 条；业务写端点 0 个）。
+> - 基线：2026-12-05 · A10 完成后（已实现 33 条真实 GET + 2 条 POST；兼容壳剩 1 条；业务写端点 0 个）。
 > - **总前提：GoWork 是 GoodJob 的重构，最终只保留 GoWork。** GoodJob 是过渡实现，
 >   为回滚而暂时运行；不存在长期双活，也不需要为「两套并存」设计任何机制（见 §5）。
 
@@ -30,15 +30,13 @@
 
 ---
 
-## 1. P0 · 阶段 A 收口（只读真实化，剩 4 条）
+## 1. P0 · 阶段 A 收口（只读真实化，剩 1 条）
 
-现状：`apps/server/internal/server/router.go` 仍有 4 条 `compatGet`（`/api/knowledge/assets`、
-`/api/tools/ocr/jobs/current`、`/api/tools/website-opportunities`、`/api/tools/ai-config`），
-均返回空结构。
+现状：`apps/server/internal/server/router.go` 只剩 1 条 `compatGet`
+（`/api/tools/website-opportunities`），其余首屏 GET 均已接真实查询。
 
 | ID | 任务 | 优先级 | 状态 | 负责端 | 依赖 | 预计 | 备注 | 验收（完成判定） |
 |---|---|---|---|---|---|---|---|---|
-| A10 | 知识库素材 `GET /api/knowledge/assets` | P0 | 待开始 | 后端+契约 | 需先补只读 `model.Order`/`model.OrderFile` + `repository/order.go` | 1–2 工作单元 | 不能只查表返回空，会静默少显示「关联 N 单」 | `linkedOrders` 与 `linkedOrderCount` 与 Node 一致（来自 `order_files ⋈ orders` 且按订单可见性过滤）；`team_id` 为空或 `all` 时按 `knowledgeAssetTeamId` 反查归属人团队；`published` 过滤；顺手把 `service/dashboard.go` 私有的 `canSeeKnowledgeAsset` 提为共享实现，可清掉契约 6k 登记的一条降级 |
 | A11 | 网站商机 `GET /api/tools/website-opportunities` | P0 | 待开始 | 后端+契约 | 60+ 列大表需一次性建模型 | 1 工作单元 | JSON 大块原样透传，不在 Go 里重建 TS 结构 | 主字段与 Node 一致；8 个 JSON 大块（`source_evidence_json`、`extracted_contacts_json`、`contact_enrichment_attempts_json`、`verification_report_json`、`search_report_json`、`scorecard_json`、`invalid_contact_channels_json`、`website_probe_attempts_json`）原样透传；三条降级（`researchRunning` 恒 `false`、跳过 `expireContactEnrichmentAttempt` 写库、跳过 `reloadProspectCandidates`）写进契约 |
 
 **阶段 A 整体收口判定**：`grep -c "compatGet(" apps/server/internal/server/router.go` 为 `0`，

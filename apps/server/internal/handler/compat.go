@@ -43,11 +43,6 @@ func (h *CompatHandler) DocumentAssets(c fuego.ContextNoBody) (dto.EmptyDocument
 	}, nil
 }
 
-// KnowledgeAssets 处理 GET /api/knowledge/assets。
-func (h *CompatHandler) KnowledgeAssets(c fuego.ContextNoBody) (dto.EmptyKnowledgeAssets, error) {
-	return dto.EmptyKnowledgeAssets{Assets: emptyList()}, nil
-}
-
 // Exams 处理 GET /api/exams。
 // 已由 ExamHandler 接上真实查询，这里保留仅为兼容层导出形状时参考，不再注册路由。
 func (h *CompatHandler) Exams(c fuego.ContextNoBody) (dto.EmptyExams, error) {

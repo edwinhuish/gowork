@@ -492,7 +492,7 @@
 |---|---|
 | 客户 / 商机 / 线索 / 提醒 / 企微消息 | `canSeeOwner`（平台身份不可见；super_admin 全部；admin/manager 同团队；其余只看本人；带自定义 IAM 权限但未解析 dataScope 时收紧为不可见） |
 | 待办 | `canSeePersonalData`：仅 `ownerId == 本人` |
-| 知识库 | `canSeeKnowledgeAsset`：团队不符或平台身份不可见；`published` 直接可见，否则按 `canSeeOwner` |
+| 知识库 | `canSeeKnowledgeAsset`：团队不符或平台身份不可见；`published` 直接可见，否则按 `canSeeOwner`。摘要侧**不反查归属人团队**：`team_id` 为空或 `"all"` 时按当前登录人团队处理（列表端点 6q 会反查，见该节） |
 | 考试 | `canAccessExam`（与 `GET /api/exams` 同一判定） |
 
 派生口径：
@@ -662,6 +662,61 @@
 **与 Node 的差异：** ① 缺失记录时不再新建并落库（GET 只读，无记录返回 `job=null`）；
 ② 不实现 `/image`、`/recognize`、`/sync-lead` 等写端点，因此 `hasImage`/`imageUrl` 恒为空值。
 
+## 6q. 知识库素材列表（已接真实查询）
+
+`GET /api/knowledge/assets` 返回当前身份可见的知识库素材，每个素材附带**可见**的关联订单。
+
+| 项 | 约定 |
+|---|---|
+| 成功响应 | `{"assets":[KnowledgeAsset...]}`，空为 `[]` |
+| 取数 | 素材全集按 `created_at DESC` 排序后再过滤 |
+| 可见性 | 平台运营身份得空列表；其余见下 |
+| 关联订单 | `order_files.asset_id = asset.id` → 取其 `orders` 行，只保留订单可见的行 |
+| 分页 | 不分页，一次返回全部可见素材 |
+| 未登录 | `401` |
+
+**素材可见性**（`canSeeKnowledgeAsset`）：先解析素材归属团队 `teamId`
+（`team_id` 非空且不为 `"all"` 用它，否则反查归属人的 `users.team_id`，查不到记 `"all"`）。
+`teamId` 与当前用户团队不等即不可见；团队相等时，`status="published"` 可见，否则再走
+`canSeeOwner(ownerId)`（`super_admin` 全可见，`admin`/`manager` 同团队，其余仅本人）。
+
+**关联订单**：订单可见性用 `canSeeOwner(order.ownerId, order.teamId)`；被过滤掉的订单不进
+`linkedOrders`，也不计入 `linkedOrderCount`。每项形状
+`{id, orderNo, companyOrderNo, status, kind}`：`companyOrderNo` 空 → `""`、
+`status` 空 → `"pending"`、`kind` 空 → `""`（`order_files.file_kind` 原样透出）。
+
+`KnowledgeAsset` 字段（前端 `KnowledgeAsset` 同名类型）：
+
+| 库列 | JSON | 兜底 |
+|---|---|---|
+| `id` | `id` | — |
+| `title` | `title` | — |
+| `category` | `category` | `NULL` → `null` |
+| `status` | `status` | `NULL` → `null` |
+| `owner_id` | `ownerId` | — |
+| `team_id` | `teamId` | 空 → `"all"`（**库值兜底，不输出反查结果**） |
+| `version` | `version` | `NULL` → `null` |
+| `source_type` | `sourceType` | 空 → `"legacy"` |
+| `source_url` | `sourceUrl` | 空 → `""` |
+| `share_code` | `shareCode` | 空 → `""` |
+| `file_type` | `fileType` | 空 → `"other"` |
+| `description` | `description` | 空 → `""` |
+| `tags_json` | `tags` | 恒为数组；空/非法 → `[]` |
+| `access_count` | `accessCount` | `NULL` → `0` |
+| `verified` | `verified` | 恒 bool（`1` 为 `true`） |
+| `archived_reason` | `archivedReason` | 空 → `""` |
+| `last_accessed_at` | `lastAccessedAt` | 无值 → **键缺失** |
+| `created_at` | `createdAt` | 无值 → 键缺失 |
+| `updated_at` | `updatedAt` | 无值 → 键缺失 |
+| — | `linkedOrders` | 恒为数组 |
+| — | `linkedOrderCount` | 恒数字，等于可见关联订单数 |
+
+时间按 `YYYY-MM-DDTHH:mm:ss.sssZ`（UTC）输出，与 Node `toISOString()` 同形。
+
+**实现入口**：`apps/server/internal/handler/knowledge_asset.go` → `service/knowledge_asset.go`
+→ `repository/knowledge_asset.go`、`repository/order.go`；模型 `model/order.go`、
+`dto/knowledge_asset.go`。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -669,12 +724,11 @@
 （后端实现见 `apps/server/internal/handler/compat.go`）：
 
 `GET /api/dashboard/summary`、`GET /api/import-export/jobs`、`GET /api/wecom/messages`、
-`GET /api/tools/ai-config`、`GET /api/tools/ocr/jobs/current` 已接真实查询（见 6k、6l、6n、6o、6p），
-仍是 `refreshAll` 的成员，但不再走兼容层。
+`GET /api/tools/ai-config`、`GET /api/tools/ocr/jobs/current`、`GET /api/knowledge/assets`
+已接真实查询（见 6k、6l、6n、6o、6p、6q），仍是 `refreshAll` 的成员，但不再走兼容层。
 
 | 路径 | 空结构 |
 |---|---|
-| `GET /api/knowledge/assets` | `{assets:[]}` |
 | `GET /api/tools/website-opportunities` | `{opportunities:[]}` |
 
 所有兼容端点都需登录（未登录应 401 让前端回登录页，而不是假装成功返回空数据）。
@@ -698,6 +752,7 @@
 | 失败 `{message, code?}` | `apps/server/internal/pkg/response/response.go` |
 | 机器码定义 | `apps/server/internal/service/auth.go`（`INVALID_CREDENTIALS` / `TEAM_EXPIRED`） |
 | 路由表与兼容端点 | `apps/server/internal/server/router.go`、`handler/compat.go` |
+| 知识库素材列表实现 | `apps/server/internal/handler/knowledge_asset.go`、`service/knowledge_asset.go`、`repository/knowledge_asset.go`、`repository/order.go`、`model/order.go`、`dto/knowledge_asset.go` |
 | 客户列表实现 | `apps/server/internal/handler/customer.go`、`service/customer.go`、`service/customer_scope.go`、`repository/customer.go` |
 | 单证三端点实现 | `apps/server/internal/handler/trade_document.go`、`service/trade_document.go`、`service/document_asset.go`、`repository/trade_document.go` |
 | 问题列表实现 | `apps/server/internal/handler/problem.go`、`service/problem.go`、`repository/problem.go`、`model/problem.go`、`dto/problem.go` |

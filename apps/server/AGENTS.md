@@ -255,7 +255,7 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表、考试列表、仪表盘摘要、导入导出任务列表、企微消息列表、AI 配置已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表、考试列表、仪表盘摘要、导入导出任务列表、企微消息列表、AI 配置、OCR 当前任务、知识库素材已移出兼容层、改走真实查询（兼容壳现只剩 `GET /api/tools/website-opportunities`）。
 
 **仪表盘摘要已接真实查询**：`GET /api/dashboard/summary`，响应形状与前端 `DashboardSummary`
 逐字段对应（`scope`、`scopeLabels`、`updatedAt`、`periods{today,week,month}`、`briefing`、
@@ -271,6 +271,20 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 不分页。可见性走 `canSeeOwner`（sales 只看本人、admin/manager 看同团队、super_admin 全量、
 平台身份空）。入口 `handler/wecom_message.go` → `service/wecom_message.go` →
 `repository/wecom_message.go`，DTO 在 `dto/wecom_message.go`。
+
+**知识库素材列表已接真实查询**：`GET /api/knowledge/assets` → `{assets:[...]}`，空为 `[]`。
+素材按 `created_at DESC` 取全集后逐条判定 `canSeeKnowledgeAsset`：平台身份不可见；先解析归属团队
+（`team_id` 非空且非 `"all"` 用它，否则反查归属人 `users.team_id`，查不到记 `"all"`），团队不符不可见；
+团队相符时 `status="published"` 可见，否则走 `canSeeOwner(ownerId)`。每个素材附
+`linkedOrders`（`order_files.asset_id=素材 id` → 取其 `orders` 行，再用 `canSeeOwner(order.ownerId,
+order.teamId)` 过滤，元素 `{id,orderNo,companyOrderNo,status,kind}`）与 `linkedOrderCount`（只数可见订单）。
+序列化：`teamId` 空输出 `"all"`（**库值兜底，不输出反查结果**）、`sourceType→"legacy"`、
+`fileType→"other"`、字符串空值 `""`、`tags` 恒数组、`accessCount` NULL→0、`verified` 恒 bool、
+三个时间为无值缺键；`category`/`status`/`version` 为 NULL 时输出 `null`。入口
+`handler/knowledge_asset.go` → `service/knowledge_asset.go` → `repository/knowledge_asset.go`
+（`ListAll`）+ `repository/order.go`，模型 `model/order.go`、DTO `dto/knowledge_asset.go`。
+`canSeeKnowledgeAsset` 已提为 service 包内共享实现，仪表盘摘要复用同一判定（摘要侧不反查归属人团队，
+`team_id` 空或 `"all"` 按当前登录人团队处理）。
 
 **AI 配置已接真实查询（只读）**：`GET /api/tools/ai-config` →
 `{config: AiModelConfig|null, configs:[AiModelConfig...]}`，空库 `config=null`、`configs=[]`。
@@ -427,7 +441,9 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
    `handler/exam.go` 提供、`CompatHandler.Exams` 不再注册路由；企微消息列表已改由
    `handler/wecom_message.go` 提供、`CompatHandler.WecomMessages` 已删除；AI 配置已改由
    `handler/ai_config.go` 提供、`CompatHandler.AiConfig` 已删除（`dto.AiConfigResponse` 现为真实响应类型）；
-   OCR 当前任务已改由 `handler/ocr_job.go` 提供、`CompatHandler.OcrJobCurrent` 与 `dto.EmptyOcrJob` 已删除。
+   OCR 当前任务已改由 `handler/ocr_job.go` 提供、`CompatHandler.OcrJobCurrent` 与 `dto.EmptyOcrJob` 已删除；
+   知识库素材已改由 `handler/knowledge_asset.go` 提供、`CompatHandler.KnowledgeAssets` 与
+   `dto.EmptyKnowledgeAssets` 已删除（兼容壳只剩 `GET /api/tools/website-opportunities`）。
 8. 测试：至少覆盖 service 的校验分支；仓储的特殊查询补集成测试。
 9. 第 4 步定下的字段名，就是第 1 节那份对外承诺的一部分：改名按破坏性变更处理。
 

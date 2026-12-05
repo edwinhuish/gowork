@@ -137,6 +137,13 @@
   （不是 `null`）。每行只有 `id`/`summary`/`status` 三个字符串字段（恒存在、无缺键，可空列兜底 `""`）；
   可见性由服务端按 `canSeeOwner` 决定（sales 只看本人、admin/manager 看同团队、super_admin 全量、
   平台身份空），服务端不保证顺序，前端不要依赖排序。
+- 知识库素材列表已接真实数据：`GET /api/knowledge/assets` 响应 `{ assets: KnowledgeAsset[] }`，空表为 `[]`
+  （不是 `null`），可直接 `.map`。每项对应 `src/modules/models.ts` 的 `KnowledgeAsset`，另带
+  `linkedOrders`（恒为数组，元素 `{id,orderNo,companyOrderNo,status,kind}`）与 `linkedOrderCount`（恒为数字）。
+  **可见性与关联订单都由服务端算好**：素材按归属团队 + 发布状态过滤，`linkedOrders` 已剔除当前用户看不到的订单，
+  前端直接渲染「关联 N 单」即可。`teamId` 空值为 `"all"`；`sourceType`/`fileType` 缺省
+  `legacy`/`other`；`category`/`status`/`version` 可为 `null`；`lastAccessedAt`/`createdAt`/`updatedAt`
+  无值时**键缺失**（按可选字段处理），有值为 ISO 字符串。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、

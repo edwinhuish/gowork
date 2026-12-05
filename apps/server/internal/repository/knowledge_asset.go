@@ -17,6 +17,9 @@ type KnowledgeAssetRepository interface {
 	// ListVisible 取 team_id 为本团队 / "all" / 空串的资料，顺序对齐 Node
 	// loadKnowledgeAssets 的 created_at DESC。
 	ListVisible(ctx context.Context, teamID string) ([]model.KnowledgeAsset, error)
+	// ListAll 取全部素材，顺序对齐 Node loadKnowledgeAssets 的 created_at DESC。
+	// 素材列表端点要先取全集再按 canSeeKnowledgeAsset 逐条判定（team_id 为空时还要反查归属人团队）。
+	ListAll(ctx context.Context) ([]model.KnowledgeAsset, error)
 }
 
 type knowledgeAssetRepository struct {
@@ -38,6 +41,14 @@ func (r *knowledgeAssetRepository) ListVisible(ctx context.Context, teamID strin
 		Find(&list).Error
 	if err != nil {
 		return nil, fmt.Errorf("查询团队 %s 的知识库素材: %w", teamID, err)
+	}
+	return list, nil
+}
+
+func (r *knowledgeAssetRepository) ListAll(ctx context.Context) ([]model.KnowledgeAsset, error) {
+	var list []model.KnowledgeAsset
+	if err := r.conn(ctx).Order("created_at DESC").Find(&list).Error; err != nil {
+		return nil, fmt.Errorf("查询知识库素材全集: %w", err)
 	}
 	return list, nil
 }

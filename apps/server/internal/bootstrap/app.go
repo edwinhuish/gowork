@@ -92,6 +92,9 @@ var models = []any{
 	&model.ImportExportJob{},
 	&model.AiModelConfig{},
 	&model.OcrJob{},
+	// 知识库素材的关联订单读取 orders / order_files；同样来自既有库，只读。
+	&model.Order{},
+	&model.OrderFile{},
 	// 提醒规则：仪表盘要读已启用的提醒数，同样来自既有库；新库需要能建表。
 	&model.Reminder{},
 }
@@ -227,6 +230,10 @@ func New(cfg *config.Config, version string) (*App, error) {
 	ocrJobRepo := repository.NewOcrJobRepository(db)
 	ocrJobSvc := service.NewOcrJobService(ocrJobRepo)
 
+	// 知识库素材列表：素材 + 关联订单，只读；可见性走 canSeeKnowledgeAsset。
+	orderRepo := repository.NewOrderRepository(db)
+	knowledgeAssetSvc := service.NewKnowledgeAssetService(knowledgeAssetRepo, orderRepo, userRepo)
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数：登录接口按 IP 分桶，计数与会话共享同一套存储，
 	// 切 redis 之后多实例也共用一份。
@@ -256,6 +263,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		WecomMessage:     handler.NewWecomMessageHandler(wecomMessageSvc),
 		AiConfig:         handler.NewAiConfigHandler(aiConfigSvc),
 		OcrJob:           handler.NewOcrJobHandler(ocrJobSvc),
+		KnowledgeAsset:   handler.NewKnowledgeAssetHandler(knowledgeAssetSvc),
 		Compat:           handler.NewCompatHandler(),
 	}, version)
 
