@@ -114,6 +114,17 @@
 其余字符串列与 `updatedAt` 无值为 `""`。注意库列到线上字段的改名：`section_name → section`、
 `output_text → output`。入口 `handler/plan_template.go` → `service/plan_template.go` → `repository/plan_template.go`。
 
+**提醒列表也已接真实查询**：`GET /api/reminders` → `{reminders:[...]}`。它是**业务数据**（不是个人数据），
+可见性用 `canSeeOwner`：`sales` 只看本人、`admin`/`manager` 看同团队、`super_admin`（带 IAM）全量、
+平台身份不可见；super_admin 走 `ListAll`，其余只取本团队（`ListByTeam`）。**不排序**，保持库返回顺序
+（对齐 Node `SELECT * FROM reminders`）。序列化是**混合口径**（复刻 Node `||` 与 `|| undefined`）：
+恒有键且空值为 `""` 的 `id/title/rule/dueAt/channel/status/ownerId/teamId/targetCustomerIds/lastSkipReasons`；
+`channel` 恒 `"站内"`、`timeUnit` 空/非法回 `"day"`、`priority` 空回 `"normal"`、计数 NULL→0、`enabled`/`generateTodo`
+NULL 视为启用（`status` 随之）；可省略（omitempty）的 `ruleType/targetStage/days/targetOwnerId/lastRunBy/lastRunAt/lastError`，
+`targetOwnerId` 空落回 `ownerId`。库列改名：`rule_text → rule`、`due_at → dueAt`、`days_count → days`、
+`target_customer_ids_json → targetCustomerIds`。入口 `handler/reminder.go` → `service/reminder.go` →
+`repository/reminder.go`，模型 `model/reminder.go`、响应 `dto/reminder.go`。
+
 **同行池 / 竞争对手 / 案例也已接真实查询**（三个只读列表，可见性统一用 `canSeeOwner`）：
 `GET /api/peers`（`?scope=mine|shared`，缺省 `mine`，非法值回 400）、`GET /api/competitors`、
 `GET /api/case-studies`。平台身份三者皆空。`scope=shared` 是**全公司共享池，不按团队过滤**。

@@ -303,6 +303,30 @@
 `section` 空→`"knowledge"`、`phase` 空→`"计划任务"`、`category` 空→`"客户开发"`、`priority` 空→`"normal"`；
 其余字符串列空值为 `""`；`sortOrder` 恒为数字；`updatedAt` 无值为 **空串 `""`**。
 
+## 6h. 提醒列表（已接真实查询）
+
+`GET /api/reminders`
+
+| 项 | 约定 |
+|---|---|
+| 成功响应 | `{"reminders":[Reminder...]}`；永远是数组 |
+| 可见性 | **业务数据**，走 `canSeeOwner`：`sales` 只看本人、`admin`/`manager` 看同团队、`super_admin`（带 IAM）全量；平台身份不可见 |
+| 排序 | 不排序，保持库返回顺序（对齐 Node `loadReminders` 的 `SELECT * FROM reminders`） |
+
+`Reminder` 字段与前端 `models.ts` 的 `Reminder` 一一对应（camelCase），库列名不同：
+`rule_text → rule`、`due_at → dueAt`、`days_count → days`、`target_customer_ids_json → targetCustomerIds`。
+
+序列化**混合**兜底，与 Node `loadReminders` 完全一致（`||` 与 `|| undefined` 的差别）：
+
+- 恒存在、空值给 `""`：`id`/`title`/`rule`/`dueAt`/`channel`/`status`/`ownerId`/`teamId`/`targetCustomerIds`/`lastSkipReasons`。
+- 恒存在、无 `omitempty`：`channel` 恒为 `"站内"`；`timeUnit` 空/非法回 `"day"`；`priority` 空回 `"normal"`；
+  计数（`generatedCount`/`lastMatchedCount`/`lastCreatedCount`/`lastSkippedCount`/`lastFailedCount`）恒为数字（NULL→0）；
+  `enabled`/`generateTodo` 恒为布尔（NULL 视为启用，`status` 随之 `enabled`/`disabled`）。
+- 可省略（空值**不出现该键**）：`ruleType`/`targetStage`/`days`/`targetOwnerId`/`lastRunBy`/`lastRunAt`/`lastError`。
+  `targetOwnerId` 空时落回 `ownerId`。
+- 数组字段：`targetCustomerIds` 解析 `target_customer_ids_json`，`lastSkipReasons` 解析 `last_skip_reasons`；
+  空值或非法 JSON 都回空数组 `[]`。
+
 ## 6g. 同行池 / 竞争对手 / 案例（已接真实查询）
 
 三个只读列表端点，均为 `GET`、均需登录。可见性统一走 `canSeeOwner`（团队全集上过滤）：
@@ -354,7 +378,7 @@
   Node **不做兜底**，NULL 原样输出为 `null`，Go 侧用 `*string` 保持一致。
 - **时间**：有值输出 `2006-01-02T15:04:05.000Z`（Node `toISOString` 同形）；空值为 `null`。
 
-## 6h. 提成（已接真实查询）
+## 6i. 提成（已接真实查询）
 
 三个只读查询端点，均为 `GET`、均需登录。语义与 Node `routes/commission.ts` 一致：
 **管理者/审核人**（`commission.manage` 且作用域含 `org_subtree` / `tenant`，legacy 对应
@@ -387,7 +411,6 @@
 | 路径 | 空结构 |
 |---|---|
 | `GET /api/dashboard/summary` | 全零 `DashboardSummary`（各 breakdown 为 `[]`） |
-| `GET /api/reminders` | `{reminders:[]}` |
 | `GET /api/import-export/jobs` | `{jobs:[]}` |
 | `GET /api/trade-documents` | `{documents:[]}` |
 | `GET /api/document-defaults` | `{profile:{...}, canManage:false}` |

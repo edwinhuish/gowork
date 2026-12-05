@@ -102,6 +102,12 @@
   `commission/sales-records` 与 `commission/calculations` 支持 `?month=YYYY-MM&ownerId=`，返回
   `owners` / `canSelectOwner` / `selectedOwnerId`（缺省或全团队时为 `"all"`），计算单另带
   `historyCalculations`（`isCurrent=false` 的旧版本）与 `items`；审核人可跨人查看本团队，其余人只见本人。
+- `GET /api/reminders` 已接真实数据：返回 `{ reminders: Reminder[] }`。可见性由服务端按 `canSeeOwner`
+  决定（sales 只看本人、admin/manager 看同团队、super_admin 全量、平台身份空）。序列化是混合口径：
+  `channel` 恒为 `"站内"`、`timeUnit` 恒有值（空/非法回 `"day"`）、`priority` 空回 `"normal"`、计数恒为数字、
+  `enabled`/`generateTodo` 恒为布尔；而 `ruleType`/`targetStage`/`days`/`targetOwnerId`/`lastRunBy`/`lastRunAt`/
+  `lastError` **可能缺键**（空值被省略），前端读取需按可选字段处理。库列改名：`rule_text → rule`、
+  `due_at → dueAt`、`days_count → days`、`target_customer_ids_json → targetCustomerIds`。
 - 账号目录：`GET /api/accounts` 返回 `{ accounts: user[] }`；当前账号资料是 `GET /api/profile`
   返回 `{ user }`（比 `me` 多账号状态字段）。
 - 未实现端点（访问对应页面才会调用，不属于首屏）：`/api/accounts/*` 写操作、

@@ -134,6 +134,7 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   ├── memo-parity.sh           备忘列表对拍：--trash 切换回收站，按 id 排序后深比较
 │   ├── plan-task-parity.sh      计划任务对拍：按 id 排序后深比较
 │   ├── plan-template-parity.sh  计划模板对拍：按 id 排序后深比较
+│   ├── reminder-parity.sh       提醒列表对拍：按 id 排序后深比较（含可省略键）
 │   └── peers-parity.sh          同行/竞争/案例三端点对拍：含 peers 两个 scope 与三个计数
 ├── Taskfile.yml                 命令总入口：includes 给出 <子项目>:<命令>，8 个全局命令转调脚本
 └── VERSION.txt                  版本号正本
@@ -365,6 +366,9 @@ PARITY_TOKEN=<token> scripts/plan-task-parity.sh
 
 # 计划模板：按 id 排序后逐字段比较（只看本人，两边须用同一个用户的令牌）
 PARITY_TOKEN=<token> scripts/plan-template-parity.sh
+
+# 提醒列表：按 id 排序后逐字段比较（canSeeOwner 依身份，两边须用同一个用户的令牌）
+PARITY_TOKEN=<token> scripts/reminder-parity.sh
 
 # 同行池 / 竞争对手 / 案例：一次比四个请求
 # （peers?scope=mine、peers?scope=shared、competitors、case-studies）

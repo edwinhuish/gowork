@@ -185,6 +185,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Competitor:   handler.NewCompetitorHandler(competitorSvc),
 		CaseStudy:    handler.NewCaseStudyHandler(caseStudySvc),
 		Commission:   handler.NewCommissionHandler(commissionSvc),
+		Reminder:     handler.NewReminderHandler(service.NewReminderService(repository.NewReminderRepository(db))),
 		Compat:       handler.NewCompatHandler(),
 	}, version)
 

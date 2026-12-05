@@ -11,11 +11,6 @@ import "time"
 // 空集合响应的通用形状
 // ---------------------------------------------------------------------------
 
-// EmptyReminders 对应 GET /api/reminders。
-type EmptyReminders struct {
-	Reminders []any `json:"reminders"`
-}
-
 // EmptyJobs 对应 GET /api/import-export/jobs。
 type EmptyJobs struct {
 	Jobs []any `json:"jobs"`

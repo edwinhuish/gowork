@@ -42,6 +42,7 @@ type Handlers struct {
 	Competitor   *handler.CompetitorHandler
 	CaseStudy    *handler.CaseStudyHandler
 	Commission   *handler.CommissionHandler
+	Reminder     *handler.ReminderHandler
 	Compat       *handler.CompatHandler
 }
 
@@ -297,6 +298,11 @@ func registerRoutes(
 		slices.Concat(doc("listPlanTemplates", "计划模板", "planTemplate"), secured)...,
 	)
 
+	// 提醒列表已接上真实查询：按 canSeeOwner 过滤团队全集（同团队 admin/manager 可见他人规则）。
+	fuego.Get(s, "/api/reminders", h.Reminder.List,
+		slices.Concat(doc("listReminders", "提醒列表", "reminder"), secured)...,
+	)
+
 	// 同行池已接上真实查询：?scope=mine|shared，缺省 mine，非法值回 400。
 	fuego.Get(s, "/api/peers", h.Peer.List,
 		slices.Concat(doc("listPeers", "同行池", "peer"), secured)...,
@@ -318,7 +324,6 @@ func registerRoutes(
 	// 而不是返回一份空数据假装成功。
 	compat := h.Compat
 	compatGet(s, secured, "/api/dashboard/summary", "getDashboardSummary", "仪表盘摘要", compat.Summary)
-	compatGet(s, secured, "/api/reminders", "listReminders", "提醒列表", compat.Reminders)
 	compatGet(s, secured, "/api/import-export/jobs", "listImportExportJobs", "导入导出任务", compat.Jobs)
 	compatGet(s, secured, "/api/trade-documents", "listTradeDocuments", "单证列表", compat.TradeDocuments)
 	compatGet(s, secured, "/api/document-defaults", "getDocumentDefaults", "单证默认抬头", compat.DocumentDefaults)
