@@ -18,7 +18,7 @@
 ├── docs/
 │   ├── architecture.md    本文件：跨端全景
 │   └── contracts/api.md   接口协议与错误码正本（两端共用）
-├── scripts/               全局入口（task-entry.sh）与发版、发布流水线的脚本
+├── scripts/               全局入口（task-entry.sh）、发版与发布流水线脚本、迁移对拍（customer-parity.sh）
 ├── Taskfile.yml           命令总入口：includes 提供 <子项目>:<命令>，8 个全局命令转调脚本
 └── VERSION.txt            版本号正本
 ```

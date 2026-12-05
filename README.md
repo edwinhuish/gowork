@@ -126,7 +126,8 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   ├── release.sh               本地发版：改版本号 → 提交 → 打 tag → 推送
 │   ├── release-version.sh       解析本次发布的版本号（流水线用）
 │   ├── release-previous-tag.sh  查找上一个版本标签（流水线用）
-│   └── release-notes.sh         生成 Release 正文（流水线用）
+│   ├── release-notes.sh         生成 Release 正文（流水线用）
+│   └── customer-parity.sh       客户列表对拍：同一请求分别打 Node 与 Go，深比较 JSON
 ├── Taskfile.yml                 命令总入口：includes 给出 <子项目>:<命令>，8 个全局命令转调脚本
 └── VERSION.txt                  版本号正本
 ```
@@ -325,6 +326,22 @@ scripts/release-version.sh --tag v1.3.0        # -> version=1.3.0 / tag=v1.3.0 /
 scripts/release-previous-tag.sh --minor v1.3.0 # -> previous_tag=v1.2.0（首次发版为空）
 scripts/release-notes.sh v1.3.0 v1.2.0         # 第二个参数留空 = 首次发版，写出 release-notes.md
 ```
+
+### 迁移对拍
+
+从 Node 系统往本服务搬接口时，用它验证「同一请求两边返回的 JSON 一致」：
+
+```bash
+# 两边各起服务、各拿一个同权限账号的令牌
+NODE_BASE_URL=http://127.0.0.1:3100 GO_BASE_URL=http://127.0.0.1:8080 \
+  PARITY_TOKEN=<token> scripts/customer-parity.sh
+
+scripts/customer-parity.sh --dry-run            # 只查连通性与鉴权，不比较
+scripts/customer-parity.sh --scope mine --go http://127.0.0.1:8080 --node http://127.0.0.1:3100
+```
+
+依赖 `curl` 与 `jq`；退出码 `0` 一致、`1` 有差异、`2` 用法或环境问题。
+比较时忽略 `updatedAt`、按客户 id 排序；`pendingIntelligence` 展示字段的已知缺失单独汇报、不判红。
 
 ## 替换前端 / 替换后端
 
