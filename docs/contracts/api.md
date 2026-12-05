@@ -137,7 +137,37 @@
 `{"message":"登录尝试过于频繁，请稍后再试"}`，期间不比对密码；登录成功清零。
 语义是「已记满 N 次之后的下一次拦截」，因此前 5 次如实返回 401，第 6 次才 429。
 
-## 5. 兼容层：首屏 `refreshAll`
+## 5. 客户列表（已接真实查询）
+
+`GET /api/customers?scope=mine|public|team`
+
+| 项 | 约定 |
+|---|---|
+| `scope` | 缺省 `mine`（空串也按 `mine`）；`mine` 与 `team` 语义相同（见下方可见性） |
+| 非法 `scope` | `400 {"message":"客户范围参数无效"}` |
+| 成功响应 | `{"customers":[Customer...],"mineCount":n,"publicCount":n}`；`customers` 永远是数组 |
+
+可见性规则（照搬 GoodJob `server-core.ts` 的 legacy 角色口径）：
+
+- 平台运营身份（`iamSource == "platform"`，或 `iamSource` 为空且 `role == "super_admin"`）：
+  `customers` 为 `[]`，两个计数均为 0。
+- 其余身份：`mine` / `team` = 团队内、不属于公池、且 `canSeeOwner` 通过；
+  `public` = 团队内的公池客户。
+  `canSeeOwner`：`super_admin` 全可见；`admin` / `manager` 限同团队；其余只看本人名下。
+- `mineCount` / `publicCount` **与 `scope` 无关**，永远是「我的」与「公池」两份口径的条数。
+
+`Customer` 顶层字段与前端 `apps/web/src/modules/models.ts` 的 `Customer` 一一对应（camelCase），
+含派生字段：`pipelineStage` / `pipelineAmount` / `activeDealCount` / `activities` /
+`lastActivityAt` / `pendingIntelligence` / `pendingIntelligenceCount` / `wonDealCount` /
+`wonDealAmount` / `lastWonAt` / `hasWonDeal` / `lifecycleStatus` / `grade` / `ownerName` /
+`whatsappPhone` / `previousOwnerName` / `releasedByName` / `poolStatus`（`"owned"|"public"`）。
+时间字段为 UTC 毫秒 ISO 串（`2006-01-02T15:04:05.000Z`），可缺省的时间为 `null`。
+
+已知差异：`pendingIntelligence[]` 目前只透出库表已有的列（`id` / `teamId` / `ownerId` /
+`customerId` / `status` / `createdAt`），Node 侧的 `sourceLabel`、`suggestedFields`、
+`evidenceRefs` 等展示字段本服务库表暂无对应列，属待补项（登记在 `.ai/memory/03-execution-log.md`）。
+
+## 6. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
 的 `refreshAll`）。任一失败会中断整页首屏，因此本服务必须让下表全部返回 `200` 与合法空结构
@@ -146,7 +176,6 @@
 | 路径 | 空结构 |
 |---|---|
 | `GET /api/dashboard/summary` | 全零 `DashboardSummary`（各 breakdown 为 `[]`） |
-| `GET /api/customers`（含 `?scope=public`） | `{customers:[], mineCount:0, publicCount:0}` |
 | `GET /api/leads`（含 `?trash=true`） | `{leads:[]}` |
 | `GET /api/todos` | `{todos:[]}` |
 | `GET /api/deals` | `{deals:[], events:[]}` |
@@ -177,7 +206,7 @@
 
 所有兼容端点都需登录（未登录应 401 让前端回登录页，而不是假装成功返回空数据）。
 
-## 6. IAM 能力快照
+## 7. IAM 能力快照
 
 `GET /api/iam/capabilities` 返回 `{snapshot}`，`snapshot.source` 有三态：
 
@@ -188,7 +217,7 @@
 表缺失不算错误：仓储层把「表不存在」识别为空身份（`isMissingTable`），上层自然回退到
 `legacy_compatibility`，接口仍返回 `200`。前端对 capabilities 失败有 `catch`，但正常路径应成功。
 
-## 7. 契约在代码里的锚点
+## 8. 契约在代码里的锚点
 
 | 契约要素 | 后端 |
 |---|---|
@@ -204,7 +233,7 @@
 `apps/web/src/modules/dashboard.ts`（`refreshAll`）、`apps/web/src/modules/auth.ts`、
 `apps/web/src/modules/access-control.ts`。
 
-## 8. 变更流程
+## 9. 变更流程
 
 契约是两端共用的，一次改动要在同一个提交里闭合：
 

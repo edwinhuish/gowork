@@ -23,6 +23,9 @@ type UserRepository interface {
 	// 也可能因部署而异），这里统一转小写后再比对，落库时同理。
 	FindByEmail(ctx context.Context, email string) (*model.User, error)
 	List(ctx context.Context) ([]model.User, error)
+	// ListByIDs 按 id 批量取账号，供客户列表补 ownerName / operatorName。
+	// 空入参直接返回空切片，不会退化成「取全部」。
+	ListByIDs(ctx context.Context, ids []string) ([]model.User, error)
 }
 
 type userRepository struct {
@@ -73,6 +76,17 @@ func (r *userRepository) List(ctx context.Context) ([]model.User, error) {
 	var list []model.User
 	if err := r.conn(ctx).Order("id ASC").Find(&list).Error; err != nil {
 		return nil, fmt.Errorf("查询账号列表: %w", err)
+	}
+	return list, nil
+}
+
+func (r *userRepository) ListByIDs(ctx context.Context, ids []string) ([]model.User, error) {
+	if len(ids) == 0 {
+		return []model.User{}, nil
+	}
+	var list []model.User
+	if err := r.conn(ctx).Where("id IN ?", ids).Find(&list).Error; err != nil {
+		return nil, fmt.Errorf("按 id 批量查询账号: %w", err)
 	}
 	return list, nil
 }

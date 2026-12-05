@@ -28,10 +28,11 @@ import (
 // 显式字段而不是 map 或反射：少一个 handler 编译期就会报错，
 // 而 map 要等到运行到那条路由才发现是 nil。
 type Handlers struct {
-	Auth   *handler.AuthHandler
-	User   *handler.UserHandler
-	Iam    *handler.IamHandler
-	Compat *handler.CompatHandler
+	Auth     *handler.AuthHandler
+	User     *handler.UserHandler
+	Iam      *handler.IamHandler
+	Customer *handler.CustomerHandler
+	Compat   *handler.CompatHandler
 }
 
 const (
@@ -250,13 +251,18 @@ func registerRoutes(
 		slices.Concat(doc("getIamCapabilities", "权限能力快照", "iam"), secured)...,
 	)
 
+	// 客户列表已经接上真实查询：?scope=mine|public|team，非法值回 400。
+	// 它不再是兼容层的空数据端点，因此挂 customer 标签而不是 compat。
+	fuego.Get(s, "/api/customers", h.Customer.List,
+		slices.Concat(doc("listCustomers", "客户列表", "customer"), secured)...,
+	)
+
 	// ---- 兼容层：前端首屏 refreshAll 的端点，一律需要登录、返回成功空数据 ----
 	//
 	// 每条都挂 secured：这些是「按当前用户取数据」的接口，未登录应当 401 让前端回登录页，
 	// 而不是返回一份空数据假装成功。
 	compat := h.Compat
 	compatGet(s, secured, "/api/dashboard/summary", "getDashboardSummary", "仪表盘摘要", compat.Summary)
-	compatGet(s, secured, "/api/customers", "listCustomers", "客户列表", compat.Customers)
 	compatGet(s, secured, "/api/leads", "listLeads", "线索列表", compat.Leads)
 	compatGet(s, secured, "/api/todos", "listTodos", "待办列表", compat.Todos)
 	compatGet(s, secured, "/api/deals", "listDeals", "商机列表", compat.Deals)

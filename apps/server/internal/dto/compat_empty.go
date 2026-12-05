@@ -11,13 +11,6 @@ import "time"
 // 空集合响应的通用形状
 // ---------------------------------------------------------------------------
 
-// EmptyCustomers 对应 GET /api/customers 与 ?scope=public。
-type EmptyCustomers struct {
-	Customers   []any `json:"customers"`
-	MineCount   int   `json:"mineCount"`
-	PublicCount int   `json:"publicCount"`
-}
-
 // EmptyLeads 对应 GET /api/leads 与 ?trash=true。
 type EmptyLeads struct {
 	Leads []any `json:"leads"`

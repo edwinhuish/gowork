@@ -54,11 +54,6 @@ func emptySummary(owner, period string) dto.DashboardSummary {
 	}
 }
 
-// Customers 处理 GET /api/customers（含 ?scope=public）：两个列表端点都返回空。
-func (h *CompatHandler) Customers(c fuego.ContextNoBody) (dto.EmptyCustomers, error) {
-	return dto.EmptyCustomers{Customers: emptyList()}, nil
-}
-
 // Leads 处理 GET /api/leads（含 ?trash=true）。
 func (h *CompatHandler) Leads(c fuego.ContextNoBody) (dto.EmptyLeads, error) {
 	return dto.EmptyLeads{Leads: emptyList()}, nil

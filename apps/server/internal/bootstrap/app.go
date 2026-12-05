@@ -48,6 +48,11 @@ type App struct {
 // 表结构由既有系统维护。
 var models = []any{
 	&model.User{},
+	&model.Customer{},
+	&model.CustomerActivity{},
+	&model.Deal{},
+	&model.WhatsAppBinding{},
+	&model.CustomerIntelligenceSuggestion{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -109,14 +114,19 @@ func New(cfg *config.Config, version string) (*App, error) {
 	iamRepo := repository.NewIamRepository(db)
 	iamSvc := service.NewIamService(iamRepo)
 
+	// 客户列表：客户仓储 + 账号仓储拼出可见性与派生字段（ownerName / operatorName 要查 users）。
+	customerRepo := repository.NewCustomerRepository(db)
+	customerSvc := service.NewCustomerService(customerRepo, userRepo)
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数：登录接口按 IP 分桶，计数与会话共享同一套存储，
 	// 切 redis 之后多实例也共用一份。
 	httpServer := server.New(cfg, log, authSvc, c, server.Handlers{
-		Auth:   handler.NewAuthHandler(authSvc, userSvc, cfg),
-		User:   handler.NewUserHandler(userSvc),
-		Iam:    handler.NewIamHandler(iamSvc),
-		Compat: handler.NewCompatHandler(),
+		Auth:     handler.NewAuthHandler(authSvc, userSvc, cfg),
+		User:     handler.NewUserHandler(userSvc),
+		Iam:      handler.NewIamHandler(iamSvc),
+		Customer: handler.NewCustomerHandler(customerSvc),
+		Compat:   handler.NewCompatHandler(),
 	}, version)
 
 	app := &App{

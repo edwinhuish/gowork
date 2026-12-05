@@ -63,6 +63,14 @@
 { "customers": [], "mineCount": 0, "publicCount": 0 }
 ```
 
+**客户列表已接真实查询**（不再是兼容层空数据）：`GET /api/customers?scope=mine|public|team`。
+`scope` 缺省 `mine`，`mine` 与 `team` 语义相同；非法值回 `400 {"message":"客户范围参数无效"}`。
+响应 `{customers:[...], mineCount, publicCount}`，两个计数恒为「我的 / 公池」口径、与 `scope` 无关。
+可见性：平台运营身份得空列表；其余按 `service/customer_scope.go` 的 legacy 角色规则
+（`super_admin` 全可见，`admin`/`manager` 同团队，其余本人）。入口在 `handler/customer.go`
+→ `service/customer.go`，派生字段由 `service/customer_pipeline.go` 组装、`dto/customer.go`
+显式映射（**不要**直接序列化 `CustomerView`，原因见该文件头）。
+
 `user` 由鉴权链路装配成 `dto.UserResponse`（`publicUser` + IAM 三字段）；其余端点各自返回
 自己的对象。
 
@@ -75,7 +83,6 @@
 | `INVALID_CREDENTIALS` | 401 | 邮箱或密码错误 / 账号停用 |
 
 除这两个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 区分。HTTP 状态码语义：
-
 | HTTP | 语义 |
 |---|---|
 | 200 | 成功 |
@@ -109,7 +116,8 @@
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表已移出兼容层、改走真实查询，
+兼容层现在只剩 `dashboard/summary` 与 `leads`。
 
 ### 登录锁定与兼容层
 

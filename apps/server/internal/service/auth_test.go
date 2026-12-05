@@ -28,7 +28,7 @@ import (
 
 const testSecret = "test-secret-0123456789abcdef"
 
-// fakeUserRepo 是只够用完这四个方法的账号仓储。
+// fakeUserRepo 是只够用完这几个方法的账号仓储。
 type fakeUserRepo struct {
 	byID    map[string]*model.User
 	byEmail map[string]*model.User
@@ -63,6 +63,16 @@ func (f *fakeUserRepo) FindByEmail(_ context.Context, email string) (*model.User
 }
 
 func (f *fakeUserRepo) List(context.Context) ([]model.User, error) { return nil, nil }
+
+func (f *fakeUserRepo) ListByIDs(_ context.Context, ids []string) ([]model.User, error) {
+	out := make([]model.User, 0, len(ids))
+	for _, id := range ids {
+		if u, ok := f.byID[id]; ok {
+			out = append(out, *u)
+		}
+	}
+	return out, nil
+}
 
 // fakeCache 复刻 cache.Cache 的语义（未命中返回 ErrMiss），只实现用例需要的部分。
 type fakeCache struct {

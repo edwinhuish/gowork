@@ -40,6 +40,16 @@
 - 登录态存 `localStorage`（`storage.user`）；`GET /api/auth/me` 返回 `{ user }` 用于校验/刷新；
   权限快照来自 `GET /api/iam/capabilities`，取 `{ snapshot }` 的 `snapshot.source`
   （`platform` 时进平台运营台，否则进业务首屏）。
+- 客户列表：`GET /api/customers?scope=mine|public|team`（缺省 `mine`，`team` 与 `mine` 同义），
+  响应 `{ customers: Customer[], mineCount, publicCount }`；两个计数恒为「我的 / 公池」口径，
+  与 `scope` 无关。非法 `scope` 后端回 `400 {"message":"客户范围参数无效"}`。
+  `Customer` 形状逐字段对应 `src/modules/models.ts` 的 `Customer`，派生字段
+  （`pipelineStage`/`pipelineAmount`/`activeDealCount`/`activities`/`lastActivityAt`/
+  `pendingIntelligence`/`pendingIntelligenceCount`/`wonDealCount`/`wonDealAmount`/`lastWonAt`/
+  `hasWonDeal`/`lifecycleStatus`/`grade`/`ownerName`/`whatsappPhone`/`previousOwnerName`/
+  `releasedByName`/`poolStatus`）都由后端算好，前端不再自行推导。
+  已知差异：`pendingIntelligence[]` 目前只有 `id`/`teamId`/`ownerId`/`customerId`/`status`/`createdAt`，
+  Node 侧的 `sourceLabel`/`suggestedFields`/`evidenceRefs` 等展示字段尚未提供，渲染时按缺省处理。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、
