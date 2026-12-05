@@ -327,6 +327,21 @@
 - 数组字段：`targetCustomerIds` 解析 `target_customer_ids_json`，`lastSkipReasons` 解析 `last_skip_reasons`；
   空值或非法 JSON 都回空数组 `[]`。
 
+## 6i. 公海负责人下拉（已接真实查询）
+
+`GET /api/prospect-list/assignees`
+
+| 项 | 约定 |
+|---|---|
+| 成功响应 | `{"assignees":[ProspectAssignee...]}`；永远是数组 |
+| 权限 | `hasIamPermission(user,"lead.assign")`；legacy 口径下仅 `admin`/`manager` 具备（`sales` 与无 IAM 权限的 `super_admin` 都不具备） |
+| 无权限 | 返回 `{"assignees":[]}`（200，不报错，前端据此隐藏分配入口） |
+| 过滤 | 只取 `teamId === 当前用户 teamId` 且 `status === "active"` 的账号 |
+| 排序 | 不排序，保持库返回顺序 |
+
+`ProspectAssignee` 只透出四个字段（camelCase，恒存在）：`id`/`name`/`role`/`teamId`。
+不是整份 `UserResponse`。
+
 ## 6g. 同行池 / 竞争对手 / 案例（已接真实查询）
 
 三个只读列表端点，均为 `GET`、均需登录。可见性统一走 `canSeeOwner`（团队全集上过滤）：
@@ -420,7 +435,6 @@
 | `GET /api/exams` | `{exams:[], report:{...}, canManage:false, candidates:[]}` |
 | `GET /api/tools/ocr/jobs/current` | `{job:null}` |
 | `GET /api/tools/website-opportunities` | `{opportunities:[]}` |
-| `GET /api/prospect-list/assignees` | `{assignees:[]}` |
 | `GET /api/tools/ai-config` | `{config:null, configs:[]}` |
 | `GET /api/problems` | `{problems:[]}` |
 | `GET /api/tools/products` | `{products:[], categories:[]}` |

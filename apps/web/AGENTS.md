@@ -108,6 +108,9 @@
   `enabled`/`generateTodo` 恒为布尔；而 `ruleType`/`targetStage`/`days`/`targetOwnerId`/`lastRunBy`/`lastRunAt`/
   `lastError` **可能缺键**（空值被省略），前端读取需按可选字段处理。库列改名：`rule_text → rule`、
   `due_at → dueAt`、`days_count → days`、`target_customer_ids_json → targetCustomerIds`。
+- `GET /api/prospect-list/assignees` 已接真实数据：返回 `{ assignees: ProspectAssignee[] }`，
+  每行只有 `id`/`name`/`role`/`teamId` 四个字符串字段（camelCase，恒存在）。只含本团队在职账号；
+  当前身份无 `lead.assign` 权限时返回 `{ assignees: [] }`（200），前端据此隐藏分配入口。
 - 账号目录：`GET /api/accounts` 返回 `{ accounts: user[] }`；当前账号资料是 `GET /api/profile`
   返回 `{ user }`（比 `me` 多账号状态字段）。
 - 未实现端点（访问对应页面才会调用，不属于首屏）：`/api/accounts/*` 写操作、

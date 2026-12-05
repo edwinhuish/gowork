@@ -75,6 +75,16 @@ func (f *fakeNameRepo) ListByIDs(_ context.Context, ids []string) ([]model.User,
 	return out, nil
 }
 
+func (f *fakeNameRepo) ListActiveByTeam(_ context.Context, teamID string) ([]model.User, error) {
+	out := make([]model.User, 0)
+	for _, u := range f.users {
+		if u.TeamID == teamID && u.Status == model.UserStatusActive {
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
+
 func listActor(teamID string) *ctxs.Principal {
 	return &ctxs.Principal{
 		UserID: "u-sales",

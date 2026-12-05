@@ -146,6 +146,13 @@ competitors `threat_level='high'` 优先；case-studies `status='published'` 优
 空列表为 `[]`；可空列按 Node `|| 默认值` 兜底。入口 `handler/commission.go` → `service/commission.go`
 → `repository/commission.go`，模型 `model/commission.go`、响应 `dto/commission.go`。
 
+**公海负责人下拉也已接真实查询**：`GET /api/prospect-list/assignees` → `{assignees:[...]}`。
+权限 `hasIamPermission(user,"lead.assign")`（legacy 仅 `admin`/`manager`；`sales` 与无 IAM 权限的
+`super_admin` 都不具备），无权限回 `{assignees:[]}`（200，不报错）。只取本团队
+（`team_id=当前用户 team_id`）且 `status="active"` 的账号，不排序。每行只透出 `id`/`name`/`role`/`teamId`。
+入口 `handler/prospect_assignee.go` → `service/prospect_assignee.go` → `repository/user.go`
+（`ListActiveByTeam`），响应 `dto/prospect_assignee.go`。
+
 `user` 由鉴权链路装配成 `dto.UserResponse`（`publicUser` + IAM 三字段）；其余端点各自返回
 自己的对象。
 

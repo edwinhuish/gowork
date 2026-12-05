@@ -28,22 +28,23 @@ import (
 // 显式字段而不是 map 或反射：少一个 handler 编译期就会报错，
 // 而 map 要等到运行到那条路由才发现是 nil。
 type Handlers struct {
-	Auth         *handler.AuthHandler
-	User         *handler.UserHandler
-	Iam          *handler.IamHandler
-	Customer     *handler.CustomerHandler
-	Lead         *handler.LeadHandler
-	Deal         *handler.DealHandler
-	Todo         *handler.TodoHandler
-	Memo         *handler.MemoHandler
-	PlanTask     *handler.PlanTaskHandler
-	PlanTemplate *handler.PlanTemplateHandler
-	Peer         *handler.PeerHandler
-	Competitor   *handler.CompetitorHandler
-	CaseStudy    *handler.CaseStudyHandler
-	Commission   *handler.CommissionHandler
-	Reminder     *handler.ReminderHandler
-	Compat       *handler.CompatHandler
+	Auth             *handler.AuthHandler
+	User             *handler.UserHandler
+	Iam              *handler.IamHandler
+	Customer         *handler.CustomerHandler
+	Lead             *handler.LeadHandler
+	Deal             *handler.DealHandler
+	Todo             *handler.TodoHandler
+	Memo             *handler.MemoHandler
+	PlanTask         *handler.PlanTaskHandler
+	PlanTemplate     *handler.PlanTemplateHandler
+	Peer             *handler.PeerHandler
+	Competitor       *handler.CompetitorHandler
+	CaseStudy        *handler.CaseStudyHandler
+	Commission       *handler.CommissionHandler
+	Reminder         *handler.ReminderHandler
+	ProspectAssignee *handler.ProspectAssigneeHandler
+	Compat           *handler.CompatHandler
 }
 
 const (
@@ -333,7 +334,10 @@ func registerRoutes(
 	compatGet(s, secured, "/api/exams", "listExams", "考试", compat.Exams)
 	compatGet(s, secured, "/api/tools/ocr/jobs/current", "getCurrentOcrJob", "当前 OCR 任务", compat.OcrJobCurrent)
 	compatGet(s, secured, "/api/tools/website-opportunities", "listWebsiteOpportunities", "网站商机", compat.WebsiteOpportunities)
-	compatGet(s, secured, "/api/prospect-list/assignees", "listProspectAssignees", "公海负责人", compat.ProspectAssignees)
+	// 公海负责人已接真实查询：有 lead.assign（legacy 为 admin/manager）时返回本团队在职账号，否则空列表。
+	fuego.Get(s, "/api/prospect-list/assignees", h.ProspectAssignee.List,
+		slices.Concat(doc("listProspectAssignees", "公海负责人", "prospectList"), secured)...,
+	)
 	compatGet(s, secured, "/api/tools/ai-config", "getAiConfig", "AI 配置", compat.AiConfig)
 	compatGet(s, secured, "/api/problems", "listProblems", "问题列表", compat.Problems)
 	// 提成模块的三条查询端点已接上真实数据（见 handler/commission.go），

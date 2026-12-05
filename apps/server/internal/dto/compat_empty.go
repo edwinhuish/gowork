@@ -102,11 +102,6 @@ type EmptyWebsiteOpportunities struct {
 	Opportunities []any `json:"opportunities"`
 }
 
-// EmptyProspectAssignees 对应 GET /api/prospect-list/assignees。
-type EmptyProspectAssignees struct {
-	Assignees []any `json:"assignees"`
-}
-
 // AiConfigResponse 对应 GET /api/tools/ai-config：没有配置时 config 为 null，
 // configs 为空数组（前端会退回 [config] 或空）。
 type AiConfigResponse struct {

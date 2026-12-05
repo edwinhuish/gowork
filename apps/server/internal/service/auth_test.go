@@ -74,6 +74,16 @@ func (f *fakeUserRepo) ListByIDs(_ context.Context, ids []string) ([]model.User,
 	return out, nil
 }
 
+func (f *fakeUserRepo) ListActiveByTeam(_ context.Context, teamID string) ([]model.User, error) {
+	out := make([]model.User, 0)
+	for _, u := range f.byID {
+		if u.TeamID == teamID && u.Status == model.UserStatusActive {
+			out = append(out, *u)
+		}
+	}
+	return out, nil
+}
+
 // fakeCache 复刻 cache.Cache 的语义（未命中返回 ErrMiss），只实现用例需要的部分。
 type fakeCache struct {
 	mu   sync.Mutex

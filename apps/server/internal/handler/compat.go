@@ -105,11 +105,6 @@ func (h *CompatHandler) WebsiteOpportunities(c fuego.ContextNoBody) (dto.EmptyWe
 	return dto.EmptyWebsiteOpportunities{Opportunities: emptyList()}, nil
 }
 
-// ProspectAssignees 处理 GET /api/prospect-list/assignees。
-func (h *CompatHandler) ProspectAssignees(c fuego.ContextNoBody) (dto.EmptyProspectAssignees, error) {
-	return dto.EmptyProspectAssignees{Assignees: emptyList()}, nil
-}
-
 // AiConfig 处理 GET /api/tools/ai-config。
 func (h *CompatHandler) AiConfig(c fuego.ContextNoBody) (dto.AiConfigResponse, error) {
 	return dto.AiConfigResponse{Configs: emptyList()}, nil

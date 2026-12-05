@@ -244,4 +244,3 @@ func TestListSalesRecordsDefaultsToCurrentMonth(t *testing.T) {
 		t.Fatalf("缺省应为当月，实际 %+v", got.Records)
 	}
 }
-
