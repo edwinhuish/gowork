@@ -124,3 +124,65 @@ func TestDashboardSummaryEndpoint(t *testing.T) {
 		t.Errorf("未登录状态码 = %d，期望 401", status)
 	}
 }
+
+// TestImportExportJobsEndpoint 验证导入导出任务按操作人可见性过滤，且字段映射正确。
+func TestImportExportJobsEndpoint(t *testing.T) {
+	srv, app := newTestApp(t, devConfigYAML(t))
+	token, userID := login(t, srv, "admin@example.com", "admin123")
+
+	teamID := "team-jobs"
+	if err := app.DB.Model(&model.User{}).Where("id = ?", userID).Update("team_id", teamID).Error; err != nil {
+		t.Fatalf("设置团队: %v", err)
+	}
+	rows, state := 12, "done"
+	if err := app.DB.Create(&model.ImportExportJob{
+		ID: "job-mine", Name: "客户导出", Type: "export", RowsCount: &rows,
+		Status: &state, OperatorID: &userID, CreatedAt: func() *string { v := "刚刚"; return &v }(),
+	}).Error; err != nil {
+		t.Fatalf("写入本人任务: %v", err)
+	}
+	// 他人任务：操作人与当前身份不同团队，不可见。
+	other := "someone-else"
+	if err := app.DB.Create(&model.ImportExportJob{
+		ID: "job-other", Name: "他人导出", Type: "export", RowsCount: &rows,
+		Status: &state, OperatorID: &other, CreatedAt: func() *string { v := "昨天"; return &v }(),
+	}).Error; err != nil {
+		t.Fatalf("写入他人任务: %v", err)
+	}
+
+	status, _, doc := call(t, srv, http.MethodGet, "/api/import-export/jobs", "", token)
+	if status != http.StatusOK {
+		t.Fatalf("状态码 = %d，响应 %v", status, doc)
+	}
+	jobs, _ := doc["jobs"].([]any)
+	if len(jobs) != 1 {
+		t.Fatalf("只应返回本人 1 条任务，实际 %v", doc["jobs"])
+	}
+	job, _ := jobs[0].(map[string]any)
+	if job["id"] != "job-mine" || job["rows"] != float64(12) {
+		t.Errorf("字段映射有误: %v", job)
+	}
+	if job["status"] != "done" || job["createdAt"] != "刚刚" {
+		t.Errorf("status/createdAt 映射有误: %v", job)
+	}
+	if _, ok := job["operatorId"]; ok {
+		t.Errorf("operatorId 不应出现在响应里: %v", job)
+	}
+
+	// 空表时必须是 []，不能是 null：前端直接 .map。
+	app2srv, app2 := newTestApp(t, devConfigYAML(t))
+	token2, _ := login(t, app2srv, "admin@example.com", "admin123")
+	_ = app2
+	status, _, doc = call(t, app2srv, http.MethodGet, "/api/import-export/jobs", "", token2)
+	if status != http.StatusOK {
+		t.Fatalf("空表状态码 = %d，响应 %v", status, doc)
+	}
+	if jobs, ok := doc["jobs"].([]any); !ok || len(jobs) != 0 {
+		t.Errorf("空表 jobs 应为 []，实际 %v", doc["jobs"])
+	}
+
+	status, _, _ = call(t, srv, http.MethodGet, "/api/import-export/jobs", "", "")
+	if status != http.StatusUnauthorized {
+		t.Errorf("未登录状态码 = %d，期望 401", status)
+	}
+}

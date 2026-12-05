@@ -330,11 +330,14 @@ func registerRoutes(
 	// 每条都挂 secured：这些是「按当前用户取数据」的接口，未登录应当 401 让前端回登录页，
 	// 而不是返回一份空数据假装成功。
 	compat := h.Compat
-	// 仪表盘摘要已接真实查询：按 canSeeOwner / canSeeKnowledgeAsset / canAccessExam 逐类过滤。
+	// 仪表盘摘要与导入导出任务均已接真实查询：前者按 canSeeOwner / canSeePersonalData /
+	// canSeeKnowledgeAsset / canAccessExam 逐类过滤，后者按可见操作人过滤。
 	fuego.Get(s, "/api/dashboard/summary", h.Dashboard.Summary,
 		slices.Concat(doc("getDashboardSummary", "仪表盘摘要", "dashboard"), secured)...,
 	)
-	compatGet(s, secured, "/api/import-export/jobs", "listImportExportJobs", "导入导出任务", compat.Jobs)
+	fuego.Get(s, "/api/import-export/jobs", h.Dashboard.Jobs,
+		slices.Concat(doc("listImportExportJobs", "导入导出任务", "importExport"), secured)...,
+	)
 	// 单证三端点已接上真实查询：列表按 canSeeOwner 过滤团队全集；默认抬头与素材按本团队取。
 	fuego.Get(s, "/api/trade-documents", h.TradeDocument.List,
 		slices.Concat(doc("listTradeDocuments", "单证列表", "tradeDocument"), secured)...,

@@ -1,18 +1,12 @@
 package dto
 
-// 本文件是「兼容层」的响应形状：前端 refreshAll 一次性并行拉取的端点（dashboard/summary
-// 与二十余个列表）。阶段三只要求这些端点返回 200 且形状被前端接受——列表为空、
+// 本文件是「兼容层」的响应形状：前端 refreshAll 一次性并行拉取的端点（二十余个列表）。阶段三只要求这些端点返回 200 且形状被前端接受——列表为空、
 // 计数为 0、可选对象为 null。前端对每一项都是「取字段 → 存 state → 渲染」，
 // 空集合不会报错，只是面板显示为空。
 
 // ---------------------------------------------------------------------------
 // 空集合响应的通用形状
 // ---------------------------------------------------------------------------
-
-// EmptyJobs 对应 GET /api/import-export/jobs。
-type EmptyJobs struct {
-	Jobs []any `json:"jobs"`
-}
 
 // EmptyTradeDocuments 对应 GET /api/trade-documents。
 type EmptyTradeDocuments struct {

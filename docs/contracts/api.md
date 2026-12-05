@@ -530,17 +530,35 @@
   「本人业务数据，本人待办」/「本人业务」**，`scopeLabels.todos` 恒为「本人待办」，
   `briefing.riskLabel` 恒为「本人名下风险」。`updatedAt` 为当前时间的 ISO 字符串。
 
+## 6l. 导入导出任务（已接真实查询）
+
+`GET /api/import-export/jobs` 已接真实查询：响应 `{jobs:[ImportExportJob...]}`，空为 `[]`（不为 `null`）。
+字段（前端 `ImportExportJob`，库列 → JSON）：
+
+| 库列 | JSON | 说明 |
+|---|---|---|
+| `id` | `id` | |
+| `name` | `name` | |
+| `type` | `type` | `import` / `export` |
+| `rows_count` | `rows` | 整数，`NULL` 记 0 |
+| `status` | `status` | `done` / `review` / `failed` |
+| `operator_id` | — | 仅用于可见性，不返回 |
+| `created_at` | `createdAt` | 库中为字符串，原样返回 |
+
+可见性：取本团队可见操作人集合（`users` 中 `canSeeOwner` 命中的 id），只返回 `operator_id` 在其中
+的任务；顺序沿用 Node `loadImportExportJobs` 的 `SELECT *`，Go 侧按 `created_at DESC, id DESC` 稳定输出。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
 的 `refreshAll`）。任一失败会中断整页首屏，因此本服务必须让下表全部返回 `200` 与合法空结构
 （后端实现见 `apps/server/internal/handler/compat.go`）：
 
-`GET /api/dashboard/summary` 已接真实查询（见 6k），仍是 `refreshAll` 的成员，但不再走兼容层。
+`GET /api/dashboard/summary` 与 `GET /api/import-export/jobs` 已接真实查询（见 6k、6l），
+仍是 `refreshAll` 的成员，但不再走兼容层。
 
 | 路径 | 空结构 |
 |---|---|
-| `GET /api/import-export/jobs` | `{jobs:[]}` |
 | `GET /api/wecom/messages` | `{messages:[]}` |
 | `GET /api/knowledge/assets` | `{assets:[]}` |
 | `GET /api/tools/ocr/jobs/current` | `{job:null}` |
@@ -583,6 +601,7 @@
 | 提成实现 | `apps/server/internal/handler/commission.go`、`service/commission.go`、`repository/commission.go`、`model/commission.go`、`dto/commission.go` |
 | 考试列表实现 | `apps/server/internal/handler/exam.go`、`service/exam.go`、`repository/exam.go`、`model/exam.go`、`dto/exam.go` |
 | 仪表盘摘要实现 | `apps/server/internal/handler/dashboard.go`、`service/dashboard.go`、`repository/knowledge_asset.go`、`repository/import_export.go`、`dto/dashboard.go` |
+| 导入导出任务实现 | `apps/server/internal/handler/dashboard.go`、`service/import_export.go`、`repository/import_export.go`、`model/import_export_job.go` |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |

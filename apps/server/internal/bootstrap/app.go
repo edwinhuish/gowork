@@ -89,6 +89,7 @@ var models = []any{
 	// 仪表盘与导入导出读取的三张表同样来自既有库，只读；新库需要能建表。
 	&model.KnowledgeAsset{},
 	&model.WecomMessage{},
+	&model.ImportExportJob{},
 	// 提醒规则：仪表盘要读已启用的提醒数，同样来自既有库；新库需要能建表。
 	&model.Reminder{},
 }
@@ -199,6 +200,8 @@ func New(cfg *config.Config, version string) (*App, error) {
 	memoReminderRepo := repository.NewReminderRepository(db)
 	dashboardSvc := service.NewDashboardService(customerRepo, leadRepo, dealRepo, todoRepo,
 		memoReminderRepo, knowledgeAssetRepo, wecomMessageRepo, examSvc)
+	importExportJobRepo := repository.NewImportExportJobRepository(db)
+	importExportSvc := service.NewImportExportService(importExportJobRepo, userRepo)
 	productRepo := repository.NewProductRepository(db)
 	productSvc := service.NewProductService(productRepo)
 	shipmentRepo := repository.NewShipmentRepository(db)
@@ -237,7 +240,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		ProspectAssignee: handler.NewProspectAssigneeHandler(service.NewProspectAssigneeService(userRepo)),
 		TradeDocument:    handler.NewTradeDocumentHandler(tradeDocumentSvc, documentAssetSvc),
 		Exam:             handler.NewExamHandler(examSvc),
-		Dashboard:        handler.NewDashboardHandler(dashboardSvc),
+		Dashboard:        handler.NewDashboardHandler(dashboardSvc, importExportSvc),
 		Compat:           handler.NewCompatHandler(),
 	}, version)
 

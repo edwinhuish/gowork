@@ -23,11 +23,6 @@ func NewCompatHandler() *CompatHandler { return &CompatHandler{} }
 // 用 any 作元素类型：阶段三不定义这些业务模型，前端只遍历数组，空数组足够。
 func emptyList() []any { return []any{} }
 
-// Jobs 处理 GET /api/import-export/jobs。
-func (h *CompatHandler) Jobs(c fuego.ContextNoBody) (dto.EmptyJobs, error) {
-	return dto.EmptyJobs{Jobs: emptyList()}, nil
-}
-
 // TradeDocuments 处理 GET /api/trade-documents。
 // 已由 TradeDocumentHandler 接上真实查询，这里保留仅为兼容层导出形状时参考，不再注册路由。
 func (h *CompatHandler) TradeDocuments(c fuego.ContextNoBody) (dto.EmptyTradeDocuments, error) {

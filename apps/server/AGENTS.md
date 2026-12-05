@@ -255,7 +255,7 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表、考试列表、仪表盘摘要已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表、考试列表、仪表盘摘要、导入导出任务列表已移出兼容层、改走真实查询。
 
 **仪表盘摘要已接真实查询**：`GET /api/dashboard/summary`，响应形状与前端 `DashboardSummary`
 逐字段对应（`scope`、`scopeLabels`、`updatedAt`、`periods{today,week,month}`、`briefing`、
@@ -265,6 +265,11 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 `ExamService.DashboardStats`；日期键统一 `Asia/Shanghai`。入口 `handler/dashboard.go`
 → `service/dashboard.go`，仓储用 `repository/knowledge_asset.go`、`repository/import_export.go`
 与各域既有仓储，DTO 在 `dto/dashboard.go`。
+
+**导入导出任务列表已接真实查询**：`GET /api/import-export/jobs` → `{jobs:[...]}`，空表为 `[]`。
+先取全量账号按 `canSeeOwner` 得到可见操作人，再按 `operator_id` 过滤任务；库列 `rows_count → rows`，
+`operator_id` 只用于可见性、不出现在响应里，`created_at` 是字符串原样返回（Node 写的是「刚刚」这类文案）。
+入口同为 `handler/dashboard.go` → `service/import_export.go` → `repository/import_export.go`。
 
 ### 登录锁定与兼容层
 
