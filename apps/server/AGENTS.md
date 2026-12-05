@@ -43,79 +43,84 @@
 
 这一节是本服务对外的承诺，消费方照它对接，所以它是**兼容性约束**：改动等于破坏性变更。
 
+消费方是既有 GoodJob 前端（`apps/web/src`），本轮**一行不改**。因此本服务的形状一律以
+「前端实际读取的路径与字段」为准，不要求前端适配后端。
+
 | 项 | 约定 |
 |---|---|
-| 前缀 | 业务接口一律挂在 `/api/v1` 下 |
-| 插件路由 | `/api/v1/x/<plugin>/...`；`x` 是保留段，核心资源不得占用。只注册 manifest 声明过的路径，未启用 / 未安装 / 已隔离一律 `40401` |
-| 方法 | 只用 `GET` / `POST` / `PUT` / `DELETE` |
-| 鉴权头 | `Authorization: Bearer <token>`；缺失或失效返回 401 |
-| 请求 ID | 中间件生成或透传，响应头 `X-Request-ID` 与响应体 `request_id` 一致 |
-| 字段命名 | json 一律 `snake_case` |
-| 时间 | `time.Time` 序列化为 RFC3339；「业务日期」存本地日历日的 UTC 零点（不带时分秒）；令牌过期 `expires_at` 用 Unix 秒 |
-| 账号标识 | 登录入参是 `{"email","password"}`；`email` 比对前做 `trim + 小写`。`user.id` 是字符串，`owner_id` 与令牌 claim 同类型，消费方不要转数字 |
-| 账号字段 | 登录响应与 `/api/v1/users` 列表项同形：`id`/`name`/`email`/`role`/`status`；`role` 取 `super_admin`/`admin`/`manager`/`sales`，`status` 取 `active`/`disabled`。`password_hash` 不出现在任何响应里 |
+| 前缀 | 业务接口直接挂在 `/api` 下（无版本段），如 `/api/auth/login`、`/api/customers` |
+| 插件路由 | `/api/x/<plugin>/...`；`x` 是保留段，核心资源不得占用。只注册 manifest 声明过的路径，未启用 / 未安装 / 已隔离一律 404 |
+| 方法 | `GET` / `POST` / `PUT` / `PATCH` / `DELETE` |
+| 鉴权 | 令牌来源：`Authorization: Bearer <token>` 优先，`gj_session` cookie 兜底；缺失或失效返回 401 |
+| CSRF | 令牌来自 cookie 且方法非 `GET/HEAD/OPTIONS` 时，要求 `x-csrf-token` 头与 `gj_csrf` cookie 相等；失败返回 403，并重新下发 `gj_session` |
+| 请求 ID | 中间件生成或透传，写响应头 `X-Request-ID` 与日志；**响应体里没有** |
+| 字段命名 | json 一律 `camelCase`（与前端逐字段对应） |
 
-响应体只有一种形状：
+**成功响应是裸 JSON**：接口形状直接作为顶层，没有 `code/message/data` 信封：
 
 ```json
-{ "code": 0, "message": "ok", "data": {}, "request_id": "0f3c1a7e9b2d4c55" }
+{ "user": { "id": "u-1", "name": "张三", "role": "admin" } }
+{ "customers": [], "mineCount": 0, "publicCount": 0 }
 ```
 
-- `code = 0` 表示成功（HTTP 200，新建 201）；失败时 `data` 省略。
-- **兜底响应不套信封**：未注册的路径回 `404`、路径存在但方法不对回 `405`（带 `Allow`），
-  两者都是 `text/plain`。它们不是业务接口，所以不占用码表，也不要改成信封形状。
-- `message` 是给人看的文案，消费方可直接展示；成功时恒为 `ok`（新建也是 `ok`，
-  201 与 200 的差别看状态码，不看文案）。
-- HTTP 状态码**只由业务码推导**：取 `code / 100` 的前三位。handler 不为某个错误单独挑状态码。
+`user` 由鉴权链路装配成 `dto.UserResponse`（`publicUser` + IAM 三字段）；其余端点各自返回
+自己的对象。
 
-业务码表（新增码的前三位必须与 HTTP 状态一致，且只在 `internal/pkg/errs` 定义，不写字面量）：
+**失败响应只有一种形状** `{message, code?}`：`message` 给人看、可直接展示；`code` 是可省略的
+字符串机器码。没有 `data`、没有数字码、没有 `request_id`。
 
 | code | HTTP | 语义 |
 |---|---|---|
-| `0` | 200 / 201 | 成功 |
-| `40001` | 400 | 参数错误 / 业务校验不通过 |
-| `40101` | 401 | 未登录或登录态失效 |
-| `40301` | 403 | 已登录但无权限 |
-| `40401` | 404 | 资源不存在（含已软删除） |
-| `40901` | 409 | 唯一约束、乐观锁命中 0 行、状态不允许流转 |
-| `42901` | 429 | 请求过于频繁（同一 IP 的登录尝试超过阈值） |
-| `50001` | 500 | 内部错误（非业务错误统一折叠，真实原因只进日志） |
-| `50401` | 504 | 请求处理超时（ctx 截止时间到） |
+| `TEAM_EXPIRED` | 401 | 团队 / 账号已过有效期 |
+| `INVALID_CREDENTIALS` | 401 | 邮箱或密码错误 / 账号停用 |
 
-两条**不占码表**但必须知道的失败：请求体超限是 `413`（`code` 仍为 `40001`，形状与其它错误一致、
-带 `request_id`），单请求超时是 `504`（`50401`）。请求体上限 8MB、超时 30s，是 `router.go` 里的
-常量，不可配置——改这两个数等于改对外行为，要同步契约。
+除这两个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 区分。HTTP 状态码语义：
 
-分页：
+| HTTP | 语义 |
+|---|---|
+| 200 | 成功 |
+| 400 | 参数错误 / 业务校验不通过 |
+| 401 | 未登录 / 凭据错 / 账号过期 |
+| 403 | 无权限 / CSRF 失败 |
+| 404 | 资源不存在（含已软删除） |
+| 413 | 请求体过大（中间件直接拒绝） |
+| 429 | 登录过于频繁（同一邮箱连续失败超过阈值后锁定） |
+| 500 | 内部错误（非业务错误统一折叠为「服务器内部错误」，真实原因只进日志） |
+| 504 | 请求处理超时（ctx 截止时间到） |
 
-| 入参 | 默认 | 上限 | 说明 |
-|---|---|---|---|
-| `page` | 1 | — | 非法值（含非数字）归 1 |
-| `page_size` | 20 | 200 | 非法值（含非数字）归默认，超上限截断 |
-| `keyword` | 空 | — | 各资源自行解释是否使用；用到的资源一律按**字面包含**匹配，`%` 与 `_` 不作通配符 |
+**兜底响应不套 JSON**：未注册路径回 `404`、路径存在但方法不对回 `405`（带 `Allow`），
+两者都是 `text/plain`——它们不是业务接口，客户端按「方法写错了」处理即可。
 
-响应 `{ "list": [], "total": 0, "page": 1, "page_size": 20 }`；`list` 空结果是 `[]` 而不是 `null`。
+登录成功（`POST /api/auth/login`）返回 `{token, csrfToken, user}`，并下发两枚 cookie
+（前端只读 `user`，多出的字段会被忽略）：
 
-乐观锁（可选）：更新接口回传读到的 `updated_at` 原值，服务端据此判冲突；不传则退化为最后写入者获胜。
+| cookie | HttpOnly | 用途 |
+|---|---|---|
+| `gj_session` | 是 | 会话令牌（JWT），浏览器自动携带，JS 读不到 |
+| `gj_csrf` | 否 | 前端读出来放进 `x-csrf-token` 头 |
 
-### 资源可见范围与登录锁定
+两枚都是 `Path=/`、`SameSite=Strict`、`Max-Age=8h`，`Secure` 由部署环境决定（生产 true）。
 
-这两条是行为承诺，前端能直接感知，改动按契约变更处理：
+账号字段：入参 `{"email","password"}`（无用户名，`email` 先 `trim + 小写`）。`id` 是字符串；
+`role` 取 `super_admin`/`admin`/`manager`/`sales`，`status` 取 `active`/`disabled`；
+`password_hash` 永不出现在任何响应里。
 
-- **登录失败锁定**：同一邮箱连续失败达到 5 次后，15 分钟内一律返回 `40301`，期间不再比对
-  密码；登录成功清零计数。它是「真拒绝」而不是「事后换文案」，否则爆破速率一点不会降。
-  清零失败（缓存删除报错）不把登录翻成 500——令牌已经签出——但会重试一次并打一条 warn：
-  那条日志意味着该账号可能在窗口期内被误锁。
-- **登录按 IP 限流**：同一 IP 对 `/api/v1/auth/login` 超过 20 次/分钟返回 `42901`
-  （`middleware.RateLimit`，计数走 `cache`）。两者互补：账号锁定限「猜同一个账号」，
-  IP 限流限「换着邮箱刷」——后者每个账号只错一次，账号锁定一次都不会触发，CPU 却被打满。
-- **账号过期单独一句文案**：`users.expires_at` 非空且已过期时返回 `40301`，文案与「密码错误」、
-  「账号停用」都不同——登录页原样展示 `message`，不要统一成一句。
-- **`PUT` 是全量覆盖**：省略 `content` 等于清空它。`omitempty` 只影响序列化，不影响反序列化，
-  所以「没传」与「传空串」在服务端无法区分；要局部更新得先读后写，或另开 `PATCH`。
+账号过期 / 凭据错都返回 401（不是 403）：账号过期带 `code=TEAM_EXPIRED`，凭据错 / 停用带
+`code=INVALID_CREDENTIALS`。
 
-**改了 `internal/dto` 的字段名或 `internal/pkg/errs` 的码，就是在改这份承诺**：同一个提交里更新本节，
-并在提交信息里点名「对外接口变更」，让消费方知道要跟。
+其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
+本服务用 `handler/compat.go` 返回合法空结构兜住。
+
+### 登录锁定与兼容层
+
+- **登录失败锁定**：同一邮箱连续失败达到 5 次后，下一次尝试返回 `429`，期间不再比对密码；
+  登录成功清零。语义是「已记满 N 次之后的下一次拦截」，所以前 5 次如实返回 401，第 6 次才 429。
+  清零失败（缓存删除报错）不把登录翻成 500——令牌已经签出——但会重试一次并打一条 warn。
+- **首屏 `refreshAll` 必须全 200**：前端以无 `catch` 的 `Promise.all` 拉一批端点，任一失败
+  整页断掉。兼容端点都需登录（未登录 401 让前端回登录页），登录后返回合法空结构。
+
+**改了 `internal/dto` 的字段名，或上面这两个机器码，就是在改这份承诺**：同一个提交里更新本节，
+并在提交信息里点名「对外接口变更」。
 
 ### 自描述文档
 
@@ -128,7 +133,7 @@ OpenAPI 文档由路由注册同一处生成，不手写 yaml、不提交静态�
 | 暴露条件 | 仅 `http.mode != release` 且 `app.env != prod`。生产不注册这两个路由，对外接口集合与无文档时一致 |
 | 字段约束 | dto 的 `binding` 标签同时驱动运行时校验与 schema（`min`/`max`/`oneof`/`email`） |
 | 必填 | 由 json 标签的 `omitempty` 决定（序列化语义） |
-| 失败响应 | 用 `errorResponses(400, 401, 404 ...)` 逐条声明，文案取自本节码表 |
+| 失败响应 | 用 `errorResponses(400, 401, 404 ...)` 逐条声明，文案是纯描述、不带数字码 |
 
 写请求结构体时有一条容易踩的：**`binding` 里没有 `required` 的字段，json 标签必须带 `omitempty`**。
 不带的话文档会把它标成必填，而实际不传也能通过——文档比没有文档更容易误导人。
@@ -175,20 +180,21 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
   `net/http` 会顺着这条边进到 service 的依赖图里。）
 - **`ctxs` 不 import `model`**：身份只带角色字符串，判断走 `pkg/role`。想图省事写
   `p.Role == model.RoleAdmin`，就等于把整个持久化层拖进传输层。
-- **请求级数据只有一家**：`request_id` 与登录身份的 key、类型（`ctxs.Principal`）与读写
-  都在 `internal/server/ctxs`。中间件只负责「算出来 + 放进去」，不定义 key、不提供读取函数。
+- **请求级数据只有一家**：`request_id`（仅进日志与响应头）与登录身份的 key、类型
+  （`ctxs.Principal`）与读写都在 `internal/server/ctxs`。中间件只负责「算出来 + 放进去」，
+  不定义 key、不提供读取函数。
   （`repository/tx.go` 的 `txKey` 是事务句柄，不出本包，不属于这一条。）
 - 身份只存一份（`ctxs.WithActor`），读取一律 `ctxs.ActorFrom`。存两份的后果是同一个请求
   有两个身份来源，忘写一个就表现为「身份凭空消失」，只能运行时才发现。
   身份类型不在 `service` 里再定义一份：`ctxs` 也不能反过来 import `service`，会成环。
-- **`pkg/response` 不读 context**：它只按给定值拼失败响应，`request_id` 由调用方从
-  `ctxs` 取来传进 `response.Fail`。pkg 是叶子包，读了就得反向依赖 internal。
+- **`pkg/response` 不读 context**：它只按给定值拼失败响应 `{message, code?}`，`request_id`
+  只作日志字段由调用方从 `ctxs` 取来传进 `response.Fail`。pkg 是叶子包，读了就得反向依赖 internal。
 - `repository` 不返回 dto；也不 import `service`。
 - `internal/pkg/*` 不 import `internal` 其它包（`pkg` 是叶子）。
 - **错误只走 `internal/pkg/errs`**：service 返回 `errs.BadRequest/ErrNotFound/...`，
-  handler 直接 `return` 这个错误，由统一序列化器翻成响应；不要自己挑状态码、不要自己写 JSON。
-  框架自己抛出的错误（`fuego.HTTPError`、`fuego.BadRequestError` 之类）由
-  `internal/server/error_handler.go` 按状态码映射成业务错误——那里是「错误是什么」的唯一入口，
+  handler 直接 `return` 这个错误，由统一序列化器翻成 `{message, code?}` 裸 JSON；
+  不要自己挑状态码、不要自己写 JSON。`errs.Error` 带 `Status`（HTTP 状态）与可选字符串 `Code`。
+  框架自己抛出的错误（`fuego.HTTPError` 之类）由 `internal/server/error_handler.go` 按状态码映射；
   `internal/server/hooks.go` 只负责「怎么写出去」。别把 `WithErrorHandler` 改回恒等函数：
   框架错误会落到序列化器的「非业务错误」分支，400 被折成 500。
 - **不静默吞错**：`_ = err` 只允许出现在「这一步失败不影响本次结果」的地方，且同一处必须
@@ -196,13 +202,8 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
   才发作的症状（例如登录成功但计数没清，用户下次立刻被锁），到那时日志里什么都没有就没法查。
   能重试且代价小的（一次缓存删除）先重试，仍失败再记日志。
 - **handler 只返回业务数据**：签名是 `(业务类型, error)`，函数体里不出现 `response.*`。
-  信封与 `request_id` 由 `internal/server/envelope.go` 里的 Fuego 序列化钩子统一加：
-  钩子是唯一同时握有返回值与请求的位置，所以注册处不用再逐条包一层；
-  成功文案恒为 `ok`，201 与 200 的区别只由 `OptionDefaultStatusCode` 表达。
-- **成功信封改了要同时改文档**：Fuego 按 controller 的返回类型生成 2xx 的 schema，
-  钩子里包的信封它看不见，靠 `envelopeSuccessResponses` 事后补（同 `sanitizeErrorResponses`）。
-  漏补不报错，只会让文档写成一个裸对象；`internal/server/access_test.go` 的
-  `TestOpenAPISuccessEnvelope` 兜这一条。
+  成功响应就是 handler 的返回值本体（裸 JSON），由 `internal/server/envelope.go` 的序列化钩子
+  直接写出，**不加任何信封**。
 - `response.Fail` 只给中间件与错误序列化器（`internal/server/hooks.go`）用——它们在
   Fuego 的 Flow 之外，拿不到 handler 的返回值，只能自己写响应。
 - **每个对外函数带 `ctx context.Context`** 并一路传到底：超时与取消靠它传导到驱动层。
@@ -227,11 +228,10 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
    请求体走框架绑定（`readBody` → `c.Body()`），因此**校验器只有一个**：`handler.Validator()`
    在 `server` 装配时用 `fuego.WithValidator` 注入；不要在别处再 `validator.New()`。
    不要在这里包信封，也不要挑状态码。
-7. `internal/server/router.go`：把 handler 直接交给 `fuego.Get/Post/...`（信封是全局限定的，
-   不用逐条包装；新建另加 `OptionDefaultStatusCode(201)`），再用 `slices.Concat(doc(...), secured)`
-   复用「鉴权 + 安全声明 + 失败码」；管理端换成 `adminOnly`，其余失败码用 `errorResponses(409)` 补。
-   漏 `secured` 会把需要登录的接口变成公开接口，且不会报错——由 `internal/server/access_test.go`
-   兜住，所以别删那个文件。
+7. `internal/server/router.go`：把 handler 直接交给 `fuego.Get/Post/...`，再用
+   `slices.Concat(doc(...), secured)` 复用「鉴权 + 安全声明」。需要登录的接口必须挂 `secured`，
+   漏了会把接口变成公开且不报错——由 `internal/server/access_test.go` 兜住，所以别删那个文件。
+   只有空数据、形状与契约一致的只读占位接口，走 `compatGet` 泛型 helper 统一挂载。
 8. 测试：至少覆盖 service 的校验分支；仓储的特殊查询补集成测试。
 9. 第 4 步定下的字段名，就是第 1 节那份对外承诺的一部分：改名按破坏性变更处理。
 
@@ -256,12 +256,12 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
   闭包与句柄，只能整体序列化，且结果不可复现。执行体由 `runtime` 与 `entry` 在加载时定死。
 - **`nodejs` 是显式豁免**：默认构建与部署都不需要 Node；portable 产物不含 Node，声明了
   `runtime: nodejs` 的插件在那里 `degraded`，核心与其他插件照常。见 `docs/plugins.md` 第 12 节。
-- 插件路由固定在 `/api/v1/x/<plugin>/...`；`x` 保留，核心资源不得占用。
+- 插件路由固定在 `/api/x/<plugin>/...`；`x` 保留，核心资源不得占用。
 - **插件拿不到数据库**：它只能调用 `bootstrap` 里注册的动作。`internal/plugin` 不 import
   `service` / `repository` / `model`，`service` 也不 import `plugin`。
-- 插件不自己写 JSON、不挑状态码：返回业务数据，信封与码表仍由 `envelope` / `errs` 统一生成。
-- 未启用、未安装、已隔离的插件路由一律 `40401`，不要用 403 暴露内部管理状态。
-- 包内只约定一个资源目录：`public/` 自动挂到 `/api/v1/x/<plugin>/public/` 且不走信封，
+- 插件不自己写 JSON、不挑状态码：返回业务数据，形状仍由 `envelope` / `errs` 统一生成。
+- 未启用、未安装、已隔离的插件路由一律 404，不要用 403 暴露内部管理状态。
+- 包内只约定一个资源目录：`public/` 自动挂到 `/api/x/<plugin>/public/` 且不走信封，
   **直接可读**——不需要声明 `routes`，也不需要插件有 `entry`；插件自己的模板、提示词等资源
   由作者自行处理，宿主不开私有只读目录，也不许另开静态目录。
 

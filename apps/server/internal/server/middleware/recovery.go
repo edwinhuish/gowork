@@ -68,7 +68,7 @@ func Recovery(log *slog.Logger) func(http.Handler) http.Handler {
 				}
 
 				response.Fail(tw, log, ctxs.RequestInfo(r),
-					errs.Wrap(fmt.Errorf("%v", rec), errs.CodeInternal, errs.ErrInternal.Msg))
+					errs.Wrap(fmt.Errorf("%v", rec), 500, errs.ErrInternal.Msg))
 			}()
 			next.ServeHTTP(tw, r)
 		})

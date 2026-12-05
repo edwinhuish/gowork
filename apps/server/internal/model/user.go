@@ -2,52 +2,71 @@ package model
 
 import "time"
 
-// 账号状态的取值。真实库是 varchar(20)，不是整数开关。
+// 用户状态取值（users.status）。
 const (
-	// UserStatusActive 可登录。
-	UserStatusActive = "active"
-	// UserStatusDisabled 停用：账号保留，但拒绝登录。
+	UserStatusActive   = "active"
 	UserStatusDisabled = "disabled"
 )
 
-// User 对应既有系统的 users 表。
+// User 映射 users 表。列与 apps/server/gowork.schema.sql 的 users 定义一一对应。
 //
-// 这张表不由本服务创建（连接既有库时 auto_migrate 必须关闭），所以字段严格
-// 按真实列定义写，不套用 Base：主键是 varchar(64) 而不是自增整数，且表里
-// 既没有 updated_at 也没有 deleted_at —— 删除是硬删除。
-//
-// 表里还有一批邮件（SMTP/IMAP/DKIM）配置列，本服务不读写它们：它们都有默认值
-// 或可空，缺省时不参与 INSERT，因此不必映射进模型。
+// 密码类列（password_hash / smtp_password / imap_password / dkim_private_key）
+// 打上 json:"-"，永远不进入任何响应；对外只给 has* 布尔（在 service 层算）。
 type User struct {
-	ID string `gorm:"column:id;type:varchar(64);primaryKey" json:"id"`
-	// Name 是展示名（历史上叫 nickname）。
-	Name string `gorm:"column:name;type:varchar(100);not null" json:"name"`
-	// Email 是登录标识；库里有唯一索引，比对时统一转小写。
-	Email string `gorm:"column:email;type:varchar(180);not null;uniqueIndex" json:"email"`
-	// PasswordHash 存 scrypt 摘要（scrypt$salt$hash），任何情况下都不出口。
-	PasswordHash string `gorm:"column:password_hash;type:varchar(255);not null" json:"-"`
-	// Role 的取值定义在 pkg/role，这里只是一个字符串列。
-	Role string `gorm:"column:role;type:varchar(20);not null" json:"role"`
-	// TeamID 是所属团队；真实列非空，没有默认值，写入时必须显式给值（可为空串）。
-	TeamID string `gorm:"column:team_id;type:varchar(64);not null" json:"team_id"`
-	// Avatar 是头像（emoji 之类的短串），可空。
-	Avatar string `gorm:"column:avatar;type:varchar(8)" json:"avatar,omitempty"`
-	// Status 见 UserStatusXxx；真实列的默认值是 active。
-	Status string `gorm:"column:status;type:varchar(20);not null;default:active" json:"status"`
-	// AuthVersion 参与会话失效：改密码时自增，旧令牌随之作废。
-	AuthVersion int       `gorm:"column:auth_version;type:int;not null;default:1" json:"auth_version"`
-	CreatedAt   time.Time `gorm:"column:created_at" json:"created_at"`
-	// ExpiresAt 是账号有效期，为空表示不过期。列是 datetime(3)，可空。
-	ExpiresAt *time.Time `gorm:"column:expires_at" json:"expires_at,omitempty"`
+	ID           string     `gorm:"column:id;primaryKey" json:"id"`
+	Name         string     `gorm:"column:name" json:"name"`
+	Email        string     `gorm:"column:email" json:"email"`
+	PasswordHash string     `gorm:"column:password_hash" json:"-"`
+	Role         string     `gorm:"column:role" json:"role"`
+	TeamID       string     `gorm:"column:team_id" json:"teamId"`
+	Avatar       *string    `gorm:"column:avatar" json:"avatar"`
+	Status       string     `gorm:"column:status" json:"status"`
+	AuthVersion  int        `gorm:"column:auth_version" json:"authVersion"`
+	ExpiresAt    *time.Time `gorm:"column:expires_at" json:"expiresAt"`
+
+	OutboundEmail   string  `gorm:"column:outbound_email" json:"outboundEmail"`
+	EmailSenderName string  `gorm:"column:email_sender_name" json:"emailSenderName"`
+	EmailSignature  *string `gorm:"column:email_signature" json:"emailSignature"`
+
+	SmtpHost     string  `gorm:"column:smtp_host" json:"smtpHost"`
+	SmtpPort     *int    `gorm:"column:smtp_port" json:"smtpPort"`
+	SmtpSecure   *bool   `gorm:"column:smtp_secure" json:"smtpSecure"`
+	SmtpUser     string  `gorm:"column:smtp_user" json:"smtpUser"`
+	SmtpPassword *string `gorm:"column:smtp_password" json:"-"`
+
+	ImapHost     string  `gorm:"column:imap_host" json:"imapHost"`
+	ImapPort     *int    `gorm:"column:imap_port" json:"imapPort"`
+	ImapSecure   *bool   `gorm:"column:imap_secure" json:"imapSecure"`
+	ImapUser     string  `gorm:"column:imap_user" json:"imapUser"`
+	ImapPassword *string `gorm:"column:imap_password" json:"-"`
+
+	DkimDomain     string  `gorm:"column:dkim_domain" json:"dkimDomain"`
+	DkimSelector   string  `gorm:"column:dkim_selector" json:"dkimSelector"`
+	DkimPrivateKey *string `gorm:"column:dkim_private_key" json:"-"`
+
+	InboundSyncEnabled    bool       `gorm:"column:inbound_sync_enabled" json:"inboundSyncEnabled"`
+	LastInboundSyncAt     *time.Time `gorm:"column:last_inbound_sync_at" json:"lastInboundSyncAt"`
+	LastInboundSyncStatus string     `gorm:"column:last_inbound_sync_status" json:"lastInboundSyncStatus"`
+	LastInboundSyncError  *string    `gorm:"column:last_inbound_sync_error" json:"lastInboundSyncError"`
+	LastInboundUID        int64      `gorm:"column:last_inbound_uid" json:"lastInboundUid"`
+	InboundUIDValidity    string     `gorm:"column:inbound_uid_validity" json:"inboundUidValidity"`
+
+	LastDevelopmentEmailAt      *time.Time `gorm:"column:last_development_email_at" json:"lastDevelopmentEmailAt"`
+	LastDevelopmentEmailTo      string     `gorm:"column:last_development_email_to" json:"lastDevelopmentEmailTo"`
+	LastDevelopmentEmailSubject string     `gorm:"column:last_development_email_subject" json:"lastDevelopmentEmailSubject"`
+
+	Theme string `gorm:"column:theme" json:"theme"`
+
+	CreatedAt time.Time `gorm:"column:created_at" json:"createdAt"`
 }
 
-// TableName 指向既有系统的账号表。
+// TableName 固定表名，避免 GORM 复数化推导带来歧义。
 func (User) TableName() string { return "users" }
 
-// IsActive 报告账号是否处于可登录状态。
+// IsActive 判断账号是否处于可用状态。
 func (u *User) IsActive() bool { return u.Status == UserStatusActive }
 
-// IsExpired 报告账号在 now 时刻是否已过有效期。ExpiresAt 为空表示永不过期。
+// IsExpired 判断账号是否已过有效期；expires_at 为空视为永不过期。
 func (u *User) IsExpired(now time.Time) bool {
-	return u.ExpiresAt != nil && !now.Before(*u.ExpiresAt)
+	return u.ExpiresAt != nil && u.ExpiresAt.Before(now)
 }

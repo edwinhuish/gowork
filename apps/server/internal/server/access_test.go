@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,11 +26,11 @@ func TestProfileAndLogout(t *testing.T) {
 	srv := newTestServer(t)
 	token, id := login(t, srv, "admin@example.com", "admin123")
 
-	status, _, doc := call(t, srv, http.MethodGet, "/api/v1/auth/profile", "", token)
+	status, _, doc := call(t, srv, http.MethodGet, "/api/profile", "", token)
 	if status != http.StatusOK {
 		t.Fatalf("profile 状态码 = %d，期望 200（响应 %v）", status, doc)
 	}
-	me, _ := doc["data"].(map[string]any)
+	me, _ := doc["user"].(map[string]any)
 	if me["id"] != id || me["email"] != "admin@example.com" {
 		t.Errorf("profile = %v，期望 id=%v / email=admin@example.com", me, id)
 	}
@@ -40,23 +39,23 @@ func TestProfileAndLogout(t *testing.T) {
 	}
 
 	// 不带令牌一律 401，而不是回落到匿名身份。
-	status, _, doc = call(t, srv, http.MethodGet, "/api/v1/auth/profile", "", "")
-	if status != http.StatusUnauthorized || doc["code"] != float64(40101) {
-		t.Errorf("无令牌 profile = %d / code %v，期望 401 / 40101", status, doc["code"])
+	status, _, doc = call(t, srv, http.MethodGet, "/api/profile", "", "")
+	if status != http.StatusUnauthorized {
+		t.Errorf("无令牌 profile = %d，期望 401（响应 %v）", status, doc)
 	}
 
-	status, _, doc = call(t, srv, http.MethodPost, "/api/v1/auth/logout", "", token)
+	status, _, doc = call(t, srv, http.MethodPost, "/api/auth/logout", "", token)
 	if status != http.StatusOK {
 		t.Fatalf("登出状态码 = %d，期望 200（响应 %v）", status, doc)
 	}
-	if res, _ := doc["data"].(map[string]any); res["logged_out"] != true {
-		t.Errorf("登出响应 = %v，期望 logged_out=true", doc["data"])
+	if doc["ok"] != true {
+		t.Errorf("登出响应 = %v，期望 {ok:true}", doc)
 	}
 
 	// 登出之后同一个令牌必须立刻失效（服务端会话已删，不是等它自然过期）。
-	status, _, doc = call(t, srv, http.MethodGet, "/api/v1/auth/profile", "", token)
-	if status != http.StatusUnauthorized || doc["code"] != float64(40101) {
-		t.Errorf("登出后再用同一令牌 = %d / code %v，期望 401 / 40101", status, doc["code"])
+	status, _, doc = call(t, srv, http.MethodGet, "/api/profile", "", token)
+	if status != http.StatusUnauthorized {
+		t.Errorf("登出后再用同一令牌 = %d，期望 401（响应 %v）", status, doc)
 	}
 }
 
@@ -64,25 +63,27 @@ func TestProfileAndLogout(t *testing.T) {
 func TestLoginLockout(t *testing.T) {
 	srv := newTestServer(t)
 
-	for i := 1; i <= 4; i++ {
-		status, _, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
+	// 阈值取生产值 5：前五次如实报「密码错误」，第 6 次开始锁定（429）。
+	// 实际拦截发生在「已记满 N 次之后的下一次尝试」，所以先耗满计数（5 次 401）再断言。
+	for i := 1; i <= 5; i++ {
+		status, _, doc := call(t, srv, http.MethodPost, "/api/auth/login",
 			`{"email":"admin@example.com","password":"wrong-password"}`, "")
 		if status != http.StatusUnauthorized {
 			t.Fatalf("第 %d 次失败登录的状态码 = %d，期望 401（响应 %v）", i, status, doc)
 		}
 	}
 
-	status, _, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
+	status, _, doc := call(t, srv, http.MethodPost, "/api/auth/login",
 		`{"email":"admin@example.com","password":"wrong-password"}`, "")
-	if status != http.StatusForbidden || doc["code"] != float64(40301) {
-		t.Errorf("达到上限的那次 = %d / code %v，期望 403 / 40301", status, doc["code"])
+	if status != http.StatusTooManyRequests {
+		t.Errorf("达到上限后的那次 = %d，期望 429（响应 %v）", status, doc)
 	}
 
 	// 锁定期间即使密码正确也拒绝：否则锁定只是文案，爆破速率一点没降。
-	status, _, doc = call(t, srv, http.MethodPost, "/api/v1/auth/login",
+	status, _, doc = call(t, srv, http.MethodPost, "/api/auth/login",
 		`{"email":"admin@example.com","password":"admin123"}`, "")
-	if status != http.StatusForbidden {
-		t.Errorf("锁定期间用正确密码登录 = %d，期望 403（响应 %v）", status, doc)
+	if status != http.StatusTooManyRequests {
+		t.Errorf("锁定期间用正确密码登录 = %d，期望 429（响应 %v）", status, doc)
 	}
 }
 
@@ -94,17 +95,17 @@ func TestLoginRateLimitedByIP(t *testing.T) {
 	srv := newTestServer(t)
 
 	for i := 1; i <= 20; i++ {
-		status, _, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
+		status, _, doc := call(t, srv, http.MethodPost, "/api/auth/login",
 			fmt.Sprintf(`{"email":"ghost-%d@example.com","password":"whatever123"}`, i), "")
 		if status != http.StatusUnauthorized {
 			t.Fatalf("第 %d 次登录 = %d，期望 401（响应 %v）", i, status, doc)
 		}
 	}
 
-	status, _, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
+	status, _, doc := call(t, srv, http.MethodPost, "/api/auth/login",
 		`{"email":"ghost-21@example.com","password":"whatever123"}`, "")
-	if status != http.StatusTooManyRequests || doc["code"] != float64(42901) {
-		t.Errorf("超过 IP 阈值后 = %d / code %v，期望 429 / 42901", status, doc["code"])
+	if status != http.StatusTooManyRequests {
+		t.Errorf("超过 IP 阈值后 = %d，期望 429（响应 %v）", status, doc)
 	}
 }
 
@@ -118,9 +119,9 @@ func TestDisabledAccountTokenRejected(t *testing.T) {
 		t.Fatalf("停用账号: %v", err)
 	}
 
-	status, _, doc := call(t, srv, http.MethodGet, "/api/v1/users", "", token)
-	if status != http.StatusForbidden || doc["code"] != float64(40301) {
-		t.Errorf("停用账号的令牌 = %d / code %v，期望 403 / 40301", status, doc["code"])
+	status, _, doc := call(t, srv, http.MethodGet, "/api/users", "", token)
+	if status != http.StatusUnauthorized {
+		t.Errorf("停用账号的令牌 = %d，期望 401（响应 %v）", status, doc)
 	}
 }
 
@@ -165,9 +166,9 @@ func TestBindingTagIsEnforced(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			status, _, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login", c.body, "")
-			if status != http.StatusBadRequest || doc["code"] != float64(40001) {
-				t.Fatalf("状态码/code = %d/%v，期望 400/40001（响应 %v）", status, doc["code"], doc)
+			status, _, doc := call(t, srv, http.MethodPost, "/api/auth/login", c.body, "")
+			if status != http.StatusBadRequest {
+				t.Fatalf("状态码 = %d，期望 400（响应 %v）", status, doc)
 			}
 			// 文案必须是翻译过的中文：validator 的英文原句对使用者没有信息量。
 			msg, _ := doc["message"].(string)
@@ -178,10 +179,10 @@ func TestBindingTagIsEnforced(t *testing.T) {
 	}
 
 	// 缺密码同样受 binding 约束：是 400，而不是走到「密码错误」的 401。
-	status, _, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
+	status, _, doc := call(t, srv, http.MethodPost, "/api/auth/login",
 		`{"email":"admin@example.com"}`, "")
-	if status != http.StatusBadRequest || doc["code"] != float64(40001) {
-		t.Errorf("登录缺密码 = %d / code %v，期望 400 / 40001", status, doc["code"])
+	if status != http.StatusBadRequest || doc["message"] == "" {
+		t.Errorf("登录缺密码 = %d / message %v，期望 400", status, doc["message"])
 	}
 }
 
@@ -193,7 +194,7 @@ func TestBodyHandlingContract(t *testing.T) {
 	srv := newTestServer(t)
 
 	// 非 JSON 的 Content-Type 必须是 400，而不是框架解码分支 panic 出来的 500。
-	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/auth/login",
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/auth/login",
 		strings.NewReader(`{"email":"admin@example.com","password":"admin123"}`))
 	if err != nil {
 		t.Fatalf("构造请求: %v", err)
@@ -211,7 +212,7 @@ func TestBodyHandlingContract(t *testing.T) {
 	// 响应头里不该出现 Server-Timing：框架的 body() 无条件加它，readBody 负责删。
 	// 同时验证未知字段仍然被忽略（DisallowUnknownFields=false 之前只是文档摆设）：
 	// 多出来的 extra 字段不影响解码，请求照常走到业务层（401 = 密码错误，不是 400）。
-	status, hdr, _ := call(t, srv, http.MethodPost, "/api/v1/auth/login",
+	status, hdr, _ := call(t, srv, http.MethodPost, "/api/auth/login",
 		`{"email":"ghost@example.com","password":"wrong","extra":1}`, "")
 	if status != http.StatusUnauthorized {
 		t.Fatalf("带未知字段的登录状态码 = %d，期望 401", status)
@@ -236,7 +237,7 @@ func TestOversizedBodyIs413(t *testing.T) {
 		bytes.NewReader(bytes.Repeat([]byte("x"), 9<<20)),
 		strings.NewReader(`"}`),
 	)
-	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/auth/login", body)
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/auth/login", body)
 	if err != nil {
 		t.Fatalf("构造请求: %v", err)
 	}
@@ -258,17 +259,17 @@ func TestOversizedBodyIs413(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("413 的响应体不是 JSON: %v", err)
 	}
-	if doc["code"] != float64(40001) {
-		t.Errorf("413 的 code = %v，期望 40001", doc["code"])
+	if code, _ := doc["code"].(string); code != "" {
+		t.Errorf("413 不该带机器码，实际 code = %q", code)
 	}
 	msg, _ := doc["message"].(string)
 	if !strings.Contains(msg, "请求体过大") {
 		t.Errorf("413 的 message = %q，期望包含「请求体过大」", msg)
 	}
-	// 413 与其它失败响应同形：带 request_id。少了它，超限请求在日志里对不上号——
-	// 而「查不到这一条」恰好是排查超限时最需要的东西。
-	if id, _ := doc["request_id"].(string); id == "" {
-		t.Errorf("413 的响应缺少 request_id：%v", doc)
+	// 413 与其它失败响应同形：只有 {message}，没有 request_id（该字段已从契约移除），
+	// 请求 id 只进日志与 X-Request-ID 响应头。
+	if _, ok := doc["request_id"]; ok {
+		t.Errorf("413 的响应不该带 request_id：%v", doc)
 	}
 }
 
@@ -285,8 +286,8 @@ func TestMethodNotAllowed(t *testing.T) {
 		path      string
 		wantAllow string
 	}{
-		{"profile 不支持新建", http.MethodPost, "/api/v1/auth/profile", "GET"},
-		{"登录不支持查询", http.MethodGet, "/api/v1/auth/login", "POST"},
+		{"profile 不支持新建", http.MethodPost, "/api/profile", "GET"},
+		{"登录不支持查询", http.MethodGet, "/api/auth/login", "POST"},
 	}
 
 	for _, c := range cases {
@@ -302,7 +303,7 @@ func TestMethodNotAllowed(t *testing.T) {
 	}
 
 	// 路径本身不存在时必须仍然是 404，不能被 405 吞掉。
-	status, _, body := rawDo(t, srv, http.MethodPost, "/api/v1/nope", "")
+	status, _, body := rawDo(t, srv, http.MethodPost, "/api/nonexistent", "")
 	if status != http.StatusNotFound {
 		t.Errorf("未知路径 = %d，期望 404（响应 %q）", status, body)
 	}
@@ -344,8 +345,11 @@ func TestSerializerIgnoresAcceptHeader(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("响应体不是 JSON（说明被框架的 XML 分支接走了）: %v\n原文: %s", err, raw)
 	}
-	if doc["code"] != float64(0) {
-		t.Errorf("code = %v，期望 0", doc["code"])
+	if _, ok := doc["code"]; ok {
+		t.Errorf("/healthz 的响应出现了 code 字段（裸 JSON 直接返回 {status:\"ok\"}）：%v", doc)
+	}
+	if doc["status"] != "ok" {
+		t.Errorf("/healthz 的 status = %v，期望 ok", doc["status"])
 	}
 }
 
@@ -405,12 +409,11 @@ func TestOpenAPIErrorSchema(t *testing.T) {
 	}
 }
 
-// TestOpenAPISuccessEnvelope 验证文档里的成功响应也套着信封。
+// TestOpenAPISuccessIsBare 验证文档里的成功响应也是裸数据，没有信封。
 //
-// 信封是序列化钩子加的（见 envelope.go），Fuego 按 controller 的返回类型生成
-// 2xx 的 schema 时看不见它，只能事后补。漏补不会报错：文档里会写成一个裸对象，
-// 照着文档写的前端就会把 data 里的字段当顶层字段读。
-func TestOpenAPISuccessEnvelope(t *testing.T) {
+// 契约是裸 JSON：成功响应直接是业务对象或数组。若文档里还写着 code/message/data
+// 三个字段，照着文档写的前端会把 data 里的字段当顶层字段读——接口正常、解析全错。
+func TestOpenAPISuccessIsBare(t *testing.T) {
 	srv := newTestServer(t)
 
 	status, raw := rawGet(t, srv, "/openapi.json")
@@ -423,11 +426,9 @@ func TestOpenAPISuccessEnvelope(t *testing.T) {
 			Responses map[string]struct {
 				Content map[string]struct {
 					Schema struct {
-						Type       string   `json:"type"`
-						Required   []string `json:"required"`
-						Properties map[string]struct {
-							Type string `json:"type"`
-						} `json:"properties"`
+						Ref        string                     `json:"$ref"`
+						Type       string                     `json:"type"`
+						Properties map[string]json.RawMessage `json:"properties"`
 					} `json:"schema"`
 				} `json:"content"`
 			} `json:"responses"`
@@ -448,20 +449,11 @@ func TestOpenAPISuccessEnvelope(t *testing.T) {
 				checked++
 
 				schema := resp.Content["application/json"].Schema
-				if schema.Type != "object" {
-					t.Errorf("%s %s %s 的成功响应 schema 不是对象（type=%q）",
-						method, path, code, schema.Type)
-					continue
-				}
 				for _, field := range []string{"code", "message", "data"} {
-					if _, ok := schema.Properties[field]; !ok {
-						t.Errorf("%s %s %s 的成功响应 schema 缺字段 %q：信封没补进文档",
+					if _, ok := schema.Properties[field]; ok {
+						t.Errorf("%s %s %s 的成功响应 schema 多了信封字段 %q（契约是裸 JSON）",
 							method, path, code, field)
 					}
-				}
-				if !slices.Contains(schema.Required, "data") {
-					t.Errorf("%s %s %s 的 data 不是必填：成功响应恒带 data，空列表也是 []",
-						method, path, code)
 				}
 			}
 		}

@@ -2,12 +2,12 @@
 //
 // 对外只有一种形状（成功那条在 internal/server/envelope.go 的序列化钩子里组装）：
 //
-//	{"code":40101,"message":"...","request_id":"..."}
+//	{"message":"...","code":"可选机器码"}
 //
-// 失败时没有 data，前端按 code 分支处理；HTTP 状态码只由业务码推导
-// （取 code / 100 的前三位），任何一层都不要为某个错误单独挑状态码。
+// 失败时没有 data，前端按 HTTP 状态码与 code 分支处理；状态码由 errs.Error.Status
+// 决定，任何一层都不要为某个错误单独挑状态码。
 //
-// 本包只依赖 net/http 与 pkg/errs，且**不读请求上下文**：请求级数据（request_id）
+// 本包只依赖 net/http 与 pkg/errs，且**不读请求上下文**：请求级数据（method/path）
 // 由调用方从 internal/server/ctxs 取来传进来。pkg 是叶子包，不 import internal
 // 下的其它包；把「存哪儿」的知识留在这里也会逼着它认识 HTTP 层的上下文。
 //
@@ -30,11 +30,10 @@ import (
 // 可能按这个字符串匹配，换实现不该改变它。
 const contentTypeJSON = "application/json; charset=utf-8"
 
-// ErrorBody 是失败响应体：没有 data 字段。
+// ErrorBody 是失败响应体：没有 data 字段。code 为空时省略。
 type ErrorBody struct {
-	Code      int    `json:"code"`
-	Message   string `json:"message"`
-	RequestID string `json:"request_id,omitempty"`
+	Message string `json:"message"`
+	Code    string `json:"code,omitempty"`
 }
 
 // RequestInfo 是写失败响应与记日志时需要的请求信息。
@@ -42,9 +41,8 @@ type ErrorBody struct {
 // 单独成为一个值而不是直接传 *http.Request：本包不该知道「请求 ID 存在 context
 // 的哪个键上」，那是 HTTP 层的事；也不该为了两个日志字段把整个请求搬进来。
 type RequestInfo struct {
-	Method    string
-	Path      string
-	RequestID string
+	Method string
+	Path   string
 }
 
 // ErrResponseWritten 表示响应已经由调用方写出（典型是 413：中间件先写，
@@ -83,10 +81,9 @@ func WriteJSON(w http.ResponseWriter, status int, v any) error {
 // 折叠不等于丢掉：响应体只留一句「服务器内部错误」，真实原因必须进日志，
 // 否则线上只能靠复现去猜。业务错误（4xx）不记，避免用户输错参数刷成告警。
 //
-// 折叠是**无条件**的，不看调用方写的文案：service 里 `errs.Wrap(err, CodeInternal,
+// 折叠是**无条件**的，不看调用方写的文案：service 里 `errs.Wrap(err, 500,
 // "查询账号失败")` 这种写法很自然，但它会把内部语义（连表名、调用顺序都猜得出来）
-// 直接送到客户端，也与契约「真实原因只进日志」冲突。所以要折的是文案而不是错误码，
-// 码保留，前端仍按 code 分支。
+// 直接送到客户端，也与契约「真实原因只进日志」冲突。
 //
 // 504 不折：它的文案（「请求处理超时，请稍后重试」）是给调用方的动作提示，
 // 不含内部信息；只有映射到 500 的才换成统一文案。
@@ -104,52 +101,42 @@ func Fail(w http.ResponseWriter, log *slog.Logger, req RequestInfo, err error) {
 		// 超时不是「服务自己错了」，而是「这次没算完」：报 500 会让人去翻代码。
 		e = errs.ErrTimeout
 	case !ok:
-		e = errs.Wrap(err, errs.CodeInternal, errs.ErrInternal.Msg)
+		e = errs.Wrap(err, http.StatusInternalServerError, errs.ErrInternal.Msg)
 	}
 
-	status := e.Code.HTTPStatus()
+	status := e.Status
 	if status >= http.StatusInternalServerError {
 		log.Error("服务端错误",
 			"method", req.Method,
 			"path", req.Path,
-			"request_id", req.RequestID,
 			"err", err,
 		)
 	}
 	if status == http.StatusInternalServerError {
-		e = errs.New(e.Code, errs.ErrInternal.Msg)
+		e = errs.New(e.Status, errs.ErrInternal.Msg).WithCode(e.Code)
 	}
 
 	_ = WriteJSON(w, status, ErrorBody{
-		Code:      int(e.Code),
-		Message:   e.Msg,
-		RequestID: req.RequestID,
+		Message: e.Msg,
+		Code:    e.Code,
 	})
 }
 
 // PayloadTooLarge 写 413。
 //
-// 形状与其它失败响应完全一致（code / message / request_id）：413 虽然不是业务错误，
-// 但它同样是「出错了，去查日志」的场景，而前端找日志只能靠 request_id。
-// 早先这里刻意不带 request_id，结果只有超限的请求在日志里对不上号。
-//
-// 业务码复用 40001（没有单独的「太大」码）：状态码本身已经把区别说清楚了，
-// 再加一个码只会让前端的 switch 多一个等价分支。
+// 形状与其它失败响应完全一致（message）：413 虽然不是业务错误，
+// 但同样要让前端与日志对得上号。
 func PayloadTooLarge(w http.ResponseWriter, req RequestInfo, limit int64) {
 	msg := "请求体过大"
 	if limit > 0 {
 		msg += "（上限 " + humanSize(limit) + "）"
 	}
-	_ = WriteJSON(w, http.StatusRequestEntityTooLarge, ErrorBody{
-		Code:      int(errs.CodeInvalidParam),
-		Message:   msg,
-		RequestID: req.RequestID,
-	})
+	_ = WriteJSON(w, http.StatusRequestEntityTooLarge, ErrorBody{Message: msg})
 }
 
 // HandleTooLarge 把 MaxBytesReader 抛出的读错误翻成 413，返回是否已经写过响应。
 //
-// 放在这里而不是某个中间件包里：它决定的是响应的形状（code + message），
+// 放在这里而不是某个中间件包里：它决定的是响应的形状（message），
 // 属于 response 的职责；调用方既有解析层（handler 读完 body 才知道超没超），
 // 也可能有中间件。放中间件包里会逼着 handler 反向 import server 层。
 //

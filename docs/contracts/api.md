@@ -3,6 +3,9 @@
 **这份文件是接口协议与错误码的唯一正本。** 它是框架侧的评审与对照基准：
 形状、码表、字段名先在这里定稿，看 diff 只看这一份。
 
+契约以 GoodJob CRM 既有前端（`apps/web/src`，一行不改地为消费方）与其原后端
+（Express + TS）的行为为准。后端（Go / Fuego）照此实现，**不反过来要求前端适配**。
+
 两端各自的 `AGENTS.md` 会**内联一份必要摘要**——不是抄，而是因为端级文档必须自包含
 （不得外链到本文件，详见 [`../../AGENTS.md`](../../AGENTS.md) 第 2 节）。所以这类信息一共三处：
 
@@ -10,171 +13,207 @@
 - `apps/server/AGENTS.md`（后端要实现的那份）
 - `apps/web/AGENTS.md`（前端要消费的那份）
 
-- 后端规范：[`../../apps/server/AGENTS.md`](../../apps/server/AGENTS.md)
-- 前端规范：[`../../apps/web/AGENTS.md`](../../apps/web/AGENTS.md)
-- 跨端全景与文档地图：[`../architecture.md`](../architecture.md)
-
-改契约的流程见文末「变更流程」。三处冲突时**以本文件为准**，并视为文档 bug：
-当次改动顺手修正端级摘要里的那一句（端级摘要反过来不能要求本文件「见某某规范」）。
+三处冲突时**以本文件为准**，并视为文档 bug：当次改动顺手修正端级摘要里的那一句。
 
 ## 1. 传输层
 
 | 项 | 约定 |
 |---|---|
-| 前缀 | 所有业务接口挂在 `/api/v1` 下（路由组 `router.go`，前端 `constants/index.ts` 的 `API_BASE`） |
-| 方法 | 只用 `GET/POST/PUT/DELETE`；`PUT` 是全量覆盖，省略的字段按清空处理（想要局部更新就换 `PATCH` 或先读后写） |
-| 请求体 | `application/json`；唯一例外是 `FormData` 上传，由客户端跳过 `Content-Type` 注入 |
-| 鉴权头 | `Authorization: Bearer <token>`；无令牌 / 令牌失效一律 401 |
-| 请求 ID | `X-Request-ID`，前端可不传；后端必生成并写回响应头与响应体 |
+| 前缀 | 业务接口直接挂在 `/api` 下（无版本段），如 `/api/auth/login`、`/api/customers` |
+| 方法 | `GET/POST/PUT/PATCH/DELETE`；前端以 `fetch` 直接发相对路径 |
+| 请求体 | `application/json`（`FormData` 上传由前端跳过 `Content-Type` 注入） |
+| 成功响应 | **裸 JSON**：接口约定的对象直接作为响应体顶层，**没有 `code`/`message`/`data` 信封** |
+| 失败响应 | `{"message": "...", "code?": "..."}`；`code` 是可省略的字符串机器码，没有 request_id |
+| 鉴权 | 会话 cookie + 可选 Bearer；详见第 3 节 |
+| 请求 ID | `X-Request-ID` 仅写进响应头与日志，供排查；**响应体里没有**，前端不消费 |
 | 开发期代理 | Vite 把 `/api` 代理到 `127.0.0.1:8080`，前端代码里永远用相对路径 |
-
-### 1.1 插件路由
-
-插件（见 [`../../apps/server/docs/plugins.md`](../../apps/server/docs/plugins.md)）的接口
-挂在 `/api/v1/x/<plugin>/...`：
-
-- `x` 是保留段，任何核心资源都不得占用；插件名即 `plugin.json` 的 `name`（kebab-case）。
-- 只注册 manifest `routes` 里声明过的路径；未声明、未启用、未安装、已隔离一律 `40401`，
-  与「这条路由不存在」不可区分——不要用 `403` 暴露插件管理状态。
-- **插件不参与第 2、5 节的统一规则**：它只返回业务数据，信封、`request_id`、状态码、
-  字段命名与时间格式仍由后端核心统一生成。插件自己写 JSON 或挑状态码一律视为 bug。
-- 插件内部错误折叠成 `50001`，超时为 `50401`；真实原因只进日志，响应体与其他接口同形。
-- 唯一例外是 `public/` 静态资源：`/api/v1/x/<plugin>/public/<path>` 直接返回文件，
-  只允许 `GET`/`HEAD`，不带信封但仍带 `X-Request-ID`；出错仍按 `40401` 信封返回。
 
 ## 2. 响应体
 
-所有接口（含错误）只有一种形状：
+### 2.1 成功：裸 JSON
+
+接口自己的形状直接作为顶层，没有外层包装：
 
 ```json
-{
-  "code": 0,
-  "message": "ok",
-  "data": { },
-  "request_id": "0f3c1a7e9b2d4c55"
-}
+// GET /api/auth/me
+{ "user": { "id": "u-1", "name": "张三", "email": "a@b.com", "role": "admin", ... } }
+
+// GET /api/customers
+{ "customers": [], "mineCount": 0, "publicCount": 0 }
+
+// POST /api/auth/login
+{ "token": "...", "csrfToken": "...", "user": { ... } }
+```
+
+字段命名线上**一律 `camelCase`**（原 GoodJob 即如此），与 Go 侧 `dto` 的 json tag 逐字段对应。
+
+### 2.2 失败：`{message, code?}`
+
+```json
+{ "message": "邮箱或密码错误", "code": "INVALID_CREDENTIALS" }
 ```
 
 | 字段 | 说明 |
 |---|---|
-| `code` | 业务码，`0` 表示成功，非 `0` 见第 3 节 |
-| `message` | 给人看的文案，前端可直接展示；成功时**恒为 `ok`**（新建与查询的差别看 HTTP 状态码 201/200，不看文案） |
-| `data` | 业务数据；失败时**省略**（`omitempty`），前端按 `code` 分支，不要读 `data` |
-| `request_id` | 与 `X-Request-ID` 一致，排查问题时让用户报这个值 |
+| `message` | 给人看的文案，前端可直接展示（`api()` 把它放进 `Error.message`） |
+| `code` | 可省略的字符串机器码；前端按它在 `loginWithPassword` 等场景分支 |
 
-状态码与业务码同时存在，但**只由业务码推导**：成功 `200`（新建 `201`），失败取
-`code / 100` 的前三位。不要在 handler 里为某个错误单独挑状态码。
+没有 `data`、没有数字业务码、没有 `request_id`。HTTP 状态码直接表达类别（见第 4 节）。
 
-## 3. 业务错误码
+## 3. 鉴权与会话
 
-| code | HTTP | 语义 | 典型场景 |
-|---|---|---|---|
-| `0` | 200 / 201 | 成功 | — |
-| `40001` | 400 | 参数错误 | 绑定失败、业务校验不通过、文案由 service 给出 |
-| `40101` | 401 | 未登录 / 登录态失效 | 缺令牌、令牌过期 |
-| `40301` | 403 | 无权限 | 已登录但角色不够 |
-| `40401` | 404 | 资源不存在 | 按 id 查不到（含已软删除） |
-| `40901` | 409 | 冲突 | 唯一约束、乐观锁命中 0 行、状态不允许流转 |
-| `42901` | 429 | 请求过于频繁 | 同一 IP 的登录尝试超过阈值（20 次/分钟） |
-| `50001` | 500 | 服务内部错误 | 非业务错误统一折叠成这个码，真实原因只进日志 |
-| `50401` | 504 | 超时 | ctx 截止时间到 |
+### 3.1 登录
 
-新增业务码的规则：
+`POST /api/auth/login`，入参 `{"email","password"}`（无数用户名；`email` 先 `trim + 小写`比对）。
 
-- 前三位必须与期望的 HTTP 状态码一致（`40001 → 400`），否则 `errs.Code.HTTPStatus` 会把它归到 500；
-- 码值在 `errs` 包里集中定义，不允许在 handler / service 里写字面量数字；
-- 同一语义不要新增第二个码，前端的分支是按语义写的。
+成功返回 `{token, csrfToken, user}`，并下发两枚 cookie。前端 `loginWithPassword` 只读其中的
+`user`（`token` 与 `csrfToken` 主要供 Bearer 客户端与调试使用，多出的字段会被忽略）：
 
-### 3.1 两条行为约束
-
-码表管的是「失败怎么表达」，下面两条管的是「什么算失败」，前端同样会感知：
-
-- **按身份隔离的资源**：管理员可见全部，其他角色只能看到自己创建的记录——即使请求里带了
-  别人的 `owner_id` 也不会放开。越权访问单条记录返回 `40401` 而不是 `40301`：403 等于确认
-  「这条 id 存在」，连续试就能数出别人的数据量。前端把 404 一律展示成「记录不存在」即可。
-- **登录失败锁定**：同一邮箱连续失败 5 次后，15 分钟内一律 `40301`，期间不比对密码；
-  登录成功清零。前端不要把 `40301` 只当成「角色不够」，登录页要原样展示 `message`。
-- **登录按 IP 限流**：同一 IP 对 `/api/v1/auth/login` 的尝试超过 20 次/分钟返回 `42901`。
-  它锁的是调用方（保护密码摘要运算的 CPU），与上面按账号的锁定是两件事——换邮箱刷
-  不会触发账号锁定，但会触发这一条。计数存放在 `cache` 里，切 Redis 后多实例共享。
-- **兜底响应不套信封**：路径不存在是 `404`，路径存在但方法不对是 `405`（带 `Allow` 头），
-  两者都是 `text/plain`。它们不代表任何业务接口，所以不参与上面的码表；客户端按
-  「看到 405 说明方法写错了」处理即可。
-- **请求体超限是 `413`，不是 400**：上限 8MB，由中间件在进入业务逻辑之前直接拒绝。
-  响应体与其它错误同形（`code` 为 `40001`、带 `request_id`）——它也是「出错了，去查日志」
-  的场景。没有单独的「太大」业务码：HTTP 状态码已经把区别说清楚，再加一个码只会让前端的
-  分支多一个等价项。
-- **单请求 30 秒超时**：截止时间落在 ctx 上，超时返回 `50401 / 504`（不是 500——
-  「这次没算完」与「服务自己错了」对调用方是两种动作）。这两个值（8MB / 30s）目前是
-  服务端常量，不可配置。
-
-## 4. 分页
-
-请求（`GET` query，`dto.PageQuery`）：
-
-| 参数 | 默认 | 上限 | 说明 |
-|---|---|---|---|
-| `page` | 1 | — | 从 1 开始，非法值（含非数字）归 1 |
-| `page_size` | 20 | 200 | 非法值（含非数字）归默认，超上限截断 |
-| `keyword` | 空 | — | 各资源自行解释是否使用；用到的资源一律按**字面包含**匹配，`%` 与 `_` 不作通配符 |
-
-响应（`dto.PageResult[T]`，前端 `types/index.ts` 的 `PageResult<T>`）：
-
-```json
-{ "list": [], "total": 0, "page": 1, "page_size": 20 }
-```
-
-`list` 永远是数组，空结果是 `[]` 而不是 `null` —— 前端不必判空。
-
-## 5. 字段与时间
-
-- **命名**：线上字段一律 `snake_case`，前端 `types` 与后端 `dto` 的 json tag 逐字段对应，
-  不允许前端另起更顺手的名字。
-- **时间**：一律 `time.Time`，序列化为 RFC3339（`2026-11-10T09:30:00Z`）；
-  「业务日期」（只有日期语义的值）存本地日历日的 UTC 零点，不带时分秒——带时分秒会让
-  同一天的两条记录各自成一条，也容易在转成 UTC 后跨时区退到前一天。唯一例外是令牌过期时间
-  `expires_at`，用 Unix 秒。
-- **标识**：`User` 的 `id` 是业务生成的字符串（`varchar(64)`）；关联字段带实体名（`team_id`），不用 `pid` 这类缩写。
-  `User.id` 是字符串（既有库 `users.id`），所以 `owner_id`、令牌 claim 与前端 `UserInfo.id`
-  一律按字符串处理——不要转数字。
-- **乐观锁**（可选约定）：更新接口回传读到的 `updated_at` 原值；不传则退化为最后写入者获胜。
-- **更新语义**：`PUT` 是全量覆盖——`content` 省略等于清空，而不是「保持原值」。`omitempty`
-  只影响序列化，不影响反序列化，所以「没传」与「传空串」在服务端无法区分。
-- **账号字段**：`POST /api/v1/auth/login` 的入参是 `{"email","password"}`（没有用户名）；
-  `email` 比对前做 `trim + 小写`。登录成功返回的 `user` 与 `GET /api/v1/users` 的列表项
-  同形：`id`（字符串）、`name`、`email`、`role`、`status`，另有令牌侧才有的 `token`、
-  `expires_at`（Unix 秒）。`password_hash` 永不出现在任何响应里。`role` 取值
-  `super_admin`/`admin`/`manager`/`sales`，`status` 取 `active`/`disabled`。
-- **账号过期**：`users.expires_at` 非空且已过期时登录返回 `40301`，文案与「密码错误」、
-  「账号停用」都不同——前端原样展示 `message`，不要统一成一句。
-- **永不外泄**：密码、内部 DSN、堆栈不进任何响应体。
-
-## 6. 契约在代码里的锚点
-
-文档会漂移，代码不会。契约要素只有这几个实现点，改的时候对号入座：
-
-| 契约要素 | 后端 | 前端 |
+| cookie | HttpOnly | 用途 |
 |---|---|---|
-| 响应体形状、状态码折叠 | 成功：`apps/server/internal/server/envelope.go`（序列化钩子）；失败：`apps/server/internal/pkg/response/response.go` | `apps/web/src/api/client.ts` |
-| 业务码表 | `apps/server/internal/pkg/errs/errs.go` | `apps/web/src/api/client.ts`（`ApiError.code`） |
-| 分页参数与形状 | `apps/server/internal/dto/common.go` | `src/types/index.ts` + `src/constants/index.ts` |
-| 接口前缀、令牌键 | `apps/server/internal/server/router.go` | `src/constants/index.ts` |
-| 鉴权头 | `apps/server/internal/server/middleware/auth.go` | `apps/web/src/api/client.ts` |
-| 插件路由段、插件信封 | `apps/server/internal/server/router.go`（`/x/`）+ `apps/server/internal/plugin` | 同左，前端按普通接口消费 |
+| `gj_session` | 是 | 会话令牌（JWT），浏览器自动随请求携带，JS 读不到 |
+| `gj_csrf` | 否 | CSRF 令牌，前端 `cookieValue("gj_csrf")` 读出后写进 `x-csrf-token` 头 |
 
-## 7. 变更流程
+两枚 cookie 均：`Path=/`、`SameSite=Strict`、`Max-Age=8h`；`Secure` 由部署环境决定
+（生产 HTTPS 为 true，本地 http 为 false）。
 
-契约是两端共用的，所以它没有「谁先谁后」的自由：一次改动要在同一个提交里闭合。
+### 3.2 JWT
 
-1. **先改本文档**：形状、码表、字段名先在这里定稿，评审时只看这一份。
-2. **再改后端**：`dto` / `errs` / `response`；`internal/dto` 或 `internal/pkg/errs` 的改动
-   一律视为契约变更，走本节流程。
-3. **同一个提交里改前端**：`src/types/index.ts` 与对应 `src/api/xxx.ts`。
-4. **同步两端规范里的摘要**：`apps/server/AGENTS.md` 第 1 节、`apps/web/AGENTS.md` 第 2 节。
+`HS256`；`iss=goodjob-crm`、`aud=goodjob-crm-web`、`sub=用户ID`、`jti=会话ID`、
+`ver=用户 authVersion`。有效期内每次请求校验 `ver` 是否与库中一致——改密码 / 停用即失效。
+
+### 3.3 令牌来源与 CSRF
+
+- 来源：`Authorization: Bearer <token>` 优先，`gj_session` cookie 兜底。
+- **CSRF**：令牌来自 cookie 且方法是写方法（非 `GET/HEAD/OPTIONS`）时，要求
+  `x-csrf-token` 头与 `gj_csrf` cookie 相等（常数时间比较）。失败返回 `403`
+  `{"message":"安全校验失败，请刷新页面后重试"}`，并重新下发 `gj_session`。
+- Bearer 来源不做 CSRF 校验（非浏览器客户端不会自动带 cookie）。
+
+### 3.4 身份相关接口
+
+| 接口 | 返回形状 |
+|---|---|
+| `GET /api/auth/me` | `{user: publicUser}`，前端启动判断登录态 |
+| `GET /api/profile` | `{user: accountUser}`，多出 `status/expiresAt/expired/daysLeft` |
+| `GET /api/accounts` | `{accounts: accountUser[]}` |
+| `GET /api/users` | `publicUser[]`（顶层数组） |
+| `GET /api/iam/capabilities` | `{snapshot: IamCapabilitySnapshot}` |
+| `POST /api/auth/logout` | `{ok: true}`，清 cookie 并失效会话（需登录） |
+
+`publicUser` 字段：`id`（字符串）、`name`、`email`、`role`、`teamId`、`avatar`、
+`authVersion`，以及账号/邮箱配置类字段（`outboundEmail` 等，见 `dto.UserResponse`）。
+`password_hash` 永不出现在任何响应里。`role` 取
+`super_admin/admin/manager/sales`，`status` 取 `active/disabled`。
+
+## 4. HTTP 状态码
+
+| HTTP | 语义 | 典型场景 |
+|---|---|---|
+| 200 | 成功 | 所有成功响应 |
+| 400 | 参数错误 | 绑定失败、业务校验不通过 |
+| 401 | 未登录 / 凭据错 / 账号过期 | 缺令牌、令牌失效、密码错、账号过期 |
+| 403 | 无权限 / CSRF 失败 | 角色不够、`x-csrf-token` 不匹配 |
+| 404 | 资源不存在 | 按 id 查不到 |
+| 413 | 请求体过大 | 超过上限，中间件直接拒绝 |
+| 429 | 登录过于频繁 | 同一邮箱连续失败超过阈值后锁定 |
+| 500 | 服务内部错误 | 非业务错误统一折叠为「服务器内部错误」，真实原因只进日志 |
+| 504 | 超时 | ctx 截止时间到 |
+
+### 4.1 机器码 `code`
+
+只有两个，均为 401 场景：
+
+| code | HTTP | 语义 | 前端处理 |
+|---|---|---|---|
+| `TEAM_EXPIRED` | 401 | 团队/账号已过有效期 | 原样展示 `message`，提示续期 |
+| `INVALID_CREDENTIALS` | 401 | 邮箱或密码错误 / 账号停用 | 展示「邮箱或密码错误」 |
+
+除这两个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 即可区分。
+
+### 4.2 登录锁定
+
+同一邮箱连续失败达到阈值（5 次）后，下一次尝试返回 `429`
+`{"message":"登录尝试过于频繁，请稍后再试"}`，期间不比对密码；登录成功清零。
+语义是「已记满 N 次之后的下一次拦截」，因此前 5 次如实返回 401，第 6 次才 429。
+
+## 5. 兼容层：首屏 `refreshAll`
+
+前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
+的 `refreshAll`）。任一失败会中断整页首屏，因此本服务必须让下表全部返回 `200` 与合法空结构
+（后端实现见 `apps/server/internal/handler/compat.go`）：
+
+| 路径 | 空结构 |
+|---|---|
+| `GET /api/dashboard/summary` | 全零 `DashboardSummary`（各 breakdown 为 `[]`） |
+| `GET /api/customers`（含 `?scope=public`） | `{customers:[], mineCount:0, publicCount:0}` |
+| `GET /api/leads`（含 `?trash=true`） | `{leads:[]}` |
+| `GET /api/todos` | `{todos:[]}` |
+| `GET /api/deals` | `{deals:[], events:[]}` |
+| `GET /api/reminders` | `{reminders:[]}` |
+| `GET /api/import-export/jobs` | `{jobs:[]}` |
+| `GET /api/trade-documents` | `{documents:[]}` |
+| `GET /api/document-defaults` | `{profile:{...}, canManage:false}` |
+| `GET /api/document-assets` | 四类素材空数组 |
+| `GET /api/wecom/messages` | `{messages:[]}` |
+| `GET /api/knowledge/assets` | `{assets:[]}` |
+| `GET /api/exams` | `{exams:[], report:{...}, canManage:false, candidates:[]}` |
+| `GET /api/tools/ocr/jobs/current` | `{job:null}` |
+| `GET /api/tools/website-opportunities` | `{opportunities:[]}` |
+| `GET /api/prospect-list/assignees` | `{assignees:[]}` |
+| `GET /api/tools/ai-config` | `{config:null, configs:[]}` |
+| `GET /api/problems` | `{problems:[]}` |
+| `GET /api/memos`（含 `?trash=true`） | `{memos:[]}` |
+| `GET /api/plan-tasks` | `{tasks:[]}` |
+| `GET /api/plan-templates` | `{templates:[]}` |
+| `GET /api/competitors` | `{competitors:[]}` |
+| `GET /api/peers` | `{peers:[], mineCount:0, sharedCount:0, sharedByMeCount:0}` |
+| `GET /api/case-studies` | `{caseStudies:[]}` |
+| `GET /api/commission/products` | 产品/规则/负责人空集 |
+| `GET /api/commission/sales-records` | `{records:[], ...}` |
+| `GET /api/commission/calculations` | `{calculations:[], items:[], ...}` |
+| `GET /api/tools/products` | `{products:[], categories:[]}` |
+| `GET /api/tools/shipments` | `{shipments:[]}` |
+
+所有兼容端点都需登录（未登录应 401 让前端回登录页，而不是假装成功返回空数据）。
+
+## 6. IAM 能力快照
+
+`GET /api/iam/capabilities` 返回 `{snapshot}`，`snapshot.source` 有三态：
+
+- `platform`：平台运营身份（`platform_operators` 等表存在时）；
+- `iam`：租户成员身份（`tenant_memberships` 等表存在时）；
+- `legacy_compatibility`：以上表缺失时，按 `users.role` 推导的兼容分支（个人版 / legacy 库）。
+
+表缺失不算错误：仓储层把「表不存在」识别为空身份（`isMissingTable`），上层自然回退到
+`legacy_compatibility`，接口仍返回 `200`。前端对 capabilities 失败有 `catch`，但正常路径应成功。
+
+## 7. 契约在代码里的锚点
+
+| 契约要素 | 后端 |
+|---|---|
+| 成功裸 JSON | `apps/server/internal/server/envelope.go`（去掉信封的序列化钩子） |
+| 失败 `{message, code?}` | `apps/server/internal/pkg/response/response.go` |
+| 机器码定义 | `apps/server/internal/service/auth.go`（`INVALID_CREDENTIALS` / `TEAM_EXPIRED`） |
+| 路由表与兼容端点 | `apps/server/internal/server/router.go`、`handler/compat.go` |
+| cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
+| 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
+| IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |
+
+前端消费点（只读参考，不修改）：`apps/web/src/modules/ui.ts`（`api()`）、
+`apps/web/src/modules/dashboard.ts`（`refreshAll`）、`apps/web/src/modules/auth.ts`、
+`apps/web/src/modules/access-control.ts`。
+
+## 8. 变更流程
+
+契约是两端共用的，一次改动要在同一个提交里闭合：
+
+1. **先改本文档**：形状、码表、字段名先在这里定稿。
+2. **再改后端**：`dto` / `errs` / `response`，以及对应 handler / service。
+3. **同步两端规范里的摘要**：`apps/server/AGENTS.md` 第 1 节、`apps/web/AGENTS.md` 第 2 节。
    摘要与外链无关，是各自文件里的内联副本，**必须手动跟上**——没有测试抓得到它。
-   插件路由段或插件 manifest 字段变了，还要同步 `apps/server/docs/plugins.md`。
-5. **自检**：`task lint`（`go vet` + `staticcheck` + 前端 `tsc`）。`types` 与 `dto` 对不上会在这里暴露；
-   码表行数快速核对：`grep -c '^| `[0-9]' docs/contracts/api.md apps/*/AGENTS.md`，三个数字应当相等。
-6. **只在必要时扩展**：不要为「以后可能要用」预留字段，字段一旦上线就不能改名。
+4. **自检**：`task lint`（`go vet` + `staticcheck` + 前端 `tsc`）。
+   机器码只有两个，三处应当一致：`grep -c 'TEAM_EXPIRED\|INVALID_CREDENTIALS' docs/contracts/api.md apps/*/AGENTS.md`。
 
-不属于契约的改动（内部重构、SQL 优化、样式调整）不需要走这套流程，也不要顺手改本文档。
+前端 `apps/web/src` 是契约的消费方且本轮**一行不改**：后端一律按前端实际读取的字段与路径实现，
+不要求前端适配后端。确需变更契约时，先确认前端代码确实消费得到了该变更。

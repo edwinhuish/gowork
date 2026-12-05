@@ -77,23 +77,25 @@ apps/server        apps/web
 
 ## 4. 一次请求的跨端链路
 
-以一次登录（`POST /api/v1/auth/login`）为例：
+以一次登录（`POST /api/auth/login`）为例：
 
-1. **前端**：页面调 `api/auth.ts` 的 `login` → `api/client.ts` 注入
-   `Authorization: Bearer` 与 `Content-Type` → `fetch('/api/v1/auth/login')`。
+1. **前端**：`apps/web/src/modules/auth.ts` 的 `loginWithPassword` → `modules/ui.ts` 的 `api()`
+   发 `fetch('/api/auth/login')`，`credentials: 'include'`，写方法带 `x-csrf-token`（取自 `gj_csrf`）。
 2. **代理**：开发期 Vite 把 `/api` 转发到 `127.0.0.1:8080`；部署期由网关转发。
 3. **中间件**：`RequestID` 生成/透传 `X-Request-ID`，`Recovery` 兜 panic，`AccessLog`
    记结构化日志，`BodyLimit` 给请求体设上限，`RequestTimeout` 给 ctx 加截止时间，
-   `Auth` 校验令牌并把 `Principal` 写进 context。
+   `Auth` 校验令牌（Bearer 优先、`gj_session` cookie 兜底）、cookie 来源的写方法校验 CSRF，
+   并把 `Principal` 写进 context。
 4. **后端**：`handler` 绑定并校验 → `service` 做业务校验与事务选择 → `repository` 写库
    （唯一约束冲突由 `infra/database` 的回调统一翻成 409）。
-5. **回程**：handler 只返回业务数据，信封由统一序列化器当场写出
-   `{code,message,data,request_id}`。
-6. **前端**：`client.ts` 拆包；`code !== 0` 抛 `ApiError`；页面按 `err.message` / `err.code` 处理展示。
+5. **回程**：handler 只返回业务数据，统一序列化器把返回值**原样写成裸 JSON**（无信封）；
+   登录时另外下发 `gj_session` / `gj_csrf` 两枚 cookie。
+6. **前端**：`api()` 按 HTTP 状态码判断成败，成功直接返回 JSON，失败把 `message` 放进
+   `Error.message`；页面按 `err.message` / `err.code`（`TEAM_EXPIRED` / `INVALID_CREDENTIALS`）处理展示。
 
 错误只在两处翻译：后端 service 返回 `errs.*Error`，handler 把它原样 `return` 出去，
-统一错误序列化器再折叠成状态码（非业务错误一律 500，真实原因只进日志）；
-前端 `client.ts` 把非 0 的 `code` 折叠成异常。两端都不在业务代码里拼状态码、解析错误码。
+统一错误序列化器再折叠成 HTTP 状态码（非业务错误一律 500，真实原因只进日志）；
+前端 `api()` 把非 2xx 折成异常。两端都不在业务代码里拼状态码、解析数字错误码。
 
 同一个动作里还会生成 OpenAPI 文档：路由注册时同步写入 spec，`GET /openapi.json` 与
 `GET /docs` 可读（仅非 release 环境暴露）。既是给消费方的接口说明，也让「代码改了文档没改」
@@ -103,7 +105,7 @@ apps/server        apps/web
 
 - **后端分层**（`handler → service → repository → model`，依赖单向）：
   落点表、硬性约束、存储与配置约定 = [`../apps/server/AGENTS.md`](../apps/server/AGENTS.md)。
-- **前端分层**（`pages → components/hooks/api → constants/types/utils`）：
+- **前端分层**（`modules`（取数与状态）→ 页面组件 → `modules/ui.ts` 的 `api()`）：
   目录职责、取数与错误处理、组件与命名 = [`../apps/web/AGENTS.md`](../apps/web/AGENTS.md)。
 
 分层图与目录职责只写在各自的正本里，本文件不复述——复述就会漂移。
@@ -117,8 +119,8 @@ apps/server        apps/web
 1. 后端 `model`：表结构与索引。
 2. 后端 `bootstrap/app.go`：`models` 清单里登记。
 3. 后端 `repository` → `dto` → `service` → `handler` → `router`。
-4. **契约对齐**：`dto` 定下的字段名同步到 `docs/contracts/api.md` 与前端 `types`。
-5. 前端 `types` → `api/` → `pages/` → `router/` → `config/nav.ts`。
+4. **契约对齐**：`dto` 定下的字段名同步到 `docs/contracts/api.md` 与两端 `AGENTS.md` 的摘要。
+5. 前端 `modules/<域>.ts`（取数与状态）→ 页面组件 → 导航（`modules/navigation.ts`）。
 6. 测试：后端至少覆盖 service 的校验分支；前端靠 `tsc` 兜住类型，交互密集的页面再补测试。
 
 账号（`users` 表）就是这条链路的样板：model 定义列映射（不嵌入通用 Base）、

@@ -1,9 +1,11 @@
-// 本文件是响应信封的线格式守卫。
+// 本文件是「裸 JSON」契约的线格式守卫。
 //
-// 为什么必须有它：信封的组装已经移出 handler 签名（见 envelope.go 的序列化钩子），
-// 于是「改了信封字段」或「某个接口漏进了钩子」都不会有编译错误，
+// 为什么必须有它：响应体的组装在序列化器里（见 envelope.go 的 serialize），
+// 于是「改了响应形状」或「某个接口漏进了钩子」都不会有编译错误，
 // handler 单测也测不到——它们断言的是业务结构体本身。
 // 唯一能抓住这两类回归的地方就是真实响应体的形状，所以在这里把它钉住。
+//
+// 契约：成功响应直接是业务数据（没有 {code,data} 信封），失败响应是 {message, code?}。
 package server_test
 
 import (
@@ -16,16 +18,7 @@ import (
 	"testing"
 )
 
-// successKeys 是成功响应的顶层字段集合。
-//
-// 用集合而不是「包含」判断：多出字段说明信封被改宽了，少了说明被改窄了，
-// 两种都是对外接口变更，应该让测试失败而不是静默通过。
-var (
-	successKeys = []string{"code", "message", "data", "request_id"}
-	errorKeys   = []string{"code", "message", "request_id"}
-)
-
-// call 发一次请求并解析响应体；body 为 nil 表示不带请求体。
+// call 发一次请求并解析响应体；body 为空表示不带请求体，token 非空时带 Bearer 头。
 func call(t *testing.T, srv *httptest.Server, method, path, body, token string) (int, http.Header, map[string]any) {
 	t.Helper()
 
@@ -62,101 +55,96 @@ func call(t *testing.T, srv *httptest.Server, method, path, body, token string) 
 	return resp.StatusCode, resp.Header, doc
 }
 
-// assertKeys 断言顶层字段集合完全一致。
-func assertKeys(t *testing.T, doc map[string]any, want []string) {
-	t.Helper()
-
-	got := make([]string, 0, len(doc))
-	for k := range doc {
-		got = append(got, k)
-	}
-	if len(got) != len(want) {
-		t.Fatalf("顶层字段数 = %d %v，期望 %d %v", len(got), got, len(want), want)
-	}
-	for _, k := range want {
-		if _, ok := doc[k]; !ok {
-			t.Fatalf("缺少顶层字段 %q，实际 %v", k, got)
-		}
-	}
-}
-
-// TestEnvelopeShape 覆盖成功、分页、创建、错误、鉴权五类响应，锁定线格式。
-func TestEnvelopeShape(t *testing.T) {
+// TestBareJSONShape 锁定成功、登录、错误、鉴权四类响应的线格式。
+func TestBareJSONShape(t *testing.T) {
 	srv := newTestServer(t)
 
-	// ---- 鉴权：错误码与 request_id ----
-	status, hdr, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
+	// ---- 登录失败：{message} 之外可选 code ----
+	status, _, doc := call(t, srv, http.MethodPost, "/api/auth/login",
 		`{"email":"admin@example.com","password":"wrong-password"}`, "")
 	if status != http.StatusUnauthorized {
 		t.Fatalf("登录失败的状态码 = %d，期望 401", status)
 	}
-	assertKeys(t, doc, errorKeys)
+	if _, ok := doc["message"].(string); !ok {
+		t.Errorf("失败响应缺 message: %v", doc)
+	}
+	if doc["code"] != "INVALID_CREDENTIALS" {
+		t.Errorf("code = %v，期望 INVALID_CREDENTIALS", doc["code"])
+	}
 	if _, ok := doc["data"]; ok {
-		t.Error("失败响应不该带 data 字段")
+		t.Error("失败响应不该带 data 字段（裸 JSON 没有信封）")
 	}
-	if doc["code"] != float64(40101) {
-		t.Errorf("code = %v，期望 40101", doc["code"])
-	}
-	assertRequestIDConsistent(t, hdr, doc)
 
-	// ---- 登录成功 ----
-	status, hdr, doc = call(t, srv, http.MethodPost, "/api/v1/auth/login",
+	// ---- 登录成功：裸对象 {token, csrfToken, user} ----
+	var hdr http.Header
+	status, hdr, doc = call(t, srv, http.MethodPost, "/api/auth/login",
 		`{"email":"admin@example.com","password":"admin123"}`, "")
 	if status != http.StatusOK {
 		t.Fatalf("登录成功的状态码 = %d，期望 200", status)
 	}
-	assertKeys(t, doc, successKeys)
-	if doc["code"] != float64(0) || doc["message"] != "ok" {
-		t.Errorf("成功信封 = code %v / message %v，期望 0 / ok", doc["code"], doc["message"])
+	if _, ok := doc["code"]; ok {
+		t.Error("成功响应出现了 code 字段（应该直接是业务数据）")
 	}
-	assertRequestIDConsistent(t, hdr, doc)
-
-	data, _ := doc["data"].(map[string]any)
-	token, _ := data["token"].(string)
+	token, _ := doc["token"].(string)
 	if token == "" {
 		t.Fatal("登录响应里没有 token")
 	}
-	if _, ok := data["expires_at"]; !ok {
-		t.Error("登录响应里没有 expires_at")
+	if _, ok := doc["csrfToken"].(string); !ok {
+		t.Error("登录响应里没有 csrfToken")
 	}
+	user, _ := doc["user"].(map[string]any)
+	if user == nil || user["email"] != "admin@example.com" {
+		t.Errorf("登录响应的 user = %v，期望 email=admin@example.com", doc["user"])
+	}
+	// 两枚 cookie 必须都下发：gj_session 是 HttpOnly，gj_csrf 要给 JS 读。
+	assertCookie(t, hdr, "gj_session", true)
+	assertCookie(t, hdr, "gj_csrf", false)
 
 	// ---- 缺令牌 ----
-	status, _, doc = call(t, srv, http.MethodGet, "/api/v1/users", "", "")
+	status, _, doc = call(t, srv, http.MethodGet, "/api/users", "", "")
 	if status != http.StatusUnauthorized {
 		t.Fatalf("无令牌的状态码 = %d，期望 401", status)
 	}
-	assertKeys(t, doc, errorKeys)
+	if _, ok := doc["message"].(string); !ok {
+		t.Errorf("401 响应缺 message: %v", doc)
+	}
 
-	// ---- 管理端：单一管理员，data 必须是数组 ----
-	status, _, doc = call(t, srv, http.MethodGet, "/api/v1/users", "", token)
+	// ---- 账号目录：裸数组（不是 {data:[...]}） ----
+	status, _, rawBody := rawDo(t, srv, http.MethodGet, "/api/users", token)
 	if status != http.StatusOK {
 		t.Fatalf("账号目录的状态码 = %d，期望 200", status)
 	}
-	if _, ok := doc["data"].([]any); !ok {
-		t.Fatalf("账号目录的 data 不是数组: %#v", doc["data"])
+	var arr []any
+	if err := json.Unmarshal([]byte(rawBody), &arr); err != nil {
+		t.Fatalf("账号目录的响应不是数组: %v\n原文: %s", err, rawBody)
 	}
 }
 
-// assertRequestIDConsistent 守住「响应头与响应体的 request_id 一致」这条对外承诺。
-func assertRequestIDConsistent(t *testing.T, hdr http.Header, doc map[string]any) {
+// assertCookie 断言指定名字的 Set-Cookie 存在，且 HttpOnly 属性符合预期。
+func assertCookie(t *testing.T, hdr http.Header, name string, wantHTTPOnly bool) {
 	t.Helper()
 
-	fromHeader := hdr.Get("X-Request-ID")
-	fromBody, _ := doc["request_id"].(string)
-	if fromHeader == "" {
-		t.Fatal("响应头缺 X-Request-ID")
+	for _, c := range hdr.Values("Set-Cookie") {
+		if !strings.HasPrefix(c, name+"=") {
+			continue
+		}
+		if got := strings.Contains(c, "HttpOnly"); got != wantHTTPOnly {
+			t.Errorf("cookie %s 的 HttpOnly = %v，期望 %v（%q）", name, got, wantHTTPOnly, c)
+		}
+		if !strings.Contains(c, "Path=/") {
+			t.Errorf("cookie %s 缺 Path=/（%q）", name, c)
+		}
+		return
 	}
-	if fromHeader != fromBody {
-		t.Fatalf("X-Request-ID(%q) 与响应体 request_id(%q) 不一致", fromHeader, fromBody)
-	}
+	t.Errorf("响应里没有下发 cookie %s", name)
 }
 
 // TestUnknownRouteIsPlainText 守住兜底 404 的形状：
-// 它不走信封（不是业务接口），改动信封逻辑时不应被连带改掉。
+// 它不走序列化器（不是业务接口），改动响应逻辑时不应被连带改掉。
 func TestUnknownRouteIsPlainText(t *testing.T) {
 	srv := newTestServer(t)
 
-	resp, err := srv.Client().Get(srv.URL + "/api/v1/nope")
+	resp, err := srv.Client().Get(srv.URL + "/api/nope")
 	if err != nil {
 		t.Fatalf("请求未知路由: %v", err)
 	}

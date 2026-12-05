@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/pkg/response"
 )
 
@@ -41,8 +40,8 @@ func TestRecoveryWritesEnvelopeWhenNothingWritten(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("响应体不是 JSON 信封: %v（原文 %q）", err, rec.Body.String())
 	}
-	if body.Code != int(errs.CodeInternal) {
-		t.Errorf("code = %d，期望 %d", body.Code, errs.CodeInternal)
+	if body.Message != "服务器内部错误" {
+		t.Errorf("message = %q，期望统一折叠文案", body.Message)
 	}
 	if !strings.Contains(logs.String(), "boom") {
 		t.Error("panic 原因没有进日志：线上只能靠复现去猜")
@@ -112,11 +111,11 @@ func TestExtractToken(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/notes", nil)
+			req := httptest.NewRequest(http.MethodGet, "/api/notes", nil)
 			if c.header != "" {
 				req.Header.Set("Authorization", c.header)
 			}
-			if got := extractToken(req); got != c.want {
+			if got, _ := extractToken(req); got != c.want {
 				t.Errorf("extractToken(%q) = %q，期望 %q", c.header, got, c.want)
 			}
 		})
@@ -173,8 +172,8 @@ func TestRateLimitBlocksOverLimit(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("429 的响应体不是 JSON: %v", err)
 	}
-	if body.Code != int(errs.CodeTooManyRequests) {
-		t.Errorf("429 的 code = %d，期望 %d", body.Code, errs.CodeTooManyRequests)
+	if body.Message == "" {
+		t.Error("429 的响应体没有 message")
 	}
 
 	if _, ok := limiter.counts["ratelimit:login:192.0.2.1"]; !ok {
@@ -218,7 +217,7 @@ func TestBodyLimitRejectsByContentLength(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("413 的响应体不是 JSON: %v", err)
 	}
-	if body.Code != int(errs.CodeInvalidParam) {
-		t.Errorf("413 的 code = %d，期望 %d", body.Code, errs.CodeInvalidParam)
+	if body.Message == "" {
+		t.Error("413 的响应体没有 message")
 	}
 }

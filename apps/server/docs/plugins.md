@@ -60,7 +60,7 @@
 都不如 `default` 直接。
 
 不再设 `kind`（`feature` / `connector` / `ui`）这个维度：接入外部系统本身就是功能，同一个
-插件会同时落在两类里；而「外观 / UI」在本端没有对应物——插件只返回业务数据，路由、信封、
+插件会同时落在两类里；而「外观 / UI」在本端没有对应物——插件只返回业务数据，路由、响应形状、
 字段名全由核心统一生成（第 10 节），没有可扩展的界面层。
 
 因此对外说「WhatsApp 是一个 `runtime: nodejs` 插件」，而不是「一个 connector 扩展」。
@@ -157,7 +157,7 @@ installed → verified → built → loaded → initialized → ready
 | 校验 | — | 拒绝加载，记审计日志 |
 | 构建（`default` 且有 `entry`） | 30s | 标记 `build_failed`，保留上次成功产物 |
 | `init` | 10s | 视为加载失败；不注册路由 |
-| 处理请求 / 动作 | 3s（动作默认 5s） | 中断本次调用，返回 `50401` |
+| 处理请求 / 动作 | 3s（动作默认 5s） | 中断本次调用，返回 `504` |
 | `deinit` | 10s | 强制销毁，记 warn |
 
 - 静态插件（`default` 且无 `entry`）跳过 `built` 与 `init`，`verified` 之后直接 `ready`。
@@ -168,15 +168,15 @@ installed → verified → built → loaded → initialized → ready
 - 卸载顺序固定：停调度 → 摘路由 → `deinit` → 销毁执行体。顺序反了会出现「路由还在、
   执行体已经没了」。
 - `runtime: nodejs` 且宿主找不到 Node 可执行文件：不阻塞加载，插件进 `degraded`，
-  路由不注册（`40401`）；日志给一条明确的「node not found」，不要报成插件 bug。
+  路由不注册（`404`）；日志给一条明确的「node not found」，不要报成插件 bug。
 
 ## 6. 桥接协议
 
 - 动作名：`^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$`，如 `crm.customer.get`、`whatsapp.send_text`。
 - 调用：`ctx.call(action, payload) -> Promise`；`payload` 与结果只能是 JSON 可序列化的值，
   过桥一律 JSON 字符串，宿主侧限 1MB。
-- 未知动作返回 `unknown action: <name>`，映射为 `50001`（这是部署配置错误，不是调用方错了）。
-- 只有 `requires` 里声明过、且权限允许的动作可被调用；越权按 `40301` 处理并记 warn。
+- 未知动作返回 `unknown action: <name>`，映射为 `500`（这是部署配置错误，不是调用方错了）。
+- 只有 `requires` 里声明过、且权限允许的动作可被调用；越权按 `403` 处理并记 warn。
 - 动作在同一执行体内**串行**：每个插件一个 goroutine 消费自己的邮箱，一个执行体一把锁。
   并发由宿主在多个插件之间提供，插件内部不并发。
 - 内嵌引擎的 Promise 需要宿主泵：宿主 resolve 后必须再进入一次执行才会 drain 微任务。
@@ -308,36 +308,36 @@ Node 兼容层。所以这类能力走 `runtime: nodejs`，不进内嵌引擎。
 ## 9. 包内静态资源（`public/`）
 
 宿主只约定一个目录：`public/`，随包分发并计入 ZIP 的 sha256。只要包内有这个目录，宿主就
-按插件 ID 把它挂到 `/api/v1/x/<plugin>/public/`，**直接可读**——不声明 `routes`、没有
+按插件 ID 把它挂到 `/api/x/<plugin>/public/`，**直接可读**——不声明 `routes`、没有
 `entry`、静态插件，都能读。插件自己的其他资源（模板、提示词、i18n 等）由作者自行处理——
 内联进 bundle，或放进 `public/`；宿主不提供私有只读目录，也不为它设计任何读接口。
 
 `public/` 的挂载与限制：
 
-- 路径：`/api/v1/x/<plugin>/public/<path>`，**永远可读，不需要在 `routes` 里声明**，
+- 路径：`/api/x/<plugin>/public/<path>`，**永远可读，不需要在 `routes` 里声明**，
   也不需要插件有 `entry` 或任何代码。`public` 因此是插件内的保留段，manifest `routes`
   不得再声明以它开头的路径。
 - 只允许 `GET` / `HEAD`；其他方法 `405`。
-- 路径以 `/` 结尾时取 `index.html`；不存在则 `40401`。**禁止目录列表。**
+- 路径以 `/` 结尾时取 `index.html`；不存在则 `404`。**禁止目录列表。**
 - `Content-Type` 按扩展名推定，未知用 `application/octet-stream`；不允许按内容嗅探。
 - 响应带 `ETag`（文件 sha256）与 `Cache-Control: no-cache`——升级插件后 URL 不变，
   不能让客户端吃到旧的 bundle。
-- 静态响应**是本体系唯一不走信封的出口**，但仍写 `X-Request-ID`；错误仍按 `40401` 信封。
+- 静态响应**是本体系唯一不套成功 JSON 的出口**，但仍写 `X-Request-ID`；错误仍按 `{message, code?}` 形状。
 
 配额（超限拒绝加载，不静默截断）：单文件 8MB、文件数 512、`public/` 合计 32MB。
 
 ## 10. 路由与对外契约
 
-- 插件路由固定在 `/api/v1/x/<plugin>/...`，`x` 是保留段，任何核心资源都不得占用。
+- 插件路由固定在 `/api/x/<plugin>/...`，`x` 是保留段，任何核心资源都不得占用。
 - 只有 manifest `routes` 里声明过的路径会被注册（`public/` 除外，见第 9 节）；未声明的
   路径按 404 处理。`public/` 是唯一不需要声明、也无须插件代码参与就能读的出口：
-  只要包内有 `public/`，`/api/v1/x/<plugin>/public/<path>` 立即可读，与 `runtime`、
+  只要包内有 `public/`，`/api/x/<plugin>/public/<path>` 立即可读，与 `runtime`、
   有无 `entry`、有无 `routes` 都无关。
-- 插件只返回业务数据，信封、`request_id`、状态码仍由 `envelope` 与 `pkg/errs` 统一生成；
+- 插件只返回业务数据，状态码仍由 `envelope` 与 `pkg/errs` 统一生成，成功为裸 JSON；
   插件自己写 JSON 或挑状态码一律视为 bug。
-- 插件未启用、已卸载、已隔离：一律 `40401`，与「这条路由不存在」不可区分——不要用 403
+- 插件未启用、已卸载、已隔离：一律 `404`，与「这条路由不存在」不可区分——不要用 403
   暴露内部管理状态。
-- 插件内部错误：折叠成 `50001`，真实原因只进日志；插件超时：`50401`。
+- 插件内部错误：折叠成 `500`，真实原因只进日志；插件超时：`504`。
 - 生产环境默认只加载 `plugins.enabled` 白名单；开发环境可以加载 `plugins.dir` 下全部已安装项。
 
 ## 11. 配置
@@ -385,13 +385,13 @@ portable 上可用，只有两条路——改成 `default` 能实现的形式（
 3. `entry` 逃出包根、无 `entry` 且 `routes` 与 `public/` 都为空 → 拒绝加载；
 4. 插件被禁用 → 路由 404、动作不可调用；
 5. `onInit` 抛错 → 不注册路由，核心可用；
-6. `while(true){}` 被中断，`50401` 在超时预算内返回；
+6. `while(true){}` 被中断，`504` 在超时预算内返回；
 7. 未声明的动作 → `unknown action: <name>`；
 8. 越权动作 / 越权网络 / 越界路径 → 拒绝并记 warn；
 9. 热重载失败 → 旧版本继续服务；
 10. 路由未在 manifest 声明 → 404；
-11. 插件路由的错误与核心同样走信封，`request_id` 一致；
-12. `public/` 下 `..` 逃逸 → 拒绝；目录路径无 `index.html` → `40401`；
+11. 插件路由的错误与核心同为 `{message, code?}` 形状；
+12. `public/` 下 `..` 逃逸 → 拒绝；目录路径无 `index.html` → `404`；
 13. `public/` 超配额 → 拒绝加载；
 14. 插件源码出现 `node:*` / `require(` 的 `default` 插件 → 构建期报错（不能留到运行期）；
 15. `runtime: nodejs` 且 `plugins.node.binary` 不可执行 → 插件 `degraded`，核心与其他插件
@@ -401,7 +401,7 @@ portable 上可用，只有两条路——改成 `default` 能实现的形式（
 
 ## 15. 与既有系统的边界
 
-- 兼容层（旧 Cookie/CSRF、旧字段名、无信封的原始 JSON）属于 `server` 层，**不进**插件体系。
+- 兼容层（空数据占位、旧字段名、无信封的裸 JSON）属于 `server` 层，**不进**插件体系。
   插件只服务新契约；给旧前端兜底是另一件事，混在一起会让两套契约都不可维护。
 - WhatsApp 是 `runtime: nodejs` 插件：协议实现留在既有 Communication 服务或独立 worker，
   Go 侧只做编排、鉴权与状态查询。**不建议**在 Go 进程里重写 baileys，也不要把 baileys

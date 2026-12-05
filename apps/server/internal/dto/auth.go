@@ -1,33 +1,38 @@
 package dto
 
-// LoginRequest 是登录入参。
-//
-// 登录标识是邮箱（users.email），长度上限与库里的 varchar(180) 对齐；
-// 不校验密码最短长度：密码强度属于注册/改密规则，搬到登录上会让存量账号
-// （导入的、历史短密码）永远登不上。保留上限，避免把超长串喂给 scrypt。
+// LoginRequest 是 POST /api/auth/login 的请求体，与前端保持一致：
+// 唯一登录口令入口是密码登录，字段名 email / password。
 type LoginRequest struct {
 	Email    string `json:"email" binding:"required,min=3,max=180"`
 	Password string `json:"password" binding:"required,max=180"`
 }
 
-// UserInfo 是可以对外返回的账号信息（永不包含密码）。
-type UserInfo struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Email string `json:"email"`
-	Role  string `json:"role"`
-	// Status 是真实列上的状态串（active / disabled），不是布尔开关。
-	Status string `json:"status"`
-}
-
-// LoginResponse 是登录成功的响应体。
+// LoginResponse 是登录成功后的响应体（对应 GoodJob 的 finishCredentialLogin 返回值）。
+//
+// token 走 body 是为了兼容 Bearer 客户端；浏览器端主要依赖两枚 cookie：
+// gj_session（HttpOnly）与 gj_csrf（可读），两者的设置由 handler 完成。
 type LoginResponse struct {
-	Token     string    `json:"token"`
-	ExpiresAt int64     `json:"expires_at"` // Unix 秒
-	User      *UserInfo `json:"user"`
+	Token     string        `json:"token"`
+	CSRFToken string        `json:"csrfToken"`
+	User      *UserResponse `json:"user"`
 }
 
-// LogoutResult 是登出成功的响应体。
+// LogoutResult 是 POST /api/auth/logout 的响应体。前端只判断 HTTP 状态。
 type LogoutResult struct {
-	LoggedOut bool `json:"logged_out"`
+	OK bool `json:"ok"`
+}
+
+// MeResult 是 GET /api/auth/me 的响应体：{user: publicUser}。
+type MeResult struct {
+	User *UserResponse `json:"user"`
+}
+
+// ProfileResult 是 GET /api/auth/profile 的响应体：{user: accountUser}。
+type ProfileResult struct {
+	User *AccountUser `json:"user"`
+}
+
+// AccountListResult 是 GET /api/accounts 的响应体：{accounts: accountUser[]}。
+type AccountListResult struct {
+	Accounts []AccountUser `json:"accounts"`
 }

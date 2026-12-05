@@ -1,7 +1,7 @@
 // 本文件守住 errorHandler 的分工：错误「是什么」在这里定，「怎么写出去」在序列化器。
 //
-// 上一版把它写成恒等函数，后果是框架抛出的带状态码错误（缺参、转换失败、HTTPError）
-// 会被序列化器当成「非业务错误」折成 500 —— 参数问题在监控上看起来像服务挂了。
+// 对外错误体只有 {message, code?}，没有数字码表。这里断言的是状态码映射：
+// 框架抛出的带状态码错误（缺参、转换失败、HTTPError）必须落回正确的 4xx，而不是被折成 500。
 package server
 
 import (
@@ -23,32 +23,32 @@ func TestErrorHandler(t *testing.T) {
 		}
 	})
 
-	t.Run("框架的 BadRequestError 翻成 40001", func(t *testing.T) {
+	t.Run("框架的 BadRequestError 翻成 400", func(t *testing.T) {
 		got := errorHandler(context.Background(),
 			fuego.BadRequestError{Title: "bad query param"})
-		assertErrCode(t, got, errs.CodeInvalidParam)
+		assertErrStatus(t, got, http.StatusBadRequest)
 	})
 
 	t.Run("框架的 HTTPError 按状态码映射", func(t *testing.T) {
 		cases := []struct {
 			status int
-			want   errs.Code
+			want   int
 		}{
-			{http.StatusBadRequest, errs.CodeInvalidParam},
-			{http.StatusUnauthorized, errs.CodeUnauthorized},
-			{http.StatusForbidden, errs.CodeForbidden},
-			{http.StatusNotFound, errs.CodeNotFound},
-			{http.StatusConflict, errs.CodeConflict},
-			{http.StatusTooManyRequests, errs.CodeTooManyRequests},
-			{http.StatusGatewayTimeout, errs.CodeTimeout},
-			// 码表里没有对应项的状态码一律当内部错误：宁可 500，也不造一个表外的码。
-			{http.StatusTeapot, errs.CodeInternal},
+			{http.StatusBadRequest, http.StatusBadRequest},
+			{http.StatusUnauthorized, http.StatusUnauthorized},
+			{http.StatusForbidden, http.StatusForbidden},
+			{http.StatusNotFound, http.StatusNotFound},
+			{http.StatusConflict, http.StatusConflict},
+			{http.StatusTooManyRequests, http.StatusTooManyRequests},
+			{http.StatusGatewayTimeout, http.StatusGatewayTimeout},
+			// 映射里没有对应项的状态码一律当内部错误：宁可 500，也不造一个表外的状态。
+			{http.StatusTeapot, http.StatusInternalServerError},
 		}
 
 		for _, c := range cases {
 			got := errorHandler(context.Background(),
 				fuego.HTTPError{Status: c.status, Title: "framework"})
-			assertErrCode(t, got, c.want)
+			assertErrStatus(t, got, c.want)
 		}
 	})
 
@@ -57,7 +57,7 @@ func TestErrorHandler(t *testing.T) {
 		got := errorHandler(context.Background(),
 			fuego.HTTPError{Status: http.StatusInternalServerError, Err: cause})
 
-		assertErrCode(t, got, errs.CodeInternal)
+		assertErrStatus(t, got, http.StatusInternalServerError)
 		// response.Fail 只对 5xx 记日志；cause 丢了就等于丢了唯一能定位问题的信息。
 		if !errors.Is(got, cause) {
 			t.Errorf("原始错误没被挂回去：%v", got)
@@ -73,14 +73,14 @@ func TestErrorHandler(t *testing.T) {
 	})
 }
 
-func assertErrCode(t *testing.T, err error, want errs.Code) {
+func assertErrStatus(t *testing.T, err error, want int) {
 	t.Helper()
 
 	e, ok := errs.From(err)
 	if !ok {
 		t.Fatalf("err = %v，期望业务错误", err)
 	}
-	if e.Code != want {
-		t.Errorf("业务码 = %d（%s），期望 %d", e.Code, e.Msg, want)
+	if e.StatusCode() != want {
+		t.Errorf("状态码 = %d（%s），期望 %d", e.StatusCode(), e.Msg, want)
 	}
 }

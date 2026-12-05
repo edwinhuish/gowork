@@ -28,8 +28,10 @@ import (
 // 显式字段而不是 map 或反射：少一个 handler 编译期就会报错，
 // 而 map 要等到运行到那条路由才发现是 nil。
 type Handlers struct {
-	Auth *handler.AuthHandler
-	User *handler.UserHandler
+	Auth   *handler.AuthHandler
+	User   *handler.UserHandler
+	Iam    *handler.IamHandler
+	Compat *handler.CompatHandler
 }
 
 const (
@@ -47,8 +49,10 @@ const (
 	loginRateLimit  int64 = 20
 	loginRateWindow       = time.Minute
 
-	// securitySchemeBearer 是 spec 里鉴权方案的键名，路由与组件必须用同一个。
-	securitySchemeBearer = "bearerAuth"
+	// securitySchemeSession 是 spec 里鉴权方案的键名，路由与组件必须用同一个。
+	// 真实鉴权走 gj_session cookie（浏览器自动携带），Bearer 头作为兼容保留，
+	// 但文档里只描述 cookie 这一条——它才是页面实际用的方式。
+	securitySchemeSession = "sessionCookie"
 )
 
 // Server 是 HTTP 层的成品：路由已注册、中间件已串好，对外只暴露 Handler()。
@@ -78,11 +82,10 @@ func New(
 	// 出问题时不容易判断「文档是不是把业务路由盖住了」。
 	fg.RegisterOpenAPIRoutes(fg)
 
-	// 注册完才有完整的路径表，两处文档修补都只能在这里做：
-	// 失败响应换成 {code,message,request_id}，成功响应换成 {code,message,data,request_id}。
+	// 注册完才有完整的路径表，文档修补只能在这里做：
+	// 失败响应统一成 {message, code}，与 pkg/response.ErrorBody 一致。
 	spec := fg.OpenAPI.Description()
 	sanitizeErrorResponses(spec)
-	envelopeSuccessResponses(spec)
 
 	// 兜底处理器直接挂在 mux 上，不走 Fuego：它是基础设施而不是业务接口，
 	// 不该出现在文档里，也不该占用一个 operation。注册顺序放在最后，是为了
@@ -134,11 +137,11 @@ func newFuegoServer(cfg *config.Config, log *slog.Logger, version string) *fuego
 		// 挂成路由级而不是全局：404 兜底与 CORS 预检各有自己的 Content-Type。
 		fuego.WithRouteOptions(fuego.OptionMiddleware(middleware.ContentTypeJSON())),
 		fuego.WithSecurity(openapi3.SecuritySchemes{
-			securitySchemeBearer: &openapi3.SecuritySchemeRef{
+			securitySchemeSession: &openapi3.SecuritySchemeRef{
 				Value: openapi3.NewSecurityScheme().
-					WithType("http").
-					WithScheme("bearer").
-					WithBearerFormat("JWT"),
+					WithType("apiKey").
+					WithIn("cookie").
+					WithName(middleware.SessionCookieName),
 			},
 		}),
 		fuego.WithEngineOptions(
@@ -197,19 +200,9 @@ func registerRoutes(
 	secured := slices.Concat(
 		[]fuego.RouteOption{
 			fuego.OptionMiddleware(middleware.Auth(auth)),
-			fuego.OptionSecurity(openapi3.SecurityRequirement{securitySchemeBearer: {}}),
+			fuego.OptionSecurity(openapi3.SecurityRequirement{securitySchemeSession: {}}),
 		},
 		errorResponses(http.StatusBadRequest, http.StatusUnauthorized,
-			http.StatusInternalServerError, http.StatusGatewayTimeout),
-	)
-	// 管理端：先校验令牌、再校验角色，所以 Auth 写在 Chain 的前面（外层）。
-	adminOnly := slices.Concat(
-		[]fuego.RouteOption{
-			fuego.OptionMiddleware(
-				middleware.Chain(middleware.Auth(auth), middleware.RequireAdmin())),
-			fuego.OptionSecurity(openapi3.SecurityRequirement{securitySchemeBearer: {}}),
-		},
-		errorResponses(http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusInternalServerError, http.StatusGatewayTimeout),
 	)
 
@@ -222,7 +215,7 @@ func registerRoutes(
 	loginGuard := fuego.OptionMiddleware(
 		middleware.RateLimit(log, limiter, "login", loginRateLimit, loginRateWindow))
 
-	fuego.Post(s, "/api/v1/auth/login", h.Auth.Login,
+	fuego.Post(s, "/api/auth/login", h.Auth.Login,
 		slices.Concat(
 			doc("login", "账号密码登录", "auth"),
 			[]fuego.RouteOption{loginGuard},
@@ -231,17 +224,66 @@ func registerRoutes(
 		)...,
 	)
 
-	fuego.Get(s, "/api/v1/auth/profile", h.Auth.Profile,
-		slices.Concat(doc("getProfile", "当前登录身份", "auth"), secured)...,
+	// 登出需要登录：令牌无效时中间件直接 401（前端据此回登录页）。
+	// 不挂鉴权会让「登出」变成任何人可调的接口，还会让会话记录泄漏着不删。
+	fuego.Post(s, "/api/auth/logout", h.Auth.Logout,
+		slices.Concat(doc("logout", "登出并清除会话", "auth"), secured)...,
 	)
 
-	fuego.Post(s, "/api/v1/auth/logout", h.Auth.Logout,
-		slices.Concat(doc("logout", "登出并失效当前会话", "auth"), secured)...,
+	fuego.Get(s, "/api/auth/me", h.Auth.Me,
+		slices.Concat(doc("getMe", "当前登录用户", "auth"), secured)...,
 	)
 
-	fuego.Get(s, "/api/v1/users", h.User.List,
-		slices.Concat(doc("listUsers", "账号目录（仅管理员）", "user"), adminOnly)...,
+	fuego.Get(s, "/api/profile", h.Auth.Profile,
+		slices.Concat(doc("getProfile", "当前账号详情", "profile"), secured)...,
 	)
+
+	fuego.Get(s, "/api/accounts", h.Auth.Accounts,
+		slices.Concat(doc("listAccounts", "账号目录", "account"), secured)...,
+	)
+
+	fuego.Get(s, "/api/users", h.User.List,
+		slices.Concat(doc("listUsers", "账号列表", "user"), secured)...,
+	)
+
+	fuego.Get(s, "/api/iam/capabilities", h.Iam.Capabilities,
+		slices.Concat(doc("getIamCapabilities", "权限能力快照", "iam"), secured)...,
+	)
+
+	// ---- 兼容层：前端首屏 refreshAll 的端点，一律需要登录、返回成功空数据 ----
+	//
+	// 每条都挂 secured：这些是「按当前用户取数据」的接口，未登录应当 401 让前端回登录页，
+	// 而不是返回一份空数据假装成功。
+	compat := h.Compat
+	compatGet(s, secured, "/api/dashboard/summary", "getDashboardSummary", "仪表盘摘要", compat.Summary)
+	compatGet(s, secured, "/api/customers", "listCustomers", "客户列表", compat.Customers)
+	compatGet(s, secured, "/api/leads", "listLeads", "线索列表", compat.Leads)
+	compatGet(s, secured, "/api/todos", "listTodos", "待办列表", compat.Todos)
+	compatGet(s, secured, "/api/deals", "listDeals", "商机列表", compat.Deals)
+	compatGet(s, secured, "/api/reminders", "listReminders", "提醒列表", compat.Reminders)
+	compatGet(s, secured, "/api/import-export/jobs", "listImportExportJobs", "导入导出任务", compat.Jobs)
+	compatGet(s, secured, "/api/trade-documents", "listTradeDocuments", "单证列表", compat.TradeDocuments)
+	compatGet(s, secured, "/api/document-defaults", "getDocumentDefaults", "单证默认抬头", compat.DocumentDefaults)
+	compatGet(s, secured, "/api/document-assets", "listDocumentAssets", "单证素材", compat.DocumentAssets)
+	compatGet(s, secured, "/api/wecom/messages", "listWecomMessages", "企微消息", compat.WecomMessages)
+	compatGet(s, secured, "/api/knowledge/assets", "listKnowledgeAssets", "知识库素材", compat.KnowledgeAssets)
+	compatGet(s, secured, "/api/exams", "listExams", "考试", compat.Exams)
+	compatGet(s, secured, "/api/tools/ocr/jobs/current", "getCurrentOcrJob", "当前 OCR 任务", compat.OcrJobCurrent)
+	compatGet(s, secured, "/api/tools/website-opportunities", "listWebsiteOpportunities", "网站商机", compat.WebsiteOpportunities)
+	compatGet(s, secured, "/api/prospect-list/assignees", "listProspectAssignees", "公海负责人", compat.ProspectAssignees)
+	compatGet(s, secured, "/api/tools/ai-config", "getAiConfig", "AI 配置", compat.AiConfig)
+	compatGet(s, secured, "/api/problems", "listProblems", "问题列表", compat.Problems)
+	compatGet(s, secured, "/api/memos", "listMemos", "备忘列表", compat.Memos)
+	compatGet(s, secured, "/api/plan-tasks", "listPlanTasks", "计划任务", compat.PlanTasks)
+	compatGet(s, secured, "/api/plan-templates", "listPlanTemplates", "计划模板", compat.PlanTemplates)
+	compatGet(s, secured, "/api/competitors", "listCompetitors", "竞争对手", compat.Competitors)
+	compatGet(s, secured, "/api/peers", "listPeers", "同行池", compat.Peers)
+	compatGet(s, secured, "/api/case-studies", "listCaseStudies", "案例", compat.CaseStudies)
+	compatGet(s, secured, "/api/commission/products", "listCommissionProducts", "提成产品", compat.CommissionProducts)
+	compatGet(s, secured, "/api/commission/sales-records", "listCommissionSalesRecords", "提成销售记录", compat.CommissionSalesRecords)
+	compatGet(s, secured, "/api/commission/calculations", "listCommissionCalculations", "提成计算", compat.CommissionCalculations)
+	compatGet(s, secured, "/api/tools/products", "listProducts", "产品列表", compat.ToolsProducts)
+	compatGet(s, secured, "/api/tools/shipments", "listShipments", "发货列表", compat.ToolsShipments)
 }
 
 // doc 是一条路由的通用文档选项。
@@ -251,6 +293,18 @@ func doc(operationID, summary, tag string) []fuego.RouteOption {
 		fuego.OptionTags(tag),
 		fuego.OptionSummary(summary),
 	}
+}
+
+// compatGet 注册一条兼容层 GET 路由。
+//
+// 用泛型而不是把 handler 统一写成 (any, error)：Fuego 的响应 schema 由返回类型生成，
+// 统一成 any 会让文档里 29 个端点共用一份空 schema。fn 的具体返回类型由各 handler 决定，
+// 这里只负责拼上 doc 与 secured 两组选项。
+func compatGet[T any](
+	s *fuego.Server, secured []fuego.RouteOption,
+	path, operationID, summary string, fn func(fuego.ContextNoBody) (T, error),
+) {
+	fuego.Get(s, path, fn, slices.Concat(doc(operationID, summary, "compat"), secured)...)
 }
 
 // errorResponses 为指定的状态码声明失败响应。
@@ -275,23 +329,26 @@ func errorResponses(codes ...int) []fuego.RouteOption {
 // errorSchemaName 是失败响应共用的 schema 组件名。
 const errorSchemaName = "ErrorBody"
 
-// errorResponseDescriptions 是各失败状态码在文档里的口径，与 pkg/errs 的码表一致。
+// errorResponseDescriptions 是各失败状态码在文档里的口径。
+//
+// 与 pkg/errs / pkg/response 一致：错误体只有 {message, code?}，code 是可选的字符串
+// （如 INVALID_CREDENTIALS、TEAM_EXPIRED），大多数失败只有 message。
 var errorResponseDescriptions = map[int]string{
-	http.StatusBadRequest:            "参数错误（code 40001）：绑定失败或业务校验不通过",
-	http.StatusUnauthorized:          "未登录或登录态失效（code 40101）",
-	http.StatusForbidden:             "已登录但无权限（code 40301）",
-	http.StatusNotFound:              "资源不存在（code 40401）",
-	http.StatusConflict:              "唯一约束 / 乐观锁命中 0 行 / 状态不允许（code 40901）",
-	http.StatusTooManyRequests:       "请求过于频繁（code 42901），同一个 IP 的登录尝试超过阈值",
-	http.StatusRequestEntityTooLarge: "请求体过大（code 40001）",
-	http.StatusInternalServerError:   "服务器内部错误（code 50001），真实原因只进日志",
-	http.StatusGatewayTimeout:        "请求处理超时（code 50401）",
+	http.StatusBadRequest:            "参数错误：绑定失败或业务校验不通过",
+	http.StatusUnauthorized:          "未登录或登录态失效（code 可能为 TEAM_EXPIRED / INVALID_CREDENTIALS）",
+	http.StatusForbidden:             "已登录但无权限，或 CSRF 校验失败",
+	http.StatusNotFound:              "资源不存在",
+	http.StatusConflict:              "唯一约束 / 乐观锁命中 0 行 / 状态不允许",
+	http.StatusTooManyRequests:       "请求过于频繁，同一个 IP 的登录尝试超过阈值",
+	http.StatusRequestEntityTooLarge: "请求体过大",
+	http.StatusInternalServerError:   "服务器内部错误，真实原因只进日志",
+	http.StatusGatewayTimeout:        "请求处理超时",
 }
 
-// sanitizeErrorResponses 把文档里所有失败响应的模型换成统一信封。
+// sanitizeErrorResponses 把文档里所有失败响应的模型换成错误体 {message, code}。
 //
 // Fuego 默认给 400 与 500 挂的是它自己的 {title,status,detail}，而本服务实际返回
-// {code,message,request_id}。不改的话文档比没有文档更误导人——照着写的前端会读错字段。
+// {message, code?}（见 pkg/response.ErrorBody）。不改的话文档比没有文档更误导人。
 func sanitizeErrorResponses(spec *openapi3.T) {
 	if spec == nil || spec.Components == nil {
 		return
@@ -303,10 +360,9 @@ func sanitizeErrorResponses(spec *openapi3.T) {
 	// 无条件覆盖：OptionAddResponse 已经从 response.ErrorBody 生成过一份同名 schema，
 	// 但那份没有字段说明；留着它等于把文档里最需要解释的两个字段写成一串类型名。
 	spec.Components.Schemas[errorSchemaName] = &openapi3.SchemaRef{Value: openapi3.NewObjectSchema().
-		WithProperty("code", described(openapi3.NewIntegerSchema(), "业务码，非 0 表示失败")).
 		WithProperty("message", described(openapi3.NewStringSchema(), "给人看的文案，可直接展示")).
-		WithProperty("request_id", described(openapi3.NewStringSchema(), "与响应头 X-Request-ID 一致")).
-		WithRequired([]string{"code", "message"})}
+		WithProperty("code", described(openapi3.NewStringSchema(), "可选的机器码，如 TEAM_EXPIRED")).
+		WithRequired([]string{"message"})}
 
 	// 用 $ref 而不是内联：43 处失败响应各写一份，等于把同一个结构复制 43 遍，
 	// 改一处字段就得改 43 处，而漏改的表现是文档里两种错误形状并存。

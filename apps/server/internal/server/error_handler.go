@@ -33,10 +33,10 @@ func errorHandler(_ context.Context, err error) error {
 	var withStatus fuego.ErrorWithStatus
 	if errors.As(err, &withStatus) {
 		mapped := errs.FromStatus(withStatus.StatusCode())
-		if mapped.Code.HTTPStatus() >= 500 {
+		if mapped.Status >= 500 {
 			// 5xx 要把原始错误挂回去：response.Fail 只对 5xx 记日志，
 			// 丢掉 cause 就等于丢掉唯一能定位问题的信息。
-			return errs.Wrap(err, mapped.Code, mapped.Msg)
+			return errs.Wrap(err, mapped.Status, mapped.Msg)
 		}
 		return mapped
 	}

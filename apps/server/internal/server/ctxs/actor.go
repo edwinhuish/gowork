@@ -18,26 +18,20 @@ type Principal struct {
 	Status    string
 	TokenID   string
 	ExpiresAt time.Time
+
+	// RawToken 是本次请求携带的原始 JWT，供 Auth 中间件在 CSRF 校验失败时
+	// 重新写回 gj_session（见 middleware/auth.go）。不对外暴露。
+	RawToken string
+
+	// User 是完整的对外用户形状（publicUser + IAM 三字段），由鉴权链路装配。
+	// handler 直接拿来返回，不再各自拼装字段。
+	User *dto.UserResponse
 }
 
 // IsAdmin 报告当前身份是否为管理员。
 //
 // 判断本身在 pkg/role：这里只要一个答案，不想因此认识 ORM。
 func (p *Principal) IsAdmin() bool { return role.SeesAllData(p.Role) }
-
-// Info 把身份转成对外的账号信息，`GET /auth/profile` 直接返回它。
-//
-// 转换放在这里是为了让「账号信息长什么样」只有一份构造点：Profile 拿得到身份、
-// 拿不到账号模型，而登录响应走的是 model.User，两条来源的字段清单必须一致。
-func (p *Principal) Info() dto.UserInfo {
-	return dto.UserInfo{
-		ID:     p.UserID,
-		Name:   p.Name,
-		Email:  p.Email,
-		Role:   p.Role,
-		Status: p.Status,
-	}
-}
 
 type actorKey struct{}
 

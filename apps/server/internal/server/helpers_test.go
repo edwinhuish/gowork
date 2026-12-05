@@ -148,18 +148,18 @@ func newTestServer(t *testing.T) *httptest.Server {
 func login(t *testing.T, srv *httptest.Server, email, password string) (string, string) {
 	t.Helper()
 
-	status, _, doc := call(t, srv, http.MethodPost, "/api/v1/auth/login",
+	status, _, doc := call(t, srv, http.MethodPost, "/api/auth/login",
 		fmt.Sprintf(`{"email":%q,"password":%q}`, email, password), "")
 	if status != http.StatusOK {
 		t.Fatalf("登录 %s 的状态码 = %d，期望 200（响应 %v）", email, status, doc)
 	}
 
-	data, _ := doc["data"].(map[string]any)
-	token, _ := data["token"].(string)
+	// 裸 JSON：token 与 user 直接在顶层，没有 data 信封。
+	token, _ := doc["token"].(string)
 	if token == "" {
 		t.Fatalf("登录 %s 没有拿到 token", email)
 	}
-	user, _ := data["user"].(map[string]any)
+	user, _ := doc["user"].(map[string]any)
 	id, _ := user["id"].(string)
 	return token, id
 }

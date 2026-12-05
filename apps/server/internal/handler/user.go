@@ -17,7 +17,14 @@ func NewUserHandler(users service.UserService) *UserHandler {
 	return &UserHandler{users: users}
 }
 
-// List 处理 GET /users。路由上已挂了鉴权与 RequireAdmin，越权由中间件拦住。
-func (h *UserHandler) List(c fuego.ContextNoBody) ([]dto.UserItem, error) {
-	return h.users.List(c.Request().Context())
+// List 处理 GET /api/users。路由上已挂了鉴权，返回 accountUser 列表。
+func (h *UserHandler) List(c fuego.ContextNoBody) ([]dto.AccountUser, error) {
+	accounts, err := h.users.ListAccounts(c.Request().Context())
+	if err != nil {
+		return nil, err
+	}
+	if accounts == nil {
+		return []dto.AccountUser{}, nil
+	}
+	return accounts, nil
 }

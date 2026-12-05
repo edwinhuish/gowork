@@ -4,12 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,48 +23,50 @@ import (
 	"example.com/app/internal/server/ctxs"
 )
 
+// 会话与登录失败的缓存键。
 const (
 	sessionKeyPrefix = "session:"
 	loginFailPrefix  = "login_fail:"
-	// loginFailWindow 是登录失败计数的滑动窗口。
-	loginFailWindow = 15 * time.Minute
-	// loginFailResetAttempts 是登录成功后清理失败计数的尝试次数（含首次）。
-	loginFailResetAttempts = 2
+)
 
-	// scrypt 参数与既有系统一致（Node 的 crypto.scrypt 默认值），
-	// 派生长度也一致：否则同一份存量摘要在这里校验不过。
-	scryptN       = 16384
-	scryptR       = 8
-	scryptP       = 1
-	scryptKeyLen  = 64
-	scryptSaltLen = 16
-	// scryptPrefix 是摘要的前缀，用于识别「新格式」还是「旧 sha256 格式」。
+// 登录失败计数与锁定窗口。
+const (
+	loginFailWindow        = 15 * time.Minute
+	loginFailResetAttempts = 2
+)
+
+// scrypt 参数。
+const (
+	scryptN      = 1 << 14
+	scryptR      = 8
+	scryptP      = 1
+	scryptKeyLen = 32
 	scryptPrefix = "scrypt$"
 )
 
-// errLoginTooManyFails 是「猜错太多次」的统一出口。
+// JWT 签发参数，与 GoodJob 的 auth.ts 一致。
+const (
+	TokenIssuer   = "goodjob-crm"
+	TokenAudience = "goodjob-crm-web"
+)
+
+// errInvalidCredentials 是登录失败（账号不存在 / 密码错误 / 账号停用）的统一错误。
 //
-// 已知账号与不存在的账号必须回同一句：否则连续尝试几下就能从
-// 「403 过多」与「401 密码错误」的差别里看出账号是否存在。
-var errLoginTooManyFails = errs.New(errs.CodeForbidden, "登录失败次数过多，请 15 分钟后再试")
+// 不区分「无此账号」和「密码错」：两者都回同一句文案与同一个机器码，避免成为账号探测接口。
+var errInvalidCredentials = errs.New(401, "邮箱或密码错误").WithCode(errs.CodeInvalidCredentials)
 
-// errBadCredentials 是账号不存在与密码错误的统一文案，避免账号枚举。
-var errBadCredentials = errs.New(errs.CodeUnauthorized, "邮箱或密码错误")
+// errTeamExpired 是账号过有效期的错误；前端按 code=TEAM_EXPIRED 给出续期提示。
+var errTeamExpired = errs.New(401, "账号已过有效期，请联系管理员续期").WithCode(errs.CodeTeamExpired)
 
-// dummyHashPassword 是「账号不存在」时假装要校验的那个密码。
-const dummyHashPassword = "timing-equalizer"
-
-// AuthConfig 是鉴权相关的可调参数。
+// AuthConfig 是鉴权配置。
 type AuthConfig struct {
-	// Secret 是 JWT 签名密钥，生产必须从环境变量注入。
 	Secret string
-	// Expire 是令牌有效期。
 	Expire time.Duration
-	// MaxLoginFail 是触发锁定的连续失败次数，<=0 时取 5。
+	// MaxLoginFail 是连续登录失败多少次后锁定（0 表示取默认 2）。
 	MaxLoginFail int
 }
 
-// AuthService 定义登录、登出、令牌校验。
+// AuthService 是登录、登出与会话校验的入口。
 type AuthService interface {
 	Login(ctx context.Context, req dto.LoginRequest) (*dto.LoginResponse, error)
 	Logout(ctx context.Context, tokenID string) error
@@ -72,159 +74,139 @@ type AuthService interface {
 	HashPassword(plain string) (string, error)
 }
 
-// AuthOption 是鉴权服务的可选依赖。
-type AuthOption = Option[authService]
+// AuthOption 是构造 AuthService 的可选项。
+type AuthOption func(*authService)
 
-// WithAuthLogger 注入 logger。
-func WithAuthLogger(l *slog.Logger) AuthOption {
-	return func(s *authService) { s.log = l }
+// WithAuthLogger 注入日志器（会话缓存异常等场景需要记日志）。
+func WithAuthLogger(log *slog.Logger) AuthOption {
+	return func(s *authService) { s.log = log }
+}
+
+// WithIam 注入 IAM 快照服务。给定时每次 Verify 都会刷新权限快照。
+func WithIam(iam IamService) AuthOption {
+	return func(s *authService) { s.iam = iam }
 }
 
 type authService struct {
 	users    repository.UserRepository
 	sessions cache.Cache
+	iam      IamService
 	cfg      AuthConfig
 	log      *slog.Logger
-	// dummyHash 见 buildDummyHash；构造时算一次，热路径只读。
+	// dummyHash 用于「账号不存在」时仍跑一次密码校验，抹平响应时间差。
 	dummyHash string
 }
 
 // NewAuthService 构造鉴权服务。
-func NewAuthService(
-	users repository.UserRepository, sessions cache.Cache, cfg AuthConfig, opts ...AuthOption,
-) AuthService {
-	if cfg.Expire <= 0 {
-		cfg.Expire = 24 * time.Hour
-	}
+func NewAuthService(users repository.UserRepository, sessions cache.Cache, cfg AuthConfig, opts ...AuthOption) AuthService {
 	if cfg.MaxLoginFail <= 0 {
-		cfg.MaxLoginFail = 5
+		cfg.MaxLoginFail = loginFailResetAttempts
 	}
-
-	s := &authService{users: users, sessions: sessions, cfg: cfg, log: slog.Default()}
+	s := &authService{
+		users:    users,
+		sessions: sessions,
+		cfg:      cfg,
+		log:      slog.Default(),
+	}
 	for _, opt := range opts {
 		opt(s)
 	}
-	// 放在 opts 之后：生成失败的日志要落在调用方注入的 logger 上，而不是 slog.Default()。
-	s.dummyHash = s.buildDummyHash()
+	// 启动时算一个 dummy hash，避免每次登录都为不存在的账号现算。
+	h, err := s.HashPassword("dummy-password-for-timing")
+	if err != nil {
+		h = ""
+	}
+	s.dummyHash = h
 	return s
 }
 
-// buildDummyHash 生成「账号不存在」时也要消耗的那次摘要比对用的值。
-//
-// 少了它，两条失败路径的耗时差一个数量级（scrypt 约几十毫秒，查不到账号几乎立即
-// 返回），任何人都能按响应时间把邮箱枚举出来——文案统一了、时间没统一，等于白做。
-//
-// 生成失败不阻塞启动，但必须留 error 级日志：这是「文案统一了、时间没统一」唯一
-// 的外部信号，静默返回空串的结果是枚举通道重新打开而没人知道。
-func (s *authService) buildDummyHash() string {
-	h, err := hashPassword(dummyHashPassword)
-	if err != nil {
-		s.log.Error("生成时序对齐用的密码摘要失败，账号不存在时的响应会明显更快，邮箱可被枚举",
-			"err", err)
-		return ""
-	}
-	return h
+// tokenClaims 是 JWT 载荷。字段名与 GoodJob 对齐：sub=用户 ID、ver=授权版本、jti=会话 ID。
+type tokenClaims struct {
+	AuthVersion int `json:"ver"`
+	jwt.RegisteredClaims
 }
 
-func (s *authService) HashPassword(plain string) (string, error) {
-	h, err := hashPassword(plain)
-	if err != nil {
-		return "", fmt.Errorf("生成密码摘要: %w", err)
-	}
-	return h, nil
-}
-
-// Login 校验账号密码并签发令牌，同时把会话写进缓存（登出即失效）。
-//
-// 锁定在比对密码之前判：失败次数到上限就直接 403，不再继续尝试。
-//
-// 代价是任何人都能用 5 次错误把某个账号挡在门外。这是有意选择的取舍：要抗
-// 分布式爆破应该在入口按 IP 限流，而不是靠放宽这里的判断（那样等于没有锁定）。
+// Login 校验凭据并签发会话。
 func (s *authService) Login(ctx context.Context, req dto.LoginRequest) (*dto.LoginResponse, error) {
 	email := strings.ToLower(strings.TrimSpace(req.Email))
-	failKey := loginFailPrefix + email
-
-	if locked(ctx, s.sessions, failKey, s.cfg.MaxLoginFail) {
-		return nil, errLoginTooManyFails
+	if locked, err := s.isLocked(ctx, email); err != nil {
+		// 缓存不可用不该让人无法登录：记日志并按未锁定处理。
+		s.log.Warn("查询登录锁定状态失败，按未锁定处理", "email", email, "err", err)
+	} else if locked {
+		return nil, errs.New(429, "登录尝试过于频繁，请稍后再试")
 	}
 
 	user, err := s.users.FindByEmail(ctx, email)
 	if err != nil {
-		if !errors.Is(err, errs.ErrNotFound) {
-			// 把「库挂了」折成「密码错」会让一次 500 变成满屏 401，运维只能看到
-			// 一片登录失败，排查方向直接跑偏。
-			return nil, errs.Wrap(err, errs.CodeInternal, "查询账号失败")
+		if errors.Is(err, errs.ErrNotFound) {
+			// 账号不存在也跑一次 scrypt，避免靠响应时间探测账号是否存在。
+			_, _ = s.verifyPassword(req.Password, s.dummyHash)
+			s.recordFail(ctx, email)
+			return nil, errInvalidCredentials
 		}
-		// 账号不存在也走一次摘要比对，把两条失败路径的耗时拉平（见 buildDummyHash）。
-		_, _ = verifyPassword(s.dummyHash, req.Password)
-		s.markLoginFail(ctx, failKey)
-		return nil, errBadCredentials
-	}
-	ok, err := verifyPassword(user.PasswordHash, req.Password)
-	if err != nil {
-		return nil, errs.Wrap(err, errs.CodeInternal, "校验密码失败")
-	}
-	if !ok {
-		n := s.markLoginFail(ctx, failKey)
-		if n >= int64(s.cfg.MaxLoginFail) {
-			return nil, errLoginTooManyFails
-		}
-		return nil, errBadCredentials
+		return nil, err
 	}
 
-	// 状态与有效期判断放在密码校验之后：放在前面的话，手里没有正确密码的人也能
-	// 靠「账号已被停用」这句文案确认某个邮箱存在。
-	if !user.IsActive() {
-		return nil, errs.New(errs.CodeForbidden, "账号已被停用")
+	if !s.verifyPasswordOK(req.Password, user.PasswordHash) {
+		s.recordFail(ctx, email)
+		return nil, errInvalidCredentials
 	}
-	now := time.Now()
-	if user.IsExpired(now) {
-		return nil, errs.New(errs.CodeForbidden, "账号已过期，请联系管理员")
+
+	if !user.IsActive() {
+		// 停用与密码错回同一个错误：既不暴露「这个账号存在但被停用」，
+		// 也不给出「换个密码就能进」的错觉。
+		return nil, errInvalidCredentials
+	}
+	if user.IsExpired(time.Now()) {
+		return nil, errTeamExpired
 	}
 
 	tokenID, err := newTokenID()
 	if err != nil {
-		return nil, errs.Wrap(err, errs.CodeInternal, "生成会话标识失败")
+		return nil, fmt.Errorf("生成会话标识: %w", err)
 	}
 
-	expireAt := now.Add(s.cfg.Expire)
+	now := time.Now()
+	expiresAt := now.Add(s.cfg.Expire)
 	claims := tokenClaims{
-		UserID:      user.ID,
-		Name:        user.Name,
-		Email:       user.Email,
-		Role:        user.Role,
 		AuthVersion: user.AuthVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ID:        tokenID,
+			Issuer:    TokenIssuer,
+			Audience:  jwt.ClaimStrings{TokenAudience},
 			Subject:   user.ID,
+			ID:        tokenID,
 			IssuedAt:  jwt.NewNumericDate(now),
-			NotBefore: jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(expireAt),
+			ExpiresAt: jwt.NewNumericDate(expiresAt),
 		},
 	}
 
-	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(s.cfg.Secret))
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(s.cfg.Secret))
 	if err != nil {
-		return nil, errs.Wrap(err, errs.CodeInternal, "签发令牌失败")
+		return nil, fmt.Errorf("签发令牌: %w", err)
 	}
 
-	// 会话落缓存：签名有效还不够，登出后要能立刻失效。
+	// 会话缓存保留「这次令牌对应的用户」，登出时按 jti 失效。
 	if err := s.sessions.Set(ctx, sessionKeyPrefix+tokenID, user.ID, s.cfg.Expire); err != nil {
-		return nil, errs.Wrap(err, errs.CodeInternal, "写入会话失败")
+		return nil, fmt.Errorf("保存会话: %w", err)
 	}
-	s.resetLoginFail(ctx, failKey)
+	s.resetFail(ctx, email)
 
-	s.log.Info("用户登录", "user_id", user.ID, "email", user.Email)
+	csrf, err := newCSRFToken()
+	if err != nil {
+		return nil, fmt.Errorf("生成 CSRF 令牌: %w", err)
+	}
 
-	info := toUserInfo(user)
-	return &dto.LoginResponse{
-		Token:     signed,
-		ExpiresAt: expireAt.Unix(),
-		User:      &info,
-	}, nil
+	resp := &dto.LoginResponse{
+		Token:     token,
+		CSRFToken: csrf,
+		User:      toUserResponse(user),
+	}
+	// 登录时也把 IAM 三字段带进 user：前端登录后可能直接用返回值渲染。
+	s.attachIam(ctx, resp.User)
+	return resp, nil
 }
 
-// Logout 删除会话，令牌立即失效。
+// Logout 按会话 ID 使其失效。
 func (s *authService) Logout(ctx context.Context, tokenID string) error {
 	if tokenID == "" {
 		return nil
@@ -232,141 +214,179 @@ func (s *authService) Logout(ctx context.Context, tokenID string) error {
 	return s.sessions.Del(ctx, sessionKeyPrefix+tokenID)
 }
 
-// Verify 校验令牌签名、会话存在性与账号当前状态，返回去掉了敏感字段的身份。
-//
-// 身份字段（角色、状态）以数据库为准而不是令牌自述：令牌在有效期内不会变，
-// 而账号可能刚被停用、刚被降级。只在令牌里取角色，等于把「改权限」变成
-// 「等有效期自然生效」。
+// Verify 校验令牌并返回身份。它同时负责把 IAM 快照填进 Principal.User。
 func (s *authService) Verify(ctx context.Context, token string) (*ctxs.Principal, error) {
-	var claims tokenClaims
-	parsed, err := jwt.ParseWithClaims(token, &claims, func(t *jwt.Token) (any, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("不支持的签名算法: %v", t.Header["alg"])
-		}
+	claims := &tokenClaims{}
+	parsed, err := jwt.ParseWithClaims(token, claims, func(t *jwt.Token) (any, error) {
 		return []byte(s.cfg.Secret), nil
 	},
-		// 默认只校验「算法族」，HS256/HS384/HS512 都能过；这里钉死签发时用的那一个。
 		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
-		// 没有 exp 的令牌在 v5 里默认不过期，等于一把永久钥匙。
+		jwt.WithIssuer(TokenIssuer),
+		jwt.WithAudience(TokenAudience),
 		jwt.WithExpirationRequired(),
-		jwt.WithIssuedAt(),
 	)
 	if err != nil {
+		// 令牌过期单独一句文案：用户看到「账号已过有效期」才会去联系管理员续期。
 		if errors.Is(err, jwt.ErrTokenExpired) {
-			return nil, errs.ErrUnauthorized.WithMsg("登录已过期，请重新登录")
+			return nil, errTeamExpired
 		}
 		return nil, errs.ErrUnauthorized
 	}
-	if !parsed.Valid || claims.ID == "" || claims.UserID == "" {
+	if !parsed.Valid {
+		return nil, errs.ErrUnauthorized
+	}
+	if claims.ID == "" || claims.Subject == "" {
 		return nil, errs.ErrUnauthorized
 	}
 
-	sessionUserID, err := s.sessions.Get(ctx, sessionKeyPrefix+claims.ID)
-	if err != nil {
-		if errors.Is(err, cache.ErrMiss) {
-			return nil, errs.ErrUnauthorized
-		}
-		return nil, errs.Wrap(err, errs.CodeInternal, "校验会话失败")
-	}
-	// 会话里记的是签发时的账号 id：必须与令牌自述一致，否则「拿着 A 的令牌
-	// 配上 B 的会话」这种拼装也能通过。
-	if sessionUserID != claims.UserID {
+	// 会话缓存必须命中：登出后即使令牌还没过期也不再有会话。
+	uid, err := s.sessions.Get(ctx, sessionKeyPrefix+claims.ID)
+	if err != nil || uid == "" || uid != claims.Subject {
 		return nil, errs.ErrUnauthorized
 	}
 
-	user, err := s.users.FindByID(ctx, claims.UserID)
+	user, err := s.users.FindByID(ctx, claims.Subject)
 	if err != nil {
 		if errors.Is(err, errs.ErrNotFound) {
-			// 账号被删除后令牌立即失效，不必等它过期。
 			return nil, errs.ErrUnauthorized
 		}
-		return nil, errs.Wrap(err, errs.CodeInternal, "校验账号状态失败")
+		return nil, err
 	}
 	if !user.IsActive() {
-		return nil, errs.New(errs.CodeForbidden, "账号已被停用")
+		return nil, errs.ErrUnauthorized
+	}
+	if user.AuthVersion != claims.AuthVersion {
+		return nil, errs.ErrUnauthorized
 	}
 	if user.IsExpired(time.Now()) {
-		return nil, errs.New(errs.CodeForbidden, "账号已过期，请联系管理员")
-	}
-	// 改密会自增 auth_version：旧令牌在这一步失效，不必等它自然过期。
-	if claims.AuthVersion != user.AuthVersion {
-		return nil, errs.ErrUnauthorized.WithMsg("登录状态已失效，请重新登录")
+		return nil, errTeamExpired
 	}
 
-	p := &ctxs.Principal{
-		UserID:  user.ID,
-		Name:    user.Name,
-		Email:   user.Email,
-		Role:    user.Role,
-		Status:  user.Status,
-		TokenID: claims.ID,
+	principal := &ctxs.Principal{
+		UserID:    user.ID,
+		Name:      user.Name,
+		Email:     user.Email,
+		Role:      user.Role,
+		Status:    user.Status,
+		TokenID:   claims.ID,
+		ExpiresAt: claims.ExpiresAt.Time,
+		User:      toUserResponse(user),
 	}
-	if claims.ExpiresAt != nil {
-		p.ExpiresAt = claims.ExpiresAt.Time
-	}
-	return p, nil
+	s.attachIam(ctx, principal.User)
+	return principal, nil
 }
 
-// markLoginFail 记一次失败并返回累计次数（读不出累计值时返回 0）。
-func (s *authService) markLoginFail(ctx context.Context, key string) int64 {
-	n, err := s.sessions.Incr(ctx, key, loginFailWindow)
+// attachIam 在 UserResponse 上填 IAM 三字段。拉快照失败只降级（字段留空 + 记日志），
+// 不阻断登录 —— 前端 loadIamCapabilities 本身也有失败兜底。
+func (s *authService) attachIam(ctx context.Context, u *dto.UserResponse) {
+	if s.iam == nil || u == nil {
+		return
+	}
+	snap, err := s.iam.Snapshot(ctx, u.ID, u.Role)
 	if err != nil {
-		s.log.Warn("记录登录失败次数出错", "key", key, "err", err)
-		return 0
+		s.log.Warn("加载 IAM 能力快照失败，用户权限字段留空", "userId", u.ID, "err", err)
+		return
 	}
-	return n
+	u.IamRoleNames = snap.RoleNames
+	u.IamSource = snap.Source
+	u.IamPermissions = snap.Permissions
 }
 
-// resetLoginFail 清掉失败计数。清不掉不当成登录失败：令牌已经签出、会话已经落库，
-// 为了一次缓存删除把「登录成功」翻成 500，用户只会再试一次，问题反而更糟。
-//
-// 但也不能静默吞掉。这一步失败的可见症状是「密码明明对了，可能立刻又被告知失败
-// 次数过多」——用户无从解释，运维在日志里也找不到线索，只能等窗口自然过期。
-// 所以重试一次（缓存抖动多为瞬时），仍失败就打一条 warn，带上 key 与错误。
-func (s *authService) resetLoginFail(ctx context.Context, key string) {
-	var err error
-	for attempt := 0; attempt < loginFailResetAttempts; attempt++ {
-		if err = s.sessions.Del(ctx, key); err == nil {
-			return
-		}
+// HashPassword 生成 scrypt 密码哈希，带前缀便于将来换算法。
+func (s *authService) HashPassword(plain string) (string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", fmt.Errorf("生成盐: %w", err)
 	}
-	s.log.Warn("清理登录失败计数失败，该账号可能在窗口期内被误锁",
-		"key", key, "attempts", loginFailResetAttempts, "err", err)
-}
-
-// locked 报告该账号是否已经用完猜密码的次数。缓存读失败时不锁定：
-// 缓存抖动不该把所有人挡在门外。
-func locked(ctx context.Context, c cache.Cache, key string, maxFail int) bool {
-	v, err := c.Get(ctx, key)
+	key, err := scrypt.Key([]byte(plain), salt, scryptN, scryptR, scryptP, scryptKeyLen)
 	if err != nil {
+		return "", fmt.Errorf("scrypt: %w", err)
+	}
+	return scryptPrefix + hex.EncodeToString(salt) + "$" + hex.EncodeToString(key), nil
+}
+
+// verifyPasswordOK 比对明文与存储的哈希；兼容旧的 sha256 哈希。
+func (s *authService) verifyPasswordOK(plain, stored string) bool {
+	if stored == "" {
 		return false
 	}
-	n, err := parseInt64(v)
+	if strings.HasPrefix(stored, scryptPrefix) {
+		ok, err := s.verifyPassword(plain, stored)
+		return err == nil && ok
+	}
+	// 兼容历史 sha256（无前缀）。
+	sum := sha256.Sum256([]byte(plain))
+	return hex.EncodeToString(sum[:]) == stored
+}
+
+// verifyPassword 比对 scrypt 哈希。
+func (s *authService) verifyPassword(plain, stored string) (bool, error) {
+	if !strings.HasPrefix(stored, scryptPrefix) {
+		return false, errors.New("哈希格式不匹配")
+	}
+	parts := strings.SplitN(strings.TrimPrefix(stored, scryptPrefix), "$", 2)
+	if len(parts) != 2 {
+		return false, errors.New("哈希格式不匹配")
+	}
+	salt, err := hex.DecodeString(parts[0])
 	if err != nil {
-		return false
+		return false, err
 	}
-	return n >= int64(maxFail)
-}
-
-// parseInt64 只用于解析缓存里的失败计数，空值或脏值一律按 0 处理。
-func parseInt64(s string) (int64, error) {
-	var n int64
-	if s == "" {
-		return 0, nil
+	want, err := hex.DecodeString(parts[1])
+	if err != nil {
+		return false, err
 	}
-	_, err := fmt.Sscanf(s, "%d", &n)
-	return n, err
+	got, err := scrypt.Key([]byte(plain), salt, scryptN, scryptR, scryptP, len(want))
+	if err != nil {
+		return false, err
+	}
+	if len(got) != len(want) {
+		return false, nil
+	}
+	// 常数时间比较。
+	var diff byte
+	for i := range got {
+		diff |= got[i] ^ want[i]
+	}
+	return diff == 0, nil
 }
 
-type tokenClaims struct {
-	UserID      string `json:"uid"`
-	Name        string `json:"name"`
-	Email       string `json:"email"`
-	Role        string `json:"role"`
-	AuthVersion int    `json:"ver"`
-	jwt.RegisteredClaims
+// isLocked 报告该邮箱是否因连续失败被锁定。
+func (s *authService) isLocked(ctx context.Context, email string) (bool, error) {
+	v, err := s.sessions.Get(ctx, loginFailPrefix+email)
+	if err != nil || v == "" {
+		return false, err
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return false, nil
+	}
+	return n >= s.cfg.MaxLoginFail, nil
 }
 
+func (s *authService) recordFail(ctx context.Context, email string) {
+	n, _ := s.sessions.Get(ctx, loginFailPrefix+email)
+	count := 0
+	if n != "" {
+		count, _ = strconv.Atoi(n)
+	}
+	count++
+	_ = s.sessions.Set(ctx, loginFailPrefix+email, strconv.Itoa(count), loginFailWindow)
+}
+
+// resetFail 清理失败计数。登录成功后这一步失败不推翻登录（令牌已签出），
+// 先重试一次，仍失败再记一条 warn：那条日志意味着该账号可能在窗口期内被误锁。
+func (s *authService) resetFail(ctx context.Context, email string) {
+	key := loginFailPrefix + email
+	if err := s.sessions.Del(ctx, key); err == nil {
+		return
+	}
+	if err := s.sessions.Del(ctx, key); err != nil {
+		s.log.Warn("清理登录失败计数失败，账号可能在窗口期内被误锁", "email", email, "err", err)
+	}
+}
+
+// newTokenID 生成 32 字节随机十六进制串作为会话 ID（jti）。
 func newTokenID() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -375,49 +395,11 @@ func newTokenID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// hashPassword 生成与既有系统同格式的摘要：scrypt$<salt base64url>$<hash base64url>。
-func hashPassword(plain string) (string, error) {
-	salt := make([]byte, scryptSaltLen)
-	if _, err := rand.Read(salt); err != nil {
-		return "", fmt.Errorf("生成盐: %w", err)
+// newCSRFToken 生成 base64url 的 32 字节随机串作为 CSRF 令牌，与 GoodJob createCsrfToken 一致。
+func newCSRFToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
 	}
-	derived, err := scrypt.Key([]byte(plain), salt, scryptN, scryptR, scryptP, scryptKeyLen)
-	if err != nil {
-		return "", fmt.Errorf("计算 scrypt 摘要: %w", err)
-	}
-	return scryptPrefix +
-		base64.RawURLEncoding.EncodeToString(salt) + "$" +
-		base64.RawURLEncoding.EncodeToString(derived), nil
-}
-
-// verifyPassword 校验摘要，兼容既有系统的两种格式：
-//
-//   - scrypt$salt$hash：正常路径，用同样的参数重算后做常数时间比较；
-//   - 其余（历史 sha256 摘要）：双方各取 sha256 后比较，等价于保留旧账号的登录能力。
-//
-// 与 Node 侧一致：坏格式返回 (false, nil)，只有计算过程出错才返回 error。
-func verifyPassword(stored, supplied string) (bool, error) {
-	if !strings.HasPrefix(stored, scryptPrefix) {
-		left := sha256.Sum256([]byte(stored))
-		right := sha256.Sum256([]byte(supplied))
-		return subtle.ConstantTimeCompare(left[:], right[:]) == 1, nil
-	}
-
-	parts := strings.Split(stored, "$")
-	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
-		return false, nil
-	}
-	salt, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return false, nil
-	}
-	expected, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || len(expected) == 0 {
-		return false, nil
-	}
-	actual, err := scrypt.Key([]byte(supplied), salt, scryptN, scryptR, scryptP, len(expected))
-	if err != nil {
-		return false, fmt.Errorf("计算 scrypt 摘要: %w", err)
-	}
-	return subtle.ConstantTimeCompare(actual, expected) == 1, nil
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }

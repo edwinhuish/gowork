@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -149,10 +150,10 @@ func signToken(t *testing.T, claims tokenClaims) string {
 
 func validClaims(userID string, tokenID string) tokenClaims {
 	return tokenClaims{
-		UserID:      userID,
-		Role:        role.Sales,
 		AuthVersion: 1,
 		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    TokenIssuer,
+			Audience:  jwt.ClaimStrings{TokenAudience},
 			ID:        tokenID,
 			Subject:   userID,
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -186,11 +187,12 @@ func TestVerifyRejectsTokenWithoutExpiry(t *testing.T) {
 	repo.add(enabledUser("7"))
 
 	claims := tokenClaims{
-		UserID:      "7",
-		Role:        role.Sales,
 		AuthVersion: 1,
 		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:   TokenIssuer,
+			Audience: jwt.ClaimStrings{TokenAudience},
 			ID:       "jti-no-exp",
+			Subject:  "7",
 			IssuedAt: jwt.NewNumericDate(time.Now()),
 		},
 	}
@@ -204,8 +206,8 @@ func TestVerifyRejectsTokenWithoutExpiry(t *testing.T) {
 	}
 }
 
-// TestVerifyExpiredTokenMessage 守住过期令牌单独一句文案：用户看到「登录已过期」
-// 才会去重新登录，看到「未登录」只会以为是自己没点登录。
+// TestVerifyExpiredTokenMessage 守住过期令牌单独一句文案：用户看到「账号已过有效期」
+// 才会去联系管理员续期，看到「登录状态已失效」只会以为是自己没点登录。
 func TestVerifyExpiredTokenMessage(t *testing.T) {
 	svc, repo, c := newAuthFixture()
 	repo.add(enabledUser("7"))
@@ -219,7 +221,7 @@ func TestVerifyExpiredTokenMessage(t *testing.T) {
 
 	_, err := svc.Verify(context.Background(), token)
 	e, ok := errs.From(err)
-	if !ok || e.Code != errs.CodeUnauthorized {
+	if !ok || e.StatusCode() != http.StatusUnauthorized {
 		t.Fatalf("err = %v，期望 401 业务错误", err)
 	}
 	if e.Msg == errs.ErrUnauthorized.Msg {
@@ -239,10 +241,9 @@ func TestVerifyRejectsDisabledUser(t *testing.T) {
 		t.Fatalf("写入会话: %v", err)
 	}
 
-	_, err := svc.Verify(context.Background(), token)
-	e, ok := errs.From(err)
-	if !ok || e.Code != errs.CodeForbidden {
-		t.Fatalf("err = %v，期望 403（账号已停用）", err)
+	// 停用账号对外与「登录态失效」同一个错误：前端据此回登录页。
+	if _, err := svc.Verify(context.Background(), token); !errors.Is(err, errs.ErrUnauthorized) {
+		t.Errorf("err = %v，期望 401（账号已停用）", err)
 	}
 }
 
@@ -263,7 +264,7 @@ func TestVerifyRejectsStaleAuthVersion(t *testing.T) {
 
 	if _, err := svc.Verify(context.Background(), token); err == nil {
 		t.Fatal("auth_version 已过期却通过了校验")
-	} else if e, ok := errs.From(err); !ok || e.Code != errs.CodeUnauthorized {
+	} else if !errors.Is(err, errs.ErrUnauthorized) {
 		t.Errorf("err = %v，期望 401（auth_version 已过期）", err)
 	}
 }
@@ -309,8 +310,8 @@ func TestLoginRejectsBeforePasswordCheck(t *testing.T) {
 	// 密码摘要是假的，只要代码真的去比对就会报「密码错误」而不是「次数过多」。
 	_, err := svc.Login(ctx, dto.LoginRequest{Email: u.Email, Password: "whatever123"})
 	e, ok := errs.From(err)
-	if !ok || e.Code != errs.CodeForbidden {
-		t.Fatalf("err = %v，期望 403（次数过多）", err)
+	if !ok || e.StatusCode() != http.StatusTooManyRequests {
+		t.Fatalf("err = %v，期望 429（次数过多）", err)
 	}
 }
 

@@ -2,9 +2,8 @@ package response_test
 
 // 本文件守住「哪一档错误透出文案、哪一档折叠」这条分界。
 //
-// 它值得单独测：折叠规则写在 Fail 里，调用方却在 service 与中间件两处，
-// 谁都可以很自然地写一句 errs.Wrap(err, CodeInternal, "查询账号失败")。
-// 这条用例就是那句写法的守门人——文案折了，码不能折。
+// 对外错误体只有 {message, code?}：4xx 透出原文案与可选机器码，5xx 折叠文案、
+// 但机器码不丢。它值得单独测：折叠规则写在 Fail 里，调用方却在 service 与中间件两处。
 
 import (
 	"encoding/json"
@@ -26,35 +25,38 @@ func TestFailMapsAndFolds(t *testing.T) {
 		name        string
 		err         error
 		wantStatus  int
-		wantCode    int
+		wantCode    string
 		wantMessage string
 	}{
 		{
 			name:        "业务 4xx 原样透出",
 			err:         errs.BadRequest("标题不能为空"),
 			wantStatus:  http.StatusBadRequest,
-			wantCode:    40001,
 			wantMessage: "标题不能为空",
 		},
 		{
+			name:        "带机器码的 401 透出 code",
+			err:         errs.ErrUnauthorized.WithCode(errs.CodeTeamExpired),
+			wantStatus:  http.StatusUnauthorized,
+			wantCode:    "TEAM_EXPIRED",
+			wantMessage: "登录状态已失效，请重新登录",
+		},
+		{
 			name:        "业务化的 500 折叠文案",
-			err:         errs.Wrap(errors.New("sql: no such column"), errs.CodeInternal, "查询账号失败"),
+			err:         errs.Wrap(errors.New("sql: no such column"), http.StatusInternalServerError, "查询账号失败"),
 			wantStatus:  http.StatusInternalServerError,
-			wantCode:    50001,
 			wantMessage: "服务器内部错误",
 		},
 		{
 			name:        "非业务错误折叠成 500",
 			err:         errors.New("panic: runtime error"),
 			wantStatus:  http.StatusInternalServerError,
-			wantCode:    50001,
 			wantMessage: "服务器内部错误",
 		},
 		{
 			name:        "超时是 504，文案保留动作提示",
 			err:         errs.ErrTimeout,
 			wantStatus:  http.StatusGatewayTimeout,
-			wantCode:    50401,
 			wantMessage: "请求处理超时，请稍后重试",
 		},
 	}
@@ -63,9 +65,8 @@ func TestFailMapsAndFolds(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			response.Fail(w, log, response.RequestInfo{
-				Method:    http.MethodGet,
-				Path:      "/api/v1/notes",
-				RequestID: "req-1",
+				Method: http.MethodGet,
+				Path:   "/api/notes",
 			}, c.err)
 
 			if w.Code != c.wantStatus {
@@ -77,13 +78,10 @@ func TestFailMapsAndFolds(t *testing.T) {
 				t.Fatalf("解析响应体 %q: %v", w.Body.String(), err)
 			}
 			if body.Code != c.wantCode {
-				t.Errorf("code = %d，期望 %d", body.Code, c.wantCode)
+				t.Errorf("code = %q，期望 %q", body.Code, c.wantCode)
 			}
 			if body.Message != c.wantMessage {
 				t.Errorf("message = %q，期望 %q", body.Message, c.wantMessage)
-			}
-			if body.RequestID != "req-1" {
-				t.Errorf("request_id = %q，期望原样带回", body.RequestID)
 			}
 		})
 	}

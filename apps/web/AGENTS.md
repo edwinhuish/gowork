@@ -25,16 +25,35 @@
 
 ## 取数与认证（契约要点）
 
-- 请求一律走 `modules/ui.ts` 的 `api<T>()`：`credentials: "same-origin"`；
-  非幂等请求从 `gj_csrf` cookie 读 CSRF token 写进 `x-csrf-token` 头；401 时清除
-  登录态回到登录页。
+这一段是本工程**实际消费**的接口形状，自包含；改动前端调用前先确认后端是否已提供该形状。
+
+- 请求一律走 `modules/ui.ts` 的 `api<T>()`：`credentials: "same-origin"`；非幂等请求
+  （非 `GET/HEAD/OPTIONS`）从 `gj_csrf` cookie 读 token 写进 `x-csrf-token` 头；响应非 2xx 时
+  抛出带 `code` / `status` / `retryAfter` 的 `Error`，401（登录接口本身除外）会清除
+  `localStorage` 登录态——前端不做任何 token 刷新。
 - 路径前缀是 **`/api`**（不是 `/api/v1`），dev 由 vite 代理到后端 `127.0.0.1:8080`。
-- 登录：`POST /api/auth/login`，入参 `{ email, password }`，响应
-  `{ user, mfaRequired, setupToken?, challengeId? }`；`mfaRequired=false` 直接进主界面。
-- 登录态存 `localStorage`（`storage.user`），权限快照来自 `GET /api/iam/capabilities`。
-- 后端实现进度（本文件与 `docs/contracts/api.md` 同步维护）：认证与 IAM 首屏已对齐；
-  dashboard / customers / leads 等业务端点后端尚未实现（返回 404 或空结构），
-  前端页面保持原样。
+- 成功响应是**裸 JSON**：接口对象直接是顶层，没有 `code/message/data` 信封；失败是
+  `{message, code?}`，`code` 为字符串机器码。
+- 登录：`POST /api/auth/login`，入参 `{ email, password }`，响应 `{ token, csrfToken, user }`；
+  `mfaRequired` 缺省即视为 false，直接 `completeLogin(user)`。后端同时下发 `gj_session`
+  （HttpOnly）与 `gj_csrf`（可读）两枚 cookie，前端只读 `gj_csrf`。
+- 登录态存 `localStorage`（`storage.user`）；`GET /api/auth/me` 返回 `{ user }` 用于校验/刷新；
+  权限快照来自 `GET /api/iam/capabilities`，取 `{ snapshot }` 的 `snapshot.source`
+  （`platform` 时进平台运营台，否则进业务首屏）。
+- 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
+  `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
+  `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、
+  `document-assets`、`wecom/messages`、`knowledge/assets`、`exams`、`tools/ocr/jobs/current`、
+  `tools/website-opportunities`、`prospect-list/assignees`、`tools/ai-config`、`problems`、
+  `memos`（含 `?trash=true`）、`plan-tasks`、`plan-templates`、`competitors`、`peers`、
+  `case-studies`、`commission/products`、`commission/sales-records`、`commission/calculations`。
+  任一端点失败都会让首屏整体失败——所以后端必须让它们全部返回 200 与合法空结构。
+- 账号目录：`GET /api/accounts` 返回 `{ accounts: user[] }`；当前账号资料是 `GET /api/profile`
+  返回 `{ user }`（比 `me` 多账号状态字段）。
+- 未实现端点（访问对应页面才会调用，不属于首屏）：`/api/accounts/*` 写操作、
+  `/api/profile/*`（改密 / 主题 / 邮箱绑定）、`/api/v1/*`（IAM 成员/角色/组织/审批）、
+  `/api/platform/v1/*`（平台运营台）。后端当前对这些返回 404，页面按自身错误提示兜底；
+  它们属于后续逐模块补齐的范围。
 
 ## 开发代理
 

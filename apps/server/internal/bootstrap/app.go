@@ -104,12 +104,19 @@ func New(cfg *config.Config, version string) (*App, error) {
 
 	userSvc := service.NewUserService(userRepo)
 
+	// IAM 快照：查平台身份 / 租户角色，查不到就退回按 users.role 推导的 legacy 兼容分支。
+	// repository 对缺表、缺数据都容错（返回 nil），所以不依赖既有库里一定有 IAM 表。
+	iamRepo := repository.NewIamRepository(db)
+	iamSvc := service.NewIamService(iamRepo)
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数：登录接口按 IP 分桶，计数与会话共享同一套存储，
 	// 切 redis 之后多实例也共用一份。
 	httpServer := server.New(cfg, log, authSvc, c, server.Handlers{
-		Auth: handler.NewAuthHandler(authSvc),
-		User: handler.NewUserHandler(userSvc),
+		Auth:   handler.NewAuthHandler(authSvc, userSvc, cfg),
+		User:   handler.NewUserHandler(userSvc),
+		Iam:    handler.NewIamHandler(iamSvc),
+		Compat: handler.NewCompatHandler(),
 	}, version)
 
 	app := &App{
