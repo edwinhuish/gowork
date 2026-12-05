@@ -438,6 +438,40 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
   `bootstrap.App.Tx`：接业务时把它当构造参数或选项传给需要多处落库的 service，
   仓储方法会自动加入同一个事务（它们从 ctx 取连接）。示例服务都是单表写入，所以启动路径上
   没有它的调用点——但它是**交出来的**，不是构造完就丢。
+- **写端点一律包事务，哪怕是单表**。形状固定：
+
+  ```go
+  func (s *xxxService) Create(ctx context.Context, actor *ctxs.Principal, req dto.XxxCreateRequest) (*dto.XxxItem, error) {
+      var out *dto.XxxItem
+      err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+          // 校验、取号、写主表、写关联表都在这里；return 的错误原样带出事务
+          item, err := s.repo.Create(ctx, ...)
+          if err != nil {
+              return err // *errs.Error 直接穿透，不要在这里换型或吞掉
+          }
+          out = item
+          return nil
+      })
+      if err != nil {
+          return nil, err
+      }
+      return out, nil
+  }
+  ```
+
+  两条硬约束：
+  1. **结果只能通过闭包外的变量带出**——事务函数返回 `error`，业务数据必须提前声明在闭包外，
+     否则只能塞进错误里带出去，那就是拿错误通道传值。
+  2. **错误不换型**：`errs.BadRequest/ErrNotFound/...` 在 `Transaction` 里原样返回，
+     `TxManager` 也原样抬出（它不吞错，见 `tx.go` 注释），handler 才能拿到正确状态码。
+     包装只用 `fmt.Errorf("...: %w", err)`，`errors.As` 仍能还原 `*errs.Error`。
+
+  单表格子为什么也包：以后加关联表或审计行时不用回头改事务边界，也不会出现「主表落了、
+  关联表忘了包」的半条数据。事务嵌套不会开第二层（见下一条），所以外层包过之后，
+  内层服务再调 `Transaction` 是安全的。
+- **跨仓储共用事务有专门的用例**：`internal/repository/tx_internal_test.go` 用两张真实表
+  （`users` + `todos`）验证「两个各自持连接的仓储，要么一起提交、要么一起回滚」。
+  新增仓储时照它写 `dbFor(ctx, r.db)`，漏掉的症状只在失败路径上出现，成功路径一切正常。
 
 ## 4. 新增一个模块的清单
 
@@ -501,7 +535,7 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 | 时间 | 一律 `time.Time`；「业务日期」存本地日历日的 UTC 零点——带时分秒会让「同一天」各自成一条，也容易在存成 UTC 后跨时区退到前一天 |
 | 分页 | 统一 `repository.Pagination` + `dto.PageResult`，参数归一化走 `PageQuery.Normalize` |
 | 乐观锁 | 更新时把 `updated_at` 放进 fields（键为 `repository.FieldUpdatedAt`），命中 0 行则 409 |
-| 事务 | 跨仓储写入用 `repository.TxManager.Transaction`（装配后是 `bootstrap.App.Tx`），仓储按 ctx 自动加入；回滚/提交/嵌套三条语义由 `internal/repository/tx_test.go` 钉住 |
+| 事务 | 跨仓储写入用 `repository.TxManager.Transaction`（装配后是 `bootstrap.App.Tx`），仓储按 ctx 自动加入；回滚/提交/嵌套三条语义由 `internal/repository/tx_test.go` 钉住，跨仓储共用事务由 `tx_internal_test.go` 钉住；写端点一律包事务（形状与两条硬约束见第 3 节） |
 | 多库支持 | 上层永远拿 `*gorm.DB`；驱动差异只在 `infra/database` 与 `pkg/dialect` 里消化 |
 
 「换存储不改代码」是这个工程的前提：`database.driver` 改成 `postgres` / `mysql` / `sqlite`，
