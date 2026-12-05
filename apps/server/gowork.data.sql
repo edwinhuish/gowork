@@ -304,11 +304,13 @@ UNLOCK TABLES;
 
 LOCK TABLES `exam_snapshots` WRITE;
 /*!40000 ALTER TABLE `exam_snapshots` DISABLE KEYS */;
+INSERT INTO `exam_snapshots` VALUES ('e1','[{\"id\": \"q1\", \"examId\": \"bank\", \"category\": \"产品知识\", \"stem\": \"客户要求 CE 证书时，销售应优先提供哪类资料？\", \"options\": [\"工厂营业执照\", \"对应产品型号的 CE 证书与测试报告\", \"产品宣传图\", \"海运提单\"], \"answerIndex\": 1, \"tags\": [\"认证\", \"CE\", \"资料\"], \"explanation\": \"认证类资料必须匹配客户询问的具体产品型号，避免发错证书造成信任损失。\", \"difficulty\": \"easy\", \"updatedAt\": \"2026-06-27T09:00:00.000Z\"}, {\"id\": \"q2\", \"examId\": \"bank\", \"category\": \"产品知识\", \"stem\": \"样品寄出后系统默认几天触发反馈提醒？\", \"options\": [\"1 天\", \"签收后 3 天\", \"30 天\", \"不提醒\"], \"answerIndex\": 1, \"tags\": [\"样品\", \"跟进\"], \"explanation\": \"样品签收后 3 天是比较合适的反馈窗口，既不显得催促，也能防止项目变冷。\", \"difficulty\": \"easy\", \"updatedAt\": \"2026-06-27T09:00:00.000Z\"}, {\"id\": \"q3\", \"examId\": \"bank\", \"category\": \"产品知识\", \"stem\": \"客户比较多个型号时，销售应先确认什么？\", \"options\": [\"客户预算、用途场景和关键参数\", \"客户生日\", \"物流公司名称\", \"采购是否会立刻付款\"], \"answerIndex\": 0, \"tags\": [\"需求确认\", \"型号\"], \"explanation\": \"型号推荐前先确认应用场景与核心参数，才能减少无效报价。\", \"difficulty\": \"medium\", \"updatedAt\": \"2026-06-27T09:00:00.000Z\"}, {\"id\": \"q4\", \"examId\": \"bank\", \"category\": \"产品知识\", \"stem\": \"定制产品报价前最需要确认哪组信息？\", \"options\": [\"颜色偏好\", \"用途、规格、数量和交期\", \"客户公司人数\", \"包装箱颜色\"], \"answerIndex\": 1, \"tags\": [\"定制产品\", \"需求确认\"], \"explanation\": \"定制产品报价依赖用途、规格、数量和交期，缺少这些信息容易造成方案与价格偏差。\", \"difficulty\": \"hard\", \"updatedAt\": \"2026-06-27T09:00:00.000Z\"}]','{\"durationMinutes\": 25, \"passScore\": 80, \"maxAttempts\": 1, \"allowReview\": false}','2026-06-27 09:00:00');
 /*!40000 ALTER TABLE `exam_snapshots` ENABLE KEYS */;
 UNLOCK TABLES;
 
 LOCK TABLES `exams` WRITE;
 /*!40000 ALTER TABLE `exams` DISABLE KEYS */;
+INSERT INTO `exams` VALUES ('e1','LED 灯具基础','产品知识','published',72.00,4,25,80,'sales','','all','2026-06-27 17:00:00',NULL,NULL,NULL,1,0,'2026-06-27 09:00:00',NULL),('e2','认证资料专项','认证资料','draft',64.00,3,20,85,'sales','','all','2026-06-27 17:10:00',NULL,NULL,NULL,1,0,NULL,NULL),('e3','报价规则进阶','报价规则','scheduled',83.00,3,20,80,'manager','','all','2026-06-27 17:20:00',NULL,NULL,NULL,1,0,NULL,NULL);
 /*!40000 ALTER TABLE `exams` ENABLE KEYS */;
 UNLOCK TABLES;
 
