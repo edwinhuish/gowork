@@ -131,7 +131,8 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   ├── lead-parity.sh           线索列表对拍：未回收 / 回收站两个分支分别深比较
 │   ├── deal-parity.sh           商机列表对拍：deals 与 events 均按 id 排序后深比较
 │   ├── todo-parity.sh           待办列表对拍：按 id 排序后深比较
-│   └── memo-parity.sh           备忘列表对拍：--trash 切换回收站，按 id 排序后深比较
+│   ├── memo-parity.sh           备忘列表对拍：--trash 切换回收站，按 id 排序后深比较
+│   └── plan-task-parity.sh      计划任务对拍：按 id 排序后深比较
 ├── Taskfile.yml                 命令总入口：includes 给出 <子项目>:<命令>，8 个全局命令转调脚本
 └── VERSION.txt                  版本号正本
 ```
@@ -356,6 +357,9 @@ PARITY_TOKEN=<token> scripts/todo-parity.sh
 # 备忘列表：缺省比「未回收」，--trash 比回收站
 PARITY_TOKEN=<token> scripts/memo-parity.sh
 scripts/memo-parity.sh --trash                  # 只比回收站
+
+# 计划任务：按 id 排序后逐字段比较（只看本人，两边须用同一个用户的令牌）
+PARITY_TOKEN=<token> scripts/plan-task-parity.sh
 ```
 
 依赖 `curl` 与 `jq`；退出码 `0` 一致、`1` 有差异、`2` 用法或环境问题。
@@ -364,6 +368,7 @@ scripts/memo-parity.sh --trash                  # 只比回收站
 商机列表的 `deals` 与 `events` 都按 id 排序、逐字段比对；排序只为抵消 Node `SELECT *` 的无序，不忽略任何字段。
 待办列表按 id 排序、逐字段比对；待办只看本人，两边须用同一个用户的令牌。
 备忘列表按 id 排序、逐字段比对；备忘序列化每个键恒存在（空值为空串），只看本人，两边须用同一个用户的令牌。
+计划任务列表按 id 排序、逐字段比对；只看本人，两边须用同一个用户的令牌。
 
 ## 替换前端 / 替换后端
 
