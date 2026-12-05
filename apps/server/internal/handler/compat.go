@@ -58,11 +58,6 @@ func (h *CompatHandler) Exams(c fuego.ContextNoBody) (dto.EmptyExams, error) {
 	}, nil
 }
 
-// OcrJobCurrent 处理 GET /api/tools/ocr/jobs/current：没有进行中任务时 job 为 null。
-func (h *CompatHandler) OcrJobCurrent(c fuego.ContextNoBody) (dto.EmptyOcrJob, error) {
-	return dto.EmptyOcrJob{}, nil
-}
-
 // WebsiteOpportunities 处理 GET /api/tools/website-opportunities。
 func (h *CompatHandler) WebsiteOpportunities(c fuego.ContextNoBody) (dto.EmptyWebsiteOpportunities, error) {
 	return dto.EmptyWebsiteOpportunities{Opportunities: emptyList()}, nil

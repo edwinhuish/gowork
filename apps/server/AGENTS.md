@@ -284,8 +284,16 @@ Node `publicAiConfig` 兜底（`protocol` 空回 `openai-compatible`、`temperat
 模型 `model/ai_model_config.go`，DTO `dto/ai_config.go`。本服务只读：**不解密** `ai-v1.` 密文、
 不回写加密，`apiKey` 按库中存储值打码末四位（契约已登记该差异）。
 
-**导入导出任务列表已接真实查询**：`GET /api/import-export/jobs` → `{jobs:[...]}`，空表为 `[]`。
-先取全量账号按 `canSeeOwner` 得到可见操作人，再按 `operator_id` 过滤任务；库列 `rows_count → rows`，
+**OCR 当前任务已接真实查询（只读）**：`GET /api/tools/ocr/jobs/current` → `{job: OcrJob|null}`，
+无记录 `job=null` 且**不写库**（Node 旧实现缺失时会新建落库，本服务不做）。按
+`ocr_<userId>` → `ocr1` 顺序找本人任务（`owner_id` 为空时回退 `created_by`），命中即返回。
+`fields` 恒为 9 个固定键（company/contact/title/email/whatsapp/wechat/phone/country/city），
+缺键/非法 JSON 都落 `""`；`status` 空回 `waiting`、`confidence` NULL→0、时间空回 `""`；
+`hasImage` 恒 `false`、`imageUrl` 恒 `""`（本服务无名片图片存储）。响应带 `Cache-Control: no-store`。
+入口 `handler/ocr_job.go` → `service/ocr_job.go` → `repository/ocr_job.go`，
+模型 `model/ocr_job.go`，DTO `dto/ocr_job.go`。
+
+**导入导出任务列表已接真实查询**：`GET /api/import-export/jobs` → `{jobs:[...]}`，空表为 `[]`。先取全量账号按 `canSeeOwner` 得到可见操作人，再按 `operator_id` 过滤任务；库列 `rows_count → rows`，
 `operator_id` 只用于可见性、不出现在响应里，`created_at` 是字符串原样返回（Node 写的是「刚刚」这类文案）。
 入口同为 `handler/dashboard.go` → `service/import_export.go` → `repository/import_export.go`。
 
@@ -418,7 +426,8 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
    `handler/problem.go` 提供、`CompatHandler.Problems` 不再注册路由；考试列表同样已改由
    `handler/exam.go` 提供、`CompatHandler.Exams` 不再注册路由；企微消息列表已改由
    `handler/wecom_message.go` 提供、`CompatHandler.WecomMessages` 已删除；AI 配置已改由
-   `handler/ai_config.go` 提供、`CompatHandler.AiConfig` 已删除（`dto.AiConfigResponse` 现为真实响应类型）。
+   `handler/ai_config.go` 提供、`CompatHandler.AiConfig` 已删除（`dto.AiConfigResponse` 现为真实响应类型）；
+   OCR 当前任务已改由 `handler/ocr_job.go` 提供、`CompatHandler.OcrJobCurrent` 与 `dto.EmptyOcrJob` 已删除。
 8. 测试：至少覆盖 service 的校验分支；仓储的特殊查询补集成测试。
 9. 第 4 步定下的字段名，就是第 1 节那份对外承诺的一部分：改名按破坏性变更处理。
 

@@ -54,15 +54,6 @@ type ExamReport struct {
 	CategoryRows   []any `json:"categoryRows"`
 }
 
-// EmptyOcrJob 对应 GET /api/tools/ocr/jobs/current：没有进行中的任务时 job 为 null，
-// 前端读 ocr.job 存进 state.ocrJob，null 是合法值。
-type EmptyOcrJob struct {
-	Job *OcrJobStub `json:"job"`
-}
-
-// OcrJobStub 占位类型，阶段三不返回进行中的 OCR 任务。
-type OcrJobStub struct{}
-
 // EmptyWebsiteOpportunities 对应 GET /api/tools/website-opportunities。
 type EmptyWebsiteOpportunities struct {
 	Opportunities []any `json:"opportunities"`

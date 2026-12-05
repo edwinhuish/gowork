@@ -150,6 +150,11 @@
   （`****` + 后 4 位，空为 `""`），用 `hasApiKey` 判断是否已配置；提交表单时若 `apiKey` 含 `****`
   或无新值且 `hasApiKey` 为真，视为沿用旧 key。字段全集与 `modules/models.ts` 的 `AiModelConfig`
   一致（含 `ownerId`/`teamId`/`updatedAt`），服务端不打 `omitempty`。
+- `tools/ocr/jobs/current` 已接真实查询（只读）：返回 `{job: OcrJob|null}`，无记录 `job=null`
+  （服务端不会新建任务，GET 不写库）。`job.fields` 恒为 9 个固定键
+  （company/contact/title/email/whatsapp/wechat/phone/country/city），缺值都是 `""`；
+  `status` 空为 `waiting`、`confidence` 空为 `0`、`createdAt` 无值为 `""`。服务端没有名片图片存储，
+  `hasImage` 恒 `false`、`imageUrl` 恒 `""`——不要据此渲染图片。
 - 提成三端点已接真实数据：`commission/products` 返回 `{products, rules, canManage, canSelectOwner, owners}`；
   `commission/sales-records` 与 `commission/calculations` 支持 `?month=YYYY-MM&ownerId=`，返回
   `owners` / `canSelectOwner` / `selectedOwnerId`（缺省或全团队时为 `"all"`），计算单另带

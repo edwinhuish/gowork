@@ -52,6 +52,7 @@ type Handlers struct {
 	Dashboard        *handler.DashboardHandler
 	WecomMessage     *handler.WecomMessageHandler
 	AiConfig         *handler.AiConfigHandler
+	OcrJob           *handler.OcrJobHandler
 	Compat           *handler.CompatHandler
 }
 
@@ -359,7 +360,10 @@ func registerRoutes(
 	fuego.Get(s, "/api/exams", h.Exam.List,
 		slices.Concat(doc("listExams", "考试", "exam"), secured)...,
 	)
-	compatGet(s, secured, "/api/tools/ocr/jobs/current", "getCurrentOcrJob", "当前 OCR 任务", compat.OcrJobCurrent)
+	// OCR 当前任务已接真实查询（只读）：按 ocr_<userId> → ocr1 顺序找本人任务，缺失返回 null。
+	fuego.Get(s, "/api/tools/ocr/jobs/current", h.OcrJob.Current,
+		slices.Concat(doc("getCurrentOcrJob", "当前 OCR 任务", "ocrJob"), secured)...,
+	)
 	compatGet(s, secured, "/api/tools/website-opportunities", "listWebsiteOpportunities", "网站商机", compat.WebsiteOpportunities)
 	// 公海负责人已接真实查询：有 lead.assign（legacy 为 admin/manager）时返回本团队在职账号，否则空列表。
 	fuego.Get(s, "/api/prospect-list/assignees", h.ProspectAssignee.List,

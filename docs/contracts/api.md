@@ -627,6 +627,41 @@
 `apiKey` 一律按库中存储值打码末四位。若库中存的是密文，打码结果的后四位是密文尾部，`hasApiKey`
 仍为 `true`。需要真实明文做 AI 调用的端点（Node 才有）不在本服务范围。
 
+## 6p. OCR 当前任务（已接真实查询，只读）
+
+`GET /api/tools/ocr/jobs/current` 返回当前账号的名片识别任务。
+
+| 项 | 约定 |
+|---|---|
+| 成功响应 | `{"job": OcrJob \| null}`；无记录为 `null` |
+| 归属 | 只匹配 `owner_id = 当前用户 id` 的任务，`id` 依次为 `ocr_<userId>` → `ocr1`（旧版个人任务）→ 无 |
+| 排序 | 不适用（按上述 id 唯一命中一条） |
+| 写库 | **不写**。Node 的旧实现在记录缺失时会新建默认任务并落库；本服务 GET 一律只读 |
+| 未登录 | `401` |
+| 缓存 | `Cache-Control: no-store` |
+
+`OcrJob` 字段（前端 `OcrJob` 同名类型；`fields` 恒为 9 个固定键）：
+
+| 库列 | JSON | 兜底 |
+|---|---|---|
+| `id` | `id` | — |
+| `status` | `status` | 空 → `waiting` |
+| `confidence` | `confidence` | `NULL` → `0` |
+| `fields_json` | `fields` | 解析为对象；9 个键 `company/contact/title/email/whatsapp/wechat/phone/country/city` 恒存在，缺键或空值 → `""` |
+| `batch_id` | `batchId` | 空 → `""` |
+| `source_file_name` | `sourceFileName` | 空 → `""` |
+| `error_message` | `errorMessage` | 空 → `""` |
+| `created_at` | `createdAt` | 无值 → `""` |
+| `owner_id` | `ownerId` | 空时回退 `created_by` |
+| `team_id` | `teamId` | — |
+
+另有 `hasImage` 与 `imageUrl`：Node 由磁盘上的私有图片文件推导（`hasImage` 为文件存在、
+`imageUrl` 为 `/api/tools/ocr/jobs/<id>/image`）。本服务没有名片图片存储，**恒为
+`hasImage=false`、`imageUrl=""`**；`status` 也不会因图片存在而被改写。
+
+**与 Node 的差异：** ① 缺失记录时不再新建并落库（GET 只读，无记录返回 `job=null`）；
+② 不实现 `/image`、`/recognize`、`/sync-lead` 等写端点，因此 `hasImage`/`imageUrl` 恒为空值。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -634,12 +669,12 @@
 （后端实现见 `apps/server/internal/handler/compat.go`）：
 
 `GET /api/dashboard/summary`、`GET /api/import-export/jobs`、`GET /api/wecom/messages`、
-`GET /api/tools/ai-config` 已接真实查询（见 6k、6l、6n、6o），仍是 `refreshAll` 的成员，但不再走兼容层。
+`GET /api/tools/ai-config`、`GET /api/tools/ocr/jobs/current` 已接真实查询（见 6k、6l、6n、6o、6p），
+仍是 `refreshAll` 的成员，但不再走兼容层。
 
 | 路径 | 空结构 |
 |---|---|
 | `GET /api/knowledge/assets` | `{assets:[]}` |
-| `GET /api/tools/ocr/jobs/current` | `{job:null}` |
 | `GET /api/tools/website-opportunities` | `{opportunities:[]}` |
 
 所有兼容端点都需登录（未登录应 401 让前端回登录页，而不是假装成功返回空数据）。
@@ -680,6 +715,7 @@
 | 仪表盘摘要实现 | `apps/server/internal/handler/dashboard.go`、`service/dashboard.go`、`repository/knowledge_asset.go`、`repository/import_export.go`、`dto/dashboard.go` |
 | 企微消息实现 | `apps/server/internal/handler/wecom_message.go`、`service/wecom_message.go`、`repository/wecom_message.go`、`model/wecom_message.go`、`dto/wecom_message.go` |
 | AI 模型配置实现 | `apps/server/internal/handler/ai_config.go`、`service/ai_config.go`、`repository/ai_model_config.go`、`model/ai_model_config.go`、`dto/ai_config.go` |
+| OCR 当前任务实现 | `apps/server/internal/handler/ocr_job.go`、`service/ocr_job.go`、`repository/ocr_job.go`、`model/ocr_job.go`、`dto/ocr_job.go` |
 | 导入导出任务实现 | `apps/server/internal/handler/dashboard.go`、`service/import_export.go`、`repository/import_export.go`、`model/import_export_job.go` |
 | 企微消息列表实现 | `apps/server/internal/handler/wecom_message.go`、`service/wecom_message.go`、`repository/wecom_message.go`、`model/wecom_message.go`、`dto/wecom_message.go` |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
