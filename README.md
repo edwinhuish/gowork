@@ -117,6 +117,7 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 ├── AGENTS.md                    规范索引：改哪端读哪份 + 命名与维护规则
 ├── docs/
 │   ├── architecture.md          跨端全景（不写单端规范）
+│   ├── TODO.md                  全部 AI 代办任务的唯一清单（只列未完成项）
 │   └── contracts/api.md         接口协议与错误码正本（两端共用）
 ├── .github/workflows/
 │   ├── ci.yml                   提交即跑的检查（编译、vet + staticcheck、gofmt、-race 单测、前端类型检查、文档自检）

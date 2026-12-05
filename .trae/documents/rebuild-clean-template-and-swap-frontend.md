@@ -10,6 +10,7 @@
 2. `database.legacy` 字段**删除**——结构不由 gorm 管理由 `auto_migrate=false` 直接表达
 3. 种子账号逻辑（`bootstrap/seed.go` + `app.seed_admin_*`）**删除**——账号一律由 gowork 库提供
 4. 迁移机制**暂不引入**，等真有新表需求再决定
+5. **项目终局**：GoWork 是 GoodJob 的重构，最终只保留 GoWork；GoodJob 仅迁移期作为回滚手段临时运行（待办正本见 `docs/TODO.md` §5）
 5. **apps/web 整体替换**为 `/home/edwin/Code/GoodJob/packages/frontend`（GoodJob 原前端），前端怎么跳转保持原样，**由后端适配前端契约**
 
 关键调查结论（决定阶段三的方向）：
@@ -99,7 +100,7 @@
 
 ### 3.4 登记后续（不在本轮）
 
-- `docs/TODO.md` 建「逐模块实现 GoodJob 后端契约」清单（dashboard/customers/leads/deals/trade-documents/审批/邮件……按前端 refreshAll 的依赖顺序排列），每条带验收口径；按 AGENTS 规则维护
+- ~~`docs/TODO.md` 建「逐模块实现 GoodJob 后端契约」清单~~ **已完成**：清单已建立并成为全部 AI 代办任务的唯一正本，见 [`../../docs/TODO.md`](../../docs/TODO.md)。
 
 ---
 
