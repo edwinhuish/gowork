@@ -44,11 +44,13 @@
 
 | ID | 任务 | 优先级 | 状态 | 负责端 | 依赖 | 预计 | 备注 | 验收（完成判定） |
 |---|---|---|---|---|---|---|---|---|
-| Q1 | 契约章节重编号：`## 6i. 提成`→`## 6m`；两个 `## 7`（兼容层、IAM 能力快照）与后续章节顺延；`docs/architecture.md:76` 的「契约正本第 7 节」改为「第 10 节（变更流程）」 | P1 | 待开始 | 后端+契约 | 无 | 1 工作单元（小） | 纯文档，不改代码，便于单独回退 | `grep -n "^## " docs/contracts/api.md` 的顶层编号无重复；`api.md` 的「见 6k、6l」、`dashboard.go:22/:569` 的 `6k` 无需改动且仍可解析；无 Go 代码 diff |
 | Q3 | 清掉 3 条既有 staticcheck U1000：`service/customer_test.go:22` 字段 `activitiesIn`、`service/iam_catalog.go:142` 变量 `platformPermissionCodes`、`service/iam_catalog.go:350` 函数 `sortedKeys` | P1 | 待开始 | 后端 | 无 | 1 工作单元（小） | 实测 3 条，历史记录中的「4 条」已过时 | `staticcheck ./...` 零输出 |
 
-> Q1、Q3 建议单独提交，便于单独回退。原 Q2（删兼容层死代码）已随 A11 一并完成：
-> `handler/compat.go`、`dto/compat_empty.go` 整体删除。
+> Q3 建议单独提交，便于单独回退。
+> 原 Q1（契约章节重编号）已完成：`6i. 提成` → `6m`，`## 7. 兼容层` 保持第 7 节，
+> IAM 能力快照 / 锚点 / 变更流程顺延为 8 / 9 / 10，`docs/architecture.md` 的「第 7 节」
+> 改为「第 10 节（变更流程）」。
+> 原 Q2（删兼容层死代码）已随 A11 一并完成：`handler/compat.go`、`dto/compat_empty.go` 整体删除。
 
 ---
 

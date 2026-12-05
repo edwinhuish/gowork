@@ -393,7 +393,7 @@
   Node **不做兜底**，NULL 原样输出为 `null`，Go 侧用 `*string` 保持一致。
 - **时间**：有值输出 `2006-01-02T15:04:05.000Z`（Node `toISOString` 同形）；空值为 `null`。
 
-## 6i. 提成（已接真实查询）
+## 6m. 提成（已接真实查询）
 
 三个只读查询端点，均为 `GET`、均需登录。语义与 Node `routes/commission.ts` 一致：
 **管理者/审核人**（`commission.manage` 且作用域含 `org_subtree` / `tenant`，legacy 对应
@@ -799,7 +799,7 @@
 这批端点都需登录（未登录应 401 让前端回登录页，而不是假装成功返回空数据）。
 表为空时返回合法空结构（`{assets:[]}`、`{opportunities:[]}` 等），不是 `null`。
 
-## 7. IAM 能力快照
+## 8. IAM 能力快照
 
 `GET /api/iam/capabilities` 返回 `{snapshot}`，`snapshot.source` 有三态：
 
@@ -810,7 +810,7 @@
 表缺失不算错误：仓储层把「表不存在」识别为空身份（`isMissingTable`），上层自然回退到
 `legacy_compatibility`，接口仍返回 `200`。前端对 capabilities 失败有 `catch`，但正常路径应成功。
 
-## 8. 契约在代码里的锚点
+## 9. 契约在代码里的锚点
 
 | 契约要素 | 后端 |
 |---|---|
@@ -848,7 +848,7 @@
 `apps/web/src/modules/dashboard.ts`（`refreshAll`）、`apps/web/src/modules/auth.ts`、
 `apps/web/src/modules/access-control.ts`。
 
-## 9. 变更流程
+## 10. 变更流程
 
 契约是两端共用的，一次改动要在同一个提交里闭合：
 
