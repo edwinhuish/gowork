@@ -18,20 +18,67 @@ type CustomerActivity struct {
 // TableName 固定表名。
 func (CustomerActivity) TableName() string { return "customer_activities" }
 
-// Deal 映射 deals 表。这里只声明客户列表派生字段用到的列，
-// 其余列（商品明细、输赢原因等）在实现商机模块时再补。
+// Deal 映射 deals 表（迁移自 GoodJob，表名与列名沿用 Node 原库）。
+//
+// 客户列表的派生字段只用到 stage/amount/archived_at/closed_at/stage_changed_at；
+// 商机列表端点要用完整字段，所以这里一次性声明全列。列只在 Node 侧演进，
+// 这里不负责建表。
 type Deal struct {
-	ID             string     `gorm:"column:id;primaryKey" json:"id"`
-	CustomerID     string     `gorm:"column:customer_id" json:"customerId"`
-	Stage          string     `gorm:"column:stage" json:"stage"`
-	Amount         float64    `gorm:"column:amount" json:"amount"`
+	ID         string `gorm:"column:id;primaryKey" json:"id"`
+	CustomerID string `gorm:"column:customer_id" json:"customerId"`
+	Title      string `gorm:"column:title" json:"title"`
+	Stage      string `gorm:"column:stage" json:"stage"`
+
+	Product         string  `gorm:"column:product" json:"product"`
+	Quantity        int     `gorm:"column:quantity" json:"quantity"`
+	UnitPrice       float64 `gorm:"column:unit_price" json:"unitPrice"`
+	ItemsJSON       string  `gorm:"column:items_json" json:"itemsJson"`
+	Amount          float64 `gorm:"column:amount" json:"amount"`
+	Currency        string  `gorm:"column:currency" json:"currency"`
+	AmountType      string  `gorm:"column:amount_type" json:"amountType"`
+	OwnerID         string  `gorm:"column:owner_id" json:"ownerId"`
+	TeamID          string  `gorm:"column:team_id" json:"teamId"`
+	NextAction      string  `gorm:"column:next_action" json:"nextAction"`
+	NextActionAt    string  `gorm:"column:next_action_at" json:"nextActionAt"`
+	ExpectedCloseAt string  `gorm:"column:expected_close_at" json:"expectedCloseAt"`
+
 	ArchivedAt     *time.Time `gorm:"column:archived_at" json:"archivedAt"`
 	ClosedAt       *time.Time `gorm:"column:closed_at" json:"closedAt"`
 	StageChangedAt *time.Time `gorm:"column:stage_changed_at" json:"stageChangedAt"`
+
+	WonReason          string `gorm:"column:won_reason" json:"wonReason"`
+	LostReason         string `gorm:"column:lost_reason" json:"lostReason"`
+	LostReasonCategory string `gorm:"column:lost_reason_category" json:"lostReasonCategory"`
+	RevisitAt          string `gorm:"column:revisit_at" json:"revisitAt"`
+	OrderID            string `gorm:"column:order_id" json:"orderId"`
+	PackagingPlanID    string `gorm:"column:packaging_plan_id" json:"packagingPlanId"`
+
+	UpdatedAt time.Time `gorm:"column:updated_at" json:"updatedAt"`
 }
 
 // TableName 固定表名。
 func (Deal) TableName() string { return "deals" }
+
+// DealEvent 映射 deal_events 表（商机事件流）。
+//
+// 注意类型列在库里叫 event_type（不是 type）；from_stage/to_stage 等 JSON 为空时
+// Node 返回 undefined（键不出现），Go 侧用指针 + omitempty 对齐。
+type DealEvent struct {
+	ID                string    `gorm:"column:id;primaryKey" json:"id"`
+	DealID            string    `gorm:"column:deal_id" json:"dealId"`
+	Type              string    `gorm:"column:event_type" json:"type"`
+	Content           string    `gorm:"column:content" json:"content"`
+	OperatorID        string    `gorm:"column:operator_id" json:"operatorId"`
+	FromStage         *string   `gorm:"column:from_stage" json:"fromStage,omitempty"`
+	ToStage           *string   `gorm:"column:to_stage" json:"toStage,omitempty"`
+	NextAction        *string   `gorm:"column:next_action" json:"nextAction,omitempty"`
+	NextActionAt      *string   `gorm:"column:next_action_at" json:"nextActionAt,omitempty"`
+	RelatedDocumentID *string   `gorm:"column:related_document_id" json:"relatedDocumentId,omitempty"`
+	CreatedAt         time.Time `gorm:"column:created_at" json:"createdAt"`
+}
+
+// TableName 固定表名。
+func (DealEvent) TableName() string { return "deal_events" }
 
 // WhatsAppBinding 映射 whatsapp_bindings 表（只取客户与号码两列）。
 //
