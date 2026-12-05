@@ -85,6 +85,24 @@
 不能用 `Updates`——零值检查会吞掉「改回空串」）。ID 生成：客户 `c_<UnixMilli>`、
 跟进 `ca_<UnixMilli>_<随机6位>`。
 
+**供应商端点已接真实查询**（契约 5c 节）。**口径与客户的关键差异：供应商是团队共享资产，
+全部读写只按 teamId 过滤，不做 ownerId / canSeeOwner / 公池那套**（ownerId 只是录入人）。
+四条：`GET /api/suppliers`（团队全量，`ORDER BY updated_at DESC`）、
+`POST /api/suppliers`、`PATCH /api/suppliers/{id}`、`POST /api/suppliers/bulk-delete`。
+要点：编码清洗 trim→大写→剔非法字符（自定义 binding 标签 `supplier_code`，注册在
+`handler/handler.go`）→截 40；空串 =「没填」，新建自动生成 `SUP-0001` 顺延（只认
+`^SUP-\d{1,9}$` 参与顺延，人工码不参与），编辑保留原编码绝不覆盖为空；团队内唯一。
+查重 key 是「company trim 后**整段删除空白** + country trim」+ 忽略大小写——**与客户域
+「压平成单空格」的归一化不同**，两个函数不共用（`supplierDuplicateKey` vs `entityDuplicateKey`）。
+grade/status 非法值清洗（→C / →active）而不是拒绝；`leadTimeDays` 0–3650；
+全名留空回落简称。失败：查重 `409 code=SUPPLIER_DUPLICATE`、撞码
+`409 code=SUPPLIER_CODE_DUPLICATE`（团队口径，别团队同码不算占用）、不存在
+404「供应商不存在或无权访问」（只按团队过滤，无 409 公池分支）、批量删除一条都删不到
+404「未找到可删除的供应商」。批量删除回 `{deleted: string[], suppliers}`——`deleted` 是
+**被删 id 数组**，与客户域的完整对象数组不同。Node 删除后清文件引用的级联本服务暂缺
+（无文件引用体系，引入时补）。入口 `handler/supplier.go` → `service/supplier.go` →
+`repository/supplier.go`，`dto/supplier.go` 显式映射。
+
 **线索列表也已接真实查询**：`GET /api/leads`（回收站 `?trash=true`，只认字符串 `"true"`）。
 响应 `{leads:[...]}`，`Lead` 无派生字段、字段与 Node `Lead` 一一对应；空串按 Node 读库兜底
 （`intent→"中"`、`stage→"新线索"`、`status→"new"`、`sourceType→"outbound"`、`sourceChannel→"manual"`）。
@@ -235,8 +253,10 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 | `TEAM_EXPIRED` | 401 | 团队 / 账号已过有效期 |
 | `INVALID_CREDENTIALS` | 401 | 邮箱或密码错误 / 账号停用 |
 | `CUSTOMER_DUPLICATE` | 409 | 团队内「公司名+国家」重复（客户创建查重） |
+| `SUPPLIER_DUPLICATE` | 409 | 团队内「公司名+国家」重复（供应商创建查重） |
+| `SUPPLIER_CODE_DUPLICATE` | 409 | 团队内供应商编码已被占用 |
 
-除这三个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 区分。HTTP 状态码语义：| HTTP | 语义 |
+除这五个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 区分。HTTP 状态码语义：| HTTP | 语义 |
 |---|---|
 | 200 | 成功 |
 | 400 | 参数错误 / 业务校验不通过 |

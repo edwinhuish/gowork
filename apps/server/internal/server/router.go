@@ -32,6 +32,7 @@ type Handlers struct {
 	User               *handler.UserHandler
 	Iam                *handler.IamHandler
 	Customer           *handler.CustomerHandler
+	Supplier           *handler.SupplierHandler
 	Lead               *handler.LeadHandler
 	Deal               *handler.DealHandler
 	Todo               *handler.TodoHandler
@@ -296,6 +297,24 @@ func registerRoutes(
 	fuego.Post(s, "/api/customers/{id}/activities", h.Customer.CreateActivity,
 		slices.Concat(doc("createCustomerActivity", "新增客户跟进", "customer"),
 			secured, errorResponses(http.StatusConflict, http.StatusNotFound))...,
+	)
+
+	// 供应商端点（契约 5c 节）：团队共享资产，列表 + 创建 / 更新 / 批量删除。
+	// 没有可见性参数：口径差异在契约里，路由形状与客户域一致。
+	fuego.Get(s, "/api/suppliers", h.Supplier.List,
+		slices.Concat(doc("listSuppliers", "供应商列表", "supplier"), secured)...,
+	)
+	fuego.Post(s, "/api/suppliers", h.Supplier.Create,
+		slices.Concat(doc("createSupplier", "创建供应商", "supplier"),
+			secured, errorResponses(http.StatusConflict))...,
+	)
+	fuego.Patch(s, "/api/suppliers/{id}", h.Supplier.Update,
+		slices.Concat(doc("updateSupplier", "更新供应商", "supplier"),
+			secured, errorResponses(http.StatusConflict, http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/suppliers/bulk-delete", h.Supplier.BulkDelete,
+		slices.Concat(doc("bulkDeleteSuppliers", "批量删除供应商", "supplier"),
+			secured, errorResponses(http.StatusNotFound))...,
 	)
 
 	// 线索列表也已接上真实查询：?trash=true 返回回收站，形状同为 {leads:[...]}。

@@ -34,7 +34,9 @@
 - 路径前缀是 **`/api`**（不是 `/api/v1`），dev 由 vite 代理到后端 `127.0.0.1:8080`。
 - 成功响应是**裸 JSON**：接口对象直接是顶层，没有 `code/message/data` 信封；失败是
   `{message, code?}`，`code` 为字符串机器码，现有：`TEAM_EXPIRED`（401）、`INVALID_CREDENTIALS`（401）、
-  `CUSTOMER_DUPLICATE`（409，客户创建查重，原样展示 `message`）。
+  `CUSTOMER_DUPLICATE`（409，客户创建查重，原样展示 `message`）、
+  `SUPPLIER_DUPLICATE`（409，供应商创建查重）、`SUPPLIER_CODE_DUPLICATE`
+  （409，供应商编码被占用，提示换编码）。
 - 登录：`POST /api/auth/login`，入参 `{ email, password }`，响应 `{ token, csrfToken, user }`；
   `mfaRequired` 缺省即视为 false，直接 `completeLogin(user)`。后端同时下发 `gj_session`
   （HttpOnly）与 `gj_csrf`（可读）两枚 cookie，前端只读 `gj_csrf`。
@@ -63,6 +65,19 @@
   - `POST /api/customers/{id}/activities`（body `{type, content, nextReminder?}`，
     type ∈ call/email/whatsapp/wechat/meeting/note）→ `{ activity, customer }`；
     `nextReminder` 非空时后端同步客户的下一提醒，前端无需再发一次 PATCH。
+- 供应商端点（已接真实查询）。**与客户的口径差异：供应商是团队共享资产**，
+  后端按 `teamId` 返回本团队全量，前端不做「我的 / 公池」切换，也没有可见性参数：
+  - `GET /api/suppliers` → `{ suppliers: Supplier[] }`，按更新时间倒序。
+  - `POST /api/suppliers` → `{ supplier }`。`code` 只允许字母/数字/`. _ -`（非法字符直接 400），
+    留空由后端自动生成 `SUP-0001` 顺延；`grade`/`status` 非法值后端清洗（→C / →active），
+    `companyFullName` 留空回落 `company`。团队内「公司名+国家」重复（空白不敏感）回
+    `409 {"message":"供应商已存在：「X」（Y）已在供应商库里","code":"SUPPLIER_DUPLICATE"}`；
+    编码被占用回 `409 {"message":"供应商编码「X」已被占用，请换一个","code":"SUPPLIER_CODE_DUPLICATE"}`。
+  - `PATCH /api/suppliers/{id}` → `{ supplier }`。全字段可选，未提交保留原值；
+    `code` 传空串保留原编码；不存在回 404「供应商不存在或无权访问」。
+  - `POST /api/suppliers/bulk-delete`（body `{ids: string[]}`）→ `{ deleted: string[], suppliers }`。
+    **注意 `deleted` 是被删 id 数组**（与客户域的完整对象数组不同）；一条都删不到回
+    404「未找到可删除的供应商」。
 - 线索列表：`GET /api/leads`（回收站 `GET /api/leads?trash=true`，只认字符串 `"true"`），
   响应 `{ leads: Lead[] }`；`Lead` 逐字段对应 `src/modules/models.ts` 的 `Lead`，
   **无派生字段**（不补 `ownerName`），空值兜底由后端按 Node 口径补齐

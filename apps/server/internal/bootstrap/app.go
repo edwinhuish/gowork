@@ -53,6 +53,7 @@ var models = []any{
 	&model.Deal{},
 	&model.WhatsAppBinding{},
 	&model.CustomerIntelligenceSuggestion{},
+	&model.Supplier{},
 	&model.Lead{},
 	&model.DealEvent{},
 	&model.Todo{},
@@ -165,6 +166,10 @@ func New(cfg *config.Config, version string) (*App, error) {
 	customerRepo := repository.NewCustomerRepository(db)
 	customerSvc := service.NewCustomerService(customerRepo, userRepo, txs)
 
+	// 供应商：团队共享资产，读写只按 teamId 过滤（契约 5c 节）；写端点用 txs 包事务。
+	supplierRepo := repository.NewSupplierRepository(db)
+	supplierSvc := service.NewSupplierService(supplierRepo, txs)
+
 	// 线索列表：纯读，复用客户可见性规则（canSeeOwner）。
 	leadRepo := repository.NewLeadRepository(db)
 	leadSvc := service.NewLeadService(leadRepo)
@@ -250,6 +255,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		User:               handler.NewUserHandler(userSvc),
 		Iam:                handler.NewIamHandler(iamSvc),
 		Customer:           handler.NewCustomerHandler(customerSvc),
+		Supplier:           handler.NewSupplierHandler(supplierSvc),
 		Lead:               handler.NewLeadHandler(leadSvc),
 		Deal:               handler.NewDealHandler(dealSvc),
 		Todo:               handler.NewTodoHandler(todoSvc),

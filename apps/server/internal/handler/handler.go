@@ -40,12 +40,21 @@ func newValidator() *validator.Validate {
 	_ = v.RegisterValidation("whatsapp_phone", func(fl validator.FieldLevel) bool {
 		return whatsappPhonePattern.MatchString(fl.Field().String())
 	})
+	// supplier_code：供应商编码字符集（Node supplierInputSchema 的 zod 正则）。
+	// 大写化等清洗在 service 做，这里只拦「含非法字符」的输入。
+	_ = v.RegisterValidation("supplier_code", func(fl validator.FieldLevel) bool {
+		return supplierCodePattern.MatchString(fl.Field().String())
+	})
 	return v
 }
 
 // whatsappPhonePattern 校验「带国家码的手机号」，与 Node 的 zod schema 同一条正则。
 // 注意它与 zod 的语义一致：空串由 omitempty 放行，不进这个正则。
 var whatsappPhonePattern = regexp.MustCompile(`^\+[1-9]\d{6,14}$`)
+
+// supplierCodePattern 供应商编码字符集：ASCII 字母、数字、点、下划线、连字符。
+// 与 Node supplierInputSchema 的 zod regex 同一条；空串由 omitempty 放行。
+var supplierCodePattern = regexp.MustCompile(`^[A-Za-z0-9._-]*$`)
 
 // Validator 把本包的校验器交给 Fuego 复用（在 server 装配时注入）。
 //

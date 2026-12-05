@@ -127,6 +127,8 @@
 | `TEAM_EXPIRED` | 401 | 团队/账号已过有效期 | 原样展示 `message`，提示续期 |
 | `INVALID_CREDENTIALS` | 401 | 邮箱或密码错误 / 账号停用 | 展示「邮箱或密码错误」 |
 | `CUSTOMER_DUPLICATE` | 409 | 团队内「公司名+国家」重复（客户创建查重） | 原样展示 `message`（含重复客户名与国家） |
+| `SUPPLIER_DUPLICATE` | 409 | 团队内「公司名+国家」重复（供应商创建查重） | 原样展示 `message`（含重复供应商名与国家） |
+| `SUPPLIER_CODE_DUPLICATE` | 409 | 团队内供应商编码已被占用 | 原样展示 `message`，提示换编码 |
 
 除这三个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 即可区分。
 
@@ -234,6 +236,66 @@
 - 成功响应 `{"activity": CustomerActivity, "customer": Customer}`；
   `CustomerActivity`：`id`/`customerId`/`type`/`content`/`operatorId`/`operatorName`/`nextReminder`/
   `createdAt`，`updatedAt`/`editedBy` 编辑过才出现（与第 5 节的活动形状一致）。
+
+## 5c. 供应商（已接真实查询）
+
+`Customer`| `Supplier` 形状与前端 `apps/web/src/modules/models.ts` 的 `Supplier` 一一对应
+（camelCase）：`id`/`ownerId`/`teamId`/`code`/`company`/`companyFullName`/`country`/`category`/
+`contact`/`phone`/`email`/`wechat`/`website`/`address`/`paymentTerm`/`leadTimeDays`/
+`grade`/`status`/`source`/`remark`/`createdAt`/`updatedAt`。时间字段为 UTC 毫秒 ISO 串。
+
+**归属口径（与客户的关键差异）**：供应商是公司共享的团队资产——全部读写只按 `teamId`
+过滤，**不做** ownerId / canSeeOwner / 公池那套归属流转；`ownerId` 只是录入人（创建人
+离职停用后供应商不消失）。
+
+### 5c.1 `GET /api/suppliers` 列表
+
+- 按登录身份的团队取全量，`ORDER BY updated_at DESC`。
+- 成功响应 `{"suppliers": Supplier[]}`；空时为数组 `[]`。
+
+### 5c.2 `POST /api/suppliers` 创建
+
+| 字段 | 约束 | 缺省/清洗 |
+|---|---|---|
+| `code` | max40，字符集 `A-Z a-z 0-9 . _ -`（清洗后允许） | trim→大写→剔非法字符→截40；空串 =「没填」→ 自动生成 `SUP-0001` 顺延（团队内，只认 `^SUP-\d{1,9}$` 参与顺延，人工码不参与） |
+| `company` | 必填 min1 max200 | trim |
+| `companyFullName` | max200 | 留空回落 `company`（单据抬头不能是空白） |
+| `country` / `contact` / `phone` / `wechat` / `paymentTerm` / `source` | 分别 max80/120/80/80/200/120 | trim；`source` 创建缺省 `"手动新增"` |
+| `category` / `email` / `website` / `address` / `remark` | 分别 max300/160/255/500/2000 | trim（`remark` 不 trim，只截长） |
+| `leadTimeDays` | 整数 0–3650 | 负数/NaN → 0（floor） |
+| `grade` | `A/B/C/D` | 清洗大写，非法值 → `"C"` |
+| `status` | `active/evaluating/paused` | 清洗小写，非法值 → `"active"` |
+
+- `id` 形如 `sup_<uuid>`；`ownerId` / `teamId` 取登录身份。
+- 查重：按**团队**口径比对「公司名 + 国家」（key：company trim 后**整段删除空白** +
+  小写，与客户域「压平成单空格」的归一化不同）；重复 →
+  `409 {"message":"供应商已存在：「X」（Y）已在供应商库里","code":"SUPPLIER_DUPLICATE"}`，
+  其中 `Y = country || "国家未登记"`（Node 回 `existingId`，前端未消费，Go 不透出）。
+- 撞码：人工编码团队内已存在 →
+  `409 {"message":"供应商编码「X」已被占用，请换一个","code":"SUPPLIER_CODE_DUPLICATE"}`；
+  自动码并发撞号顺延重试一次。
+- 成功响应 `{"supplier": Supplier}`。
+
+### 5c.3 `PATCH /api/suppliers/{id}` 更新
+
+全部字段同 5c.2 但全部可选；语义：
+
+- 未提交的字段保留原值（指针区分「没传」与「传了零值」）。
+- `code` 提交空串或清洗后为空 → **保留原编码**，绝不把编码改成空。
+- `companyFullName` 提交空串 → 回落 `company`。
+- 不存在 → `404 {"message":"供应商不存在或无权访问"}`（只按团队过滤，无可见性判断）。
+- 改码撞号 → 409 `SUPPLIER_CODE_DUPLICATE`（同 5c.2）。
+- 成功响应 `{"supplier": Supplier}`。不查重（Node 亦不查）。
+
+### 5c.4 `POST /api/suppliers/bulk-delete` 批量删除
+
+- 入参 `{"ids": string[]}`，min1 max200；服务端先去重。
+- 删除口径：命中 ids 且**属于本团队**的供应商（无 owner / 公池过滤）；一条都删不了 →
+  `404 {"message":"未找到可删除的供应商"}`。
+- 附件引用清理：Node 删除后调 `files.removeReferencesForEntity("supplier", id)` 清文件引用；
+  本服务暂无文件引用体系，该级联暂缺（引入文件引用时补）。
+- 成功响应 `{"deleted": string[], "suppliers": Supplier[]}`——注意与客户域不同：
+  `deleted` 是**被删 id 数组**，`suppliers` 是删除后本团队全量列表（同 5c.1 口径）。
 
 ## 6. 线索列表（已接真实查询）
 
@@ -890,6 +952,7 @@
 | 网站商机列表实现 | `apps/server/internal/handler/website_opportunity.go`、`service/website_opportunity.go`、`repository/website_opportunity.go`、`model/website_opportunity.go`、`dto/website_opportunity.go` |
 | 客户列表实现 | `apps/server/internal/handler/customer.go`、`service/customer.go`、`service/customer_scope.go`、`repository/customer.go` |
 | 客户写端点实现 | `apps/server/internal/handler/customer.go`、`service/customer.go`、`repository/customer.go`、`dto/customer.go` |
+| 供应商端点实现 | `apps/server/internal/handler/supplier.go`、`service/supplier.go`、`repository/supplier.go`、`model/supplier.go`、`dto/supplier.go` |
 | 单证三端点实现 | `apps/server/internal/handler/trade_document.go`、`service/trade_document.go`、`service/document_asset.go`、`repository/trade_document.go` |
 | 问题列表实现 | `apps/server/internal/handler/problem.go`、`service/problem.go`、`repository/problem.go`、`model/problem.go`、`dto/problem.go` |
 | 产品列表实现 | `apps/server/internal/handler/product.go`、`service/product.go`、`repository/product.go`、`model/product.go`、`model/team_system_settings.go`、`dto/product.go` |
