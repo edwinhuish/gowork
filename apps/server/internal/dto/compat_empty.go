@@ -127,33 +127,6 @@ type EmptyProblems struct {
 	Problems []any `json:"problems"`
 }
 
-// CommissionProductsResponse 对应 GET /api/commission/products。
-type CommissionProductsResponse struct {
-	Products       []any `json:"products"`
-	Rules          []any `json:"rules"`
-	CanManage      bool  `json:"canManage"`
-	CanSelectOwner bool  `json:"canSelectOwner"`
-	Owners         []any `json:"owners"`
-}
-
-// CommissionSalesRecordsResponse 对应 GET /api/commission/sales-records。
-type CommissionSalesRecordsResponse struct {
-	Records         []any  `json:"records"`
-	Owners          []any  `json:"owners"`
-	CanSelectOwner  bool   `json:"canSelectOwner"`
-	SelectedOwnerID string `json:"selectedOwnerId"`
-}
-
-// CommissionCalculationsResponse 对应 GET /api/commission/calculations。
-type CommissionCalculationsResponse struct {
-	Calculations    []any  `json:"calculations"`
-	Items           []any  `json:"items"`
-	CanReview       bool   `json:"canReview"`
-	CanSelectOwner  bool   `json:"canSelectOwner"`
-	Owners          []any  `json:"owners"`
-	SelectedOwnerID string `json:"selectedOwnerId"`
-}
-
 // EmptyProducts 对应 GET /api/tools/products（前端带 .catch，可失败）。
 type EmptyProducts struct {
 	Products   []any    `json:"products"`

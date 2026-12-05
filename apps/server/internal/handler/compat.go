@@ -125,30 +125,6 @@ func (h *CompatHandler) Problems(c fuego.ContextNoBody) (dto.EmptyProblems, erro
 	return dto.EmptyProblems{Problems: emptyList()}, nil
 }
 
-// CommissionProducts 处理 GET /api/commission/products。
-func (h *CompatHandler) CommissionProducts(c fuego.ContextNoBody) (dto.CommissionProductsResponse, error) {
-	return dto.CommissionProductsResponse{Products: emptyList(), Rules: emptyList(), Owners: emptyList()}, nil
-}
-
-// CommissionSalesRecords 处理 GET /api/commission/sales-records。
-func (h *CompatHandler) CommissionSalesRecords(c fuego.ContextNoBody) (dto.CommissionSalesRecordsResponse, error) {
-	return dto.CommissionSalesRecordsResponse{
-		Records:         emptyList(),
-		Owners:          emptyList(),
-		SelectedOwnerID: c.QueryParam("ownerId"),
-	}, nil
-}
-
-// CommissionCalculations 处理 GET /api/commission/calculations。
-func (h *CompatHandler) CommissionCalculations(c fuego.ContextNoBody) (dto.CommissionCalculationsResponse, error) {
-	return dto.CommissionCalculationsResponse{
-		Calculations:    emptyList(),
-		Items:           emptyList(),
-		Owners:          emptyList(),
-		SelectedOwnerID: c.QueryParam("ownerId"),
-	}, nil
-}
-
 // ToolsProducts 处理 GET /api/tools/products（前端带 .catch，失败也会继续）。
 func (h *CompatHandler) ToolsProducts(c fuego.ContextNoBody) (dto.EmptyProducts, error) {
 	return dto.EmptyProducts{Products: emptyList(), Categories: []string{}}, nil

@@ -41,6 +41,7 @@ type Handlers struct {
 	Peer         *handler.PeerHandler
 	Competitor   *handler.CompetitorHandler
 	CaseStudy    *handler.CaseStudyHandler
+	Commission   *handler.CommissionHandler
 	Compat       *handler.CompatHandler
 }
 
@@ -330,9 +331,20 @@ func registerRoutes(
 	compatGet(s, secured, "/api/prospect-list/assignees", "listProspectAssignees", "公海负责人", compat.ProspectAssignees)
 	compatGet(s, secured, "/api/tools/ai-config", "getAiConfig", "AI 配置", compat.AiConfig)
 	compatGet(s, secured, "/api/problems", "listProblems", "问题列表", compat.Problems)
-	compatGet(s, secured, "/api/commission/products", "listCommissionProducts", "提成产品", compat.CommissionProducts)
-	compatGet(s, secured, "/api/commission/sales-records", "listCommissionSalesRecords", "提成销售记录", compat.CommissionSalesRecords)
-	compatGet(s, secured, "/api/commission/calculations", "listCommissionCalculations", "提成计算", compat.CommissionCalculations)
+	// 提成模块的三条查询端点已接上真实数据（见 handler/commission.go），
+	// 因此挂在 commission 标签下，而不再走兼容层。
+	fuego.Get(s, "/api/commission/products", h.Commission.Products,
+		slices.Concat(doc("listCommissionProducts", "提成产品", "commission"), secured)...,
+	)
+
+	fuego.Get(s, "/api/commission/sales-records", h.Commission.SalesRecords,
+		slices.Concat(doc("listCommissionSalesRecords", "提成销售记录", "commission"), secured)...,
+	)
+
+	fuego.Get(s, "/api/commission/calculations", h.Commission.Calculations,
+		slices.Concat(doc("listCommissionCalculations", "提成计算", "commission"), secured)...,
+	)
+
 	compatGet(s, secured, "/api/tools/products", "listProducts", "产品列表", compat.ToolsProducts)
 	compatGet(s, secured, "/api/tools/shipments", "listShipments", "发货列表", compat.ToolsShipments)
 }

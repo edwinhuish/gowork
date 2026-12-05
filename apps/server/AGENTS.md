@@ -125,6 +125,16 @@ competitors `threat_level='high'` 优先；case-studies `status='published'` 优
 共享四列与 `sharedAt` 恒为字符串（NULL → `""`）；其余可空列 Node 不兜底，用 `*string` 输出 `null`。
 入口 `handler/{peer,competitor,case_study}.go` → `service/*.go` → `repository/*.go`。
 
+**提成三个查询端点也已接真实查询**：`GET /api/commission/products`、
+`GET /api/commission/sales-records?month=&ownerId=`、`GET /api/commission/calculations?month=&ownerId=`。
+审核人（`commission.manage` 且作用域含 `org_subtree` / `tenant`；legacy 对应 `role=manager|admin`）
+可跨人查看本团队并选归属人，其余人只看本人；非审核人传他人 `ownerId`、审核人传团队外 `ownerId` 回
+`403`（`message` 分别为「无权查看该人员的提成数据」「无权查看该人员的提成计算单」）。
+`month` 缺省当月，`ownerId` 缺省 / `"all"` 为全团队（`selectedOwnerId` 回显 `"all"`）。
+产品可见 `team_id=本团队|"all"`；计算单 `is_current=0` 落 `historyCalculations`，`items` 只取当前版本。
+空列表为 `[]`；可空列按 Node `|| 默认值` 兜底。入口 `handler/commission.go` → `service/commission.go`
+→ `repository/commission.go`，模型 `model/commission.go`、响应 `dto/commission.go`。
+
 `user` 由鉴权链路装配成 `dto.UserResponse`（`publicUser` + IAM 三字段）；其余端点各自返回
 自己的对象。
 
@@ -170,7 +180,7 @@ competitors `threat_level='high'` 优先；case-studies `status='published'` 优
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点已移出兼容层、改走真实查询。
 
 ### 登录锁定与兼容层
 

@@ -62,6 +62,12 @@ var models = []any{
 	&model.Peer{},
 	&model.Competitor{},
 	&model.CaseStudy{},
+	&model.CommissionProduct{},
+	&model.CommissionRule{},
+	&model.MonthlySalesRecord{},
+	&model.SalesRecordAudit{},
+	&model.CommissionCalculation{},
+	&model.CommissionItem{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -158,6 +164,8 @@ func New(cfg *config.Config, version string) (*App, error) {
 	competitorSvc := service.NewCompetitorService(competitorRepo)
 	caseStudyRepo := repository.NewCaseStudyRepository(db)
 	caseStudySvc := service.NewCaseStudyService(caseStudyRepo)
+	commissionRepo := repository.NewCommissionRepository(db)
+	commissionSvc := service.NewCommissionService(commissionRepo)
 
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数：登录接口按 IP 分桶，计数与会话共享同一套存储，
@@ -176,6 +184,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Peer:         handler.NewPeerHandler(peerSvc),
 		Competitor:   handler.NewCompetitorHandler(competitorSvc),
 		CaseStudy:    handler.NewCaseStudyHandler(caseStudySvc),
+		Commission:   handler.NewCommissionHandler(commissionSvc),
 		Compat:       handler.NewCompatHandler(),
 	}, version)
 

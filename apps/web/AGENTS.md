@@ -98,6 +98,10 @@
   `memos`（含 `?trash=true`）、`plan-tasks`、`plan-templates`、`competitors`、`peers`、
   `case-studies`、`commission/products`、`commission/sales-records`、`commission/calculations`。
   任一端点失败都会让首屏整体失败——所以后端必须让它们全部返回 200 与合法空结构。
+- 提成三端点已接真实数据：`commission/products` 返回 `{products, rules, canManage, canSelectOwner, owners}`；
+  `commission/sales-records` 与 `commission/calculations` 支持 `?month=YYYY-MM&ownerId=`，返回
+  `owners` / `canSelectOwner` / `selectedOwnerId`（缺省或全团队时为 `"all"`），计算单另带
+  `historyCalculations`（`isCurrent=false` 的旧版本）与 `items`；审核人可跨人查看本团队，其余人只见本人。
 - 账号目录：`GET /api/accounts` 返回 `{ accounts: user[] }`；当前账号资料是 `GET /api/profile`
   返回 `{ user }`（比 `me` 多账号状态字段）。
 - 未实现端点（访问对应页面才会调用，不属于首屏）：`/api/accounts/*` 写操作、

@@ -354,6 +354,30 @@
   Node **不做兜底**，NULL 原样输出为 `null`，Go 侧用 `*string` 保持一致。
 - **时间**：有值输出 `2006-01-02T15:04:05.000Z`（Node `toISOString` 同形）；空值为 `null`。
 
+## 6h. 提成（已接真实查询）
+
+三个只读查询端点，均为 `GET`、均需登录。语义与 Node `routes/commission.ts` 一致：
+**管理者/审核人**（`commission.manage` 且作用域含 `org_subtree` / `tenant`，legacy 对应
+`role=manager|admin`）可跨人查看本团队数据并选择归属人；**其余人**（如 `sales`）只能看到本人数据。
+
+| 端点 | 成功响应 |
+|---|---|
+| `GET /api/commission/products` | `{"products":[...],"rules":[...],"canManage":bool,"canSelectOwner":bool,"owners":[...]}` |
+| `GET /api/commission/sales-records?month=&ownerId=` | `{"records":[...],"owners":[...],"canSelectOwner":bool,"selectedOwnerId":"all"\|id}` |
+| `GET /api/commission/calculations?month=&ownerId=` | `{"calculations":[...],"historyCalculations":[...],"items":[...],"canReview":bool,"canSelectOwner":bool,"owners":[...],"selectedOwnerId":...}` |
+
+- `month` 缺省为当月 `YYYY-MM`；`ownerId` 缺省 / `"all"` 表示全团队（仅审核人可这样请求）；
+  非审核人传他人 `ownerId`、或审核人传团队外 `ownerId`，回 `403`：
+  销售记录 `message="无权查看该人员的提成数据"`，计算单 `message="无权查看该人员的提成计算单"`。
+- `owners`：审核人为本团队全部在职账号 `{id,name,email,role,teamId}`；其余人只有自己。
+- 产品可见性：`team_id = 本团队` 或 `team_id = "all"`（全公司通用）。
+- `canManage` 只看 `commission.manage`（能否改规则）；`canSelectOwner` / `canReview` 看上面的审核条件。
+- 计算单 `is_current=0` 的行为历史版本，落在 `historyCalculations`；`items` 只取当前版本的明细。
+- 空列表必须是 `[]`，不能是 `null`。
+- 可空列兜底（对齐 Node `row.x || 默认值`）：`currency="USD"`、`exchangeRateSource="pending"`、
+  `settlementCurrency="CNY"`、`basisType="deal_amount"`、`sourceType="manual"`、`status` 记录为 `"draft"` /
+  计算单为 `"pending"`、`exchangeRate` 为 `1`、`enabled` 为 `true`；计算单 `version` 对应库列 `version_no`。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -376,9 +400,6 @@
 | `GET /api/prospect-list/assignees` | `{assignees:[]}` |
 | `GET /api/tools/ai-config` | `{config:null, configs:[]}` |
 | `GET /api/problems` | `{problems:[]}` |
-| `GET /api/commission/products` | 产品/规则/负责人空集 |
-| `GET /api/commission/sales-records` | `{records:[], ...}` |
-| `GET /api/commission/calculations` | `{calculations:[], items:[], ...}` |
 | `GET /api/tools/products` | `{products:[], categories:[]}` |
 | `GET /api/tools/shipments` | `{shipments:[]}` |
 
@@ -411,6 +432,7 @@
 | 计划任务列表实现 | `apps/server/internal/handler/plan_task.go`、`service/plan_task.go`、`repository/plan_task.go`、`model/plan_task.go` |
 | 计划模板列表实现 | `apps/server/internal/handler/plan_template.go`、`service/plan_template.go`、`repository/plan_template.go`、`model/plan_template.go` |
 | 同行池 / 竞争对手 / 案例实现 | `apps/server/internal/handler/{peer,competitor,case_study}.go`、`service/{peer,competitor,case_study}.go`、`repository/{peer,competitor,case_study}.go`、`model/{peer,competitor,case_study}.go` |
+| 提成实现 | `apps/server/internal/handler/commission.go`、`service/commission.go`、`repository/commission.go`、`model/commission.go`、`dto/commission.go` |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |
