@@ -66,6 +66,11 @@
   **只返回当前登录用户本人的待办**（与角色/团队无关）；排序 `done ASC, created_at DESC`；
   `status` 空兜底 `"pending"`；`dueAt` 是字符串（可为自然语言）。`impactAmount` 为 NULL、
   字符串外键（`customerId` 等）空、时间列（`historyAt`/`completedAt`/`cancelledAt`）无值时该键不出现。
+- 备忘列表：`GET /api/memos`（回收站 `GET /api/memos?trash=true`，只认字符串 `"true"`），
+  响应 `{ memos: Memo[] }`。`Memo` 逐字段对应 `src/modules/models.ts` 的 `Memo`。
+  **只返回当前登录用户本人的备忘**（与角色/团队无关）；排序 `pinned DESC, archived ASC, updated_at DESC`。
+  与待办不同，备忘**每个键恒存在**：`content`/`category`/`tags`/`customerId`/`dealId` 空值为 `""`，
+  `deletedAt`/`updatedAt` 无值为空串 `""`（不是 `null`、也不缺键），渲染时按空串处理。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、

@@ -35,6 +35,7 @@ type Handlers struct {
 	Lead     *handler.LeadHandler
 	Deal     *handler.DealHandler
 	Todo     *handler.TodoHandler
+	Memo     *handler.MemoHandler
 	Compat   *handler.CompatHandler
 }
 
@@ -275,6 +276,11 @@ func registerRoutes(
 		slices.Concat(doc("listTodos", "待办列表", "todo"), secured)...,
 	)
 
+	// 备忘列表已接上真实查询：只返回本人备忘，?trash=true 取回收站。
+	fuego.Get(s, "/api/memos", h.Memo.List,
+		slices.Concat(doc("listMemos", "备忘列表", "memo"), secured)...,
+	)
+
 	// ---- 兼容层：前端首屏 refreshAll 的端点，一律需要登录、返回成功空数据 ----
 	//
 	// 每条都挂 secured：这些是「按当前用户取数据」的接口，未登录应当 401 让前端回登录页，
@@ -294,7 +300,6 @@ func registerRoutes(
 	compatGet(s, secured, "/api/prospect-list/assignees", "listProspectAssignees", "公海负责人", compat.ProspectAssignees)
 	compatGet(s, secured, "/api/tools/ai-config", "getAiConfig", "AI 配置", compat.AiConfig)
 	compatGet(s, secured, "/api/problems", "listProblems", "问题列表", compat.Problems)
-	compatGet(s, secured, "/api/memos", "listMemos", "备忘列表", compat.Memos)
 	compatGet(s, secured, "/api/plan-tasks", "listPlanTasks", "计划任务", compat.PlanTasks)
 	compatGet(s, secured, "/api/plan-templates", "listPlanTemplates", "计划模板", compat.PlanTemplates)
 	compatGet(s, secured, "/api/competitors", "listCompetitors", "竞争对手", compat.Competitors)

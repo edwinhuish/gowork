@@ -244,6 +244,25 @@
 已知差异：Node 同一请求会顺带跑 `archiveExpiredTodos`（把过期未处理的待办标 `historyAt`/`status`），
 那是写路径；本服务当前只做读端点，不复刻，登记在 `.ai/memory/03-execution-log.md`。
 
+## 6d. 备忘列表（已接真实查询）
+
+`GET /api/memos`（回收站：`GET /api/memos?trash=true`）
+
+| 项 | 约定 |
+|---|---|
+| `trash` | 只认字符串 `"true"`，其它取值与缺省都按未回收处理 |
+| 成功响应 | `{"memos":[Memo...]}`；永远是数组；回收站复用同一形状 |
+| 可见性 | **只看本人**（`canSeePersonalData`：`memo.ownerId === 当前用户 id`），与角色/团队无关；平台身份返回空列表 |
+| 排序 | `pinned DESC, archived ASC, updated_at DESC`（置顶在前，未归档先于归档，同组内新的在前） |
+
+`Memo` 字段与 Node 的 `Memo` 一一对应（camelCase）：
+`id`/`title`/`content`/`category`/`tags`/`customerId`/`dealId`/`ownerId`/`teamId`/
+`pinned`/`archived`/`deletedAt`/`updatedAt`。
+
+与待办不同，备忘的序列化**每个键恒存在**（无 `omitempty`）：
+`content`/`category`/`tags`/`customerId`/`dealId` 空值为 `""`；`pinned`/`archived` 为布尔；
+`deletedAt`/`updatedAt` 无值为 **空串 `""`**（Node 侧 `row.deleted_at || ""`，不是 `null`、也不是缺键）。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -266,7 +285,6 @@
 | `GET /api/prospect-list/assignees` | `{assignees:[]}` |
 | `GET /api/tools/ai-config` | `{config:null, configs:[]}` |
 | `GET /api/problems` | `{problems:[]}` |
-| `GET /api/memos`（含 `?trash=true`） | `{memos:[]}` |
 | `GET /api/plan-tasks` | `{tasks:[]}` |
 | `GET /api/plan-templates` | `{templates:[]}` |
 | `GET /api/competitors` | `{competitors:[]}` |
@@ -303,6 +321,7 @@
 | 线索列表实现 | `apps/server/internal/handler/lead.go`、`service/lead.go`、`repository/lead.go`、`model/lead.go` |
 | 商机列表实现 | `apps/server/internal/handler/deal.go`、`service/deal.go`、`repository/deal.go`、`model/customer_activity.go`（Deal/DealEvent） |
 | 待办列表实现 | `apps/server/internal/handler/todo.go`、`service/todo.go`、`repository/todo.go`、`model/todo.go` |
+| 备忘列表实现 | `apps/server/internal/handler/memo.go`、`service/memo.go`、`repository/memo.go`、`model/memo.go` |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |

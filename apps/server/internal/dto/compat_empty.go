@@ -127,11 +127,6 @@ type EmptyProblems struct {
 	Problems []any `json:"problems"`
 }
 
-// EmptyMemos 对应 GET /api/memos 与 ?trash=true。
-type EmptyMemos struct {
-	Memos []any `json:"memos"`
-}
-
 // EmptyPlanTasks 对应 GET /api/plan-tasks。
 type EmptyPlanTasks struct {
 	Tasks []any `json:"tasks"`
