@@ -26,6 +26,9 @@ type UserRepository interface {
 	// ListByIDs 按 id 批量取账号，供客户列表补 ownerName / operatorName。
 	// 空入参直接返回空切片，不会退化成「取全部」。
 	ListByIDs(ctx context.Context, ids []string) ([]model.User, error)
+	// ListActiveByTeam 按团队取在职（status=active）账号，供公海负责人下拉。
+	// 与 Node prospectAssigneesFor 一致：只按 status 过滤、不排序（保持库返回顺序）。
+	ListActiveByTeam(ctx context.Context, teamID string) ([]model.User, error)
 }
 
 type userRepository struct {
@@ -87,6 +90,20 @@ func (r *userRepository) ListByIDs(ctx context.Context, ids []string) ([]model.U
 	var list []model.User
 	if err := r.conn(ctx).Where("id IN ?", ids).Find(&list).Error; err != nil {
 		return nil, fmt.Errorf("按 id 批量查询账号: %w", err)
+	}
+	return list, nil
+}
+
+// ListActiveByTeam 取指定团队的在职账号。
+//
+// 对齐 Node prospectAssigneesFor：getStore().users.filter(status==="active" && teamId===user.teamId)，
+// 不排序，保持库返回顺序（对拍时需要两边顺序一致）。
+func (r *userRepository) ListActiveByTeam(ctx context.Context, teamID string) ([]model.User, error) {
+	var list []model.User
+	if err := r.conn(ctx).
+		Where("team_id = ? AND status = ?", teamID, model.UserStatusActive).
+		Find(&list).Error; err != nil {
+		return nil, fmt.Errorf("按团队查询在职账号 %s: %w", teamID, err)
 	}
 	return list, nil
 }
