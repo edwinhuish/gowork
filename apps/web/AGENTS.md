@@ -145,6 +145,11 @@
   `memos`（含 `?trash=true`）、`plan-tasks`、`plan-templates`、`competitors`、`peers`、
   `case-studies`、`commission/products`、`commission/sales-records`、`commission/calculations`。
   任一端点失败都会让首屏整体失败——所以后端必须让它们全部返回 200 与合法空结构。
+- `tools/ai-config` 已接真实查询（只读）：返回 `{config: AiModelConfig|null, configs: AiModelConfig[]}`，
+  只含当前用户本人的配置，`configs` 空时 `[]`、`config` 无可用时为 `null`。`apiKey` 是打码值
+  （`****` + 后 4 位，空为 `""`），用 `hasApiKey` 判断是否已配置；提交表单时若 `apiKey` 含 `****`
+  或无新值且 `hasApiKey` 为真，视为沿用旧 key。字段全集与 `modules/models.ts` 的 `AiModelConfig`
+  一致（含 `ownerId`/`teamId`/`updatedAt`），服务端不打 `omitempty`。
 - 提成三端点已接真实数据：`commission/products` 返回 `{products, rules, canManage, canSelectOwner, owners}`；
   `commission/sales-records` 与 `commission/calculations` 支持 `?month=YYYY-MM&ownerId=`，返回
   `owners` / `canSelectOwner` / `selectedOwnerId`（缺省或全团队时为 `"all"`），计算单另带

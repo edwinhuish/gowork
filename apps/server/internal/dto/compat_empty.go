@@ -67,13 +67,3 @@ type OcrJobStub struct{}
 type EmptyWebsiteOpportunities struct {
 	Opportunities []any `json:"opportunities"`
 }
-
-// AiConfigResponse 对应 GET /api/tools/ai-config：没有配置时 config 为 null，
-// configs 为空数组（前端会退回 [config] 或空）。
-type AiConfigResponse struct {
-	Config  *AiModelConfig `json:"config"`
-	Configs []any          `json:"configs"`
-}
-
-// AiModelConfig 占位：阶段三没有 AI 配置。
-type AiModelConfig struct{}

@@ -51,6 +51,7 @@ type Handlers struct {
 	Exam             *handler.ExamHandler
 	Dashboard        *handler.DashboardHandler
 	WecomMessage     *handler.WecomMessageHandler
+	AiConfig         *handler.AiConfigHandler
 	Compat           *handler.CompatHandler
 }
 
@@ -364,7 +365,10 @@ func registerRoutes(
 	fuego.Get(s, "/api/prospect-list/assignees", h.ProspectAssignee.List,
 		slices.Concat(doc("listProspectAssignees", "公海负责人", "prospectList"), secured)...,
 	)
-	compatGet(s, secured, "/api/tools/ai-config", "getAiConfig", "AI 配置", compat.AiConfig)
+	// AI 配置已接真实查询：只取本人配置，enabled DESC、updated_at DESC，apiKey 打码末四位。
+	fuego.Get(s, "/api/tools/ai-config", h.AiConfig.Get,
+		slices.Concat(doc("getAiConfig", "AI 配置", "aiConfig"), secured)...,
+	)
 	// 问题列表已接上真实查询：按 canSeeOwner 过滤团队全集，未解决的排前面。
 	fuego.Get(s, "/api/problems", h.Problem.List,
 		slices.Concat(doc("listProblems", "问题列表", "problem"), secured)...,

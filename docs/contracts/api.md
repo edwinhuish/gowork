@@ -576,21 +576,71 @@
 字段裁剪的依据是前端只读这三个字段，多返回会改变响应形状。Go 侧没有可对拍的 Node 源
 （`loadWecomMessages` 不在仓库内），以上口径以本文档为准。
 
+## 6o. AI 模型配置（已接真实查询）
+
+`GET /api/tools/ai-config` 只读，不提供新建 / 修改 / 测试（这些仍是 Node 侧能力）。
+
+| 项 | 约定 |
+|---|---|
+| 成功响应 | `{"config": AiModelConfig \| null, "configs": [AiModelConfig...]}`；`configs` 空表为 `[]`，`config` 无可用配置为 `null` |
+| 归属 | 只返回 `owner_id = 当前用户 id` 的配置（**不是** `canSeeOwner`，是本人私人配置）。他人配置即使同团队也不可见 |
+| 排序 | `enabled DESC, updated_at DESC`（启用的在前，同组内新→旧） |
+| `config` 选取 | ① `configs` 中第一条同时 `enabled` 且 `apiKey` 非空者；② 否则 `configs[0]`（排序后首条）；③ `configs` 为空则 `null`。本端点不传 `useCase`，故不按 `use*` 匹配 |
+| 未登录 | `401`（走 `secured`） |
+| 分页 | 不分页，全量返回 |
+
+`AiModelConfig` 字段（前端 `apps/web/src/modules/models.ts` 的同名类型，**每个键恒存在**）：
+
+| 库列 | JSON | 兜底 |
+|---|---|---|
+| `id` | `id` | — |
+| `provider` | `provider` | 空 → `openai` |
+| `protocol` | `protocol` | 空 → `openai-compatible` |
+| `name` | `name` | — |
+| `base_url` | `baseUrl` | — |
+| `model` | `model` | — |
+| `api_key` | `apiKey` | 打码：有值 `****` + 后 4 位，空为 `""` |
+| `api_key` | `hasApiKey` | 布尔，`api_key` 非空即 `true` |
+| `enabled` | `enabled` | `NULL` → `false` |
+| `temperature` | `temperature` | `NULL` → `0.1` |
+| `use_lead_finder` | `useLeadFinder` | `NULL` → `true` |
+| `use_website_parse` | `useWebsiteParse` | `NULL` → `true` |
+| `use_scoring` | `useScoring` | `NULL` → `true` |
+| `use_email_draft` | `useEmailDraft` | `NULL` → `true` |
+| `use_exam` | `useExam` | `NULL` → `false` |
+| `last_test_at` | `lastTestAt` | 无值 → `""` |
+| `last_test_status` | `lastTestStatus` | 空 → `untested` |
+| `last_test_message` | `lastTestMessage` | 空 → `""` |
+| `web_search_status` | `webSearchStatus` | 空 → `untested` |
+| `web_search_test_at` | `webSearchTestAt` | 无值 → `""` |
+| `web_search_test_message` | `webSearchTestMessage` | 空 → `""` |
+| `web_search_citation_count` | `webSearchCitationCount` | `NULL` → `0` |
+| `owner_id` | `ownerId` | — |
+| `team_id` | `teamId` | — |
+| `updated_at` | `updatedAt` | 时间戳或 `""` |
+
+时间字段（`lastTestAt`/`webSearchTestAt`/`updatedAt`）格式为 `2006-01-02T15:04:05.000Z`（UTC），
+与 Node `toISOString()` 一致；无值给空串而不是 `null`（前端类型为 `string`）。
+
+**与 Node 的差异（只读实现，不引入密钥管理）：** Node 读库时会把 `api_key` 以 `ai-v1.` 前缀的密文
+用 `PROVIDER_CREDENTIAL_KEY` 解密还原明文，并把明文回写加密；本服务**只读**，因此不解密、不回写，
+`apiKey` 一律按库中存储值打码末四位。若库中存的是密文，打码结果的后四位是密文尾部，`hasApiKey`
+仍为 `true`。需要真实明文做 AI 调用的端点（Node 才有）不在本服务范围。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
 的 `refreshAll`）。任一失败会中断整页首屏，因此本服务必须让下表全部返回 `200` 与合法空结构
 （后端实现见 `apps/server/internal/handler/compat.go`）：
 
-`GET /api/dashboard/summary`、`GET /api/import-export/jobs`、`GET /api/wecom/messages`
-已接真实查询（见 6k、6l、6n），仍是 `refreshAll` 的成员，但不再走兼容层。
+`GET /api/dashboard/summary`、`GET /api/import-export/jobs`、`GET /api/wecom/messages`、
+`GET /api/tools/ai-config` 已接真实查询（见 6k、6l、6n、6o），仍是 `refreshAll` 的成员，但不再走兼容层。
 
 | 路径 | 空结构 |
 |---|---|
 | `GET /api/knowledge/assets` | `{assets:[]}` |
 | `GET /api/tools/ocr/jobs/current` | `{job:null}` |
 | `GET /api/tools/website-opportunities` | `{opportunities:[]}` |
-| `GET /api/tools/ai-config` | `{config:null, configs:[]}` |
 
 所有兼容端点都需登录（未登录应 401 让前端回登录页，而不是假装成功返回空数据）。
 
@@ -628,6 +678,8 @@
 | 提成实现 | `apps/server/internal/handler/commission.go`、`service/commission.go`、`repository/commission.go`、`model/commission.go`、`dto/commission.go` |
 | 考试列表实现 | `apps/server/internal/handler/exam.go`、`service/exam.go`、`repository/exam.go`、`model/exam.go`、`dto/exam.go` |
 | 仪表盘摘要实现 | `apps/server/internal/handler/dashboard.go`、`service/dashboard.go`、`repository/knowledge_asset.go`、`repository/import_export.go`、`dto/dashboard.go` |
+| 企微消息实现 | `apps/server/internal/handler/wecom_message.go`、`service/wecom_message.go`、`repository/wecom_message.go`、`model/wecom_message.go`、`dto/wecom_message.go` |
+| AI 模型配置实现 | `apps/server/internal/handler/ai_config.go`、`service/ai_config.go`、`repository/ai_model_config.go`、`model/ai_model_config.go`、`dto/ai_config.go` |
 | 导入导出任务实现 | `apps/server/internal/handler/dashboard.go`、`service/import_export.go`、`repository/import_export.go`、`model/import_export_job.go` |
 | 企微消息列表实现 | `apps/server/internal/handler/wecom_message.go`、`service/wecom_message.go`、`repository/wecom_message.go`、`model/wecom_message.go`、`dto/wecom_message.go` |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |

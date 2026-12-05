@@ -86,10 +86,11 @@ var models = []any{
 	&model.ExamAttempt{},
 	&model.ExamAssignment{},
 	&model.ExamSnapshot{},
-	// 仪表盘与导入导出读取的三张表同样来自既有库，只读；新库需要能建表。
+	// 仪表盘、导入导出与 AI 配置读取的表同样来自既有库，只读；新库需要能建表。
 	&model.KnowledgeAsset{},
 	&model.WecomMessage{},
 	&model.ImportExportJob{},
+	&model.AiModelConfig{},
 	// 提醒规则：仪表盘要读已启用的提醒数，同样来自既有库；新库需要能建表。
 	&model.Reminder{},
 }
@@ -217,6 +218,10 @@ func New(cfg *config.Config, version string) (*App, error) {
 	documentAssetRepo := repository.NewDocumentAssetRepository(db)
 	documentAssetSvc := service.NewDocumentAssetService(documentAssetRepo)
 
+	// AI 配置：沿用 Node 原库 ai_model_configs，只读；只取本人配置，apiKey 打码后输出。
+	aiConfigRepo := repository.NewAiModelConfigRepository(db)
+	aiConfigSvc := service.NewAiConfigService(aiConfigRepo)
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数：登录接口按 IP 分桶，计数与会话共享同一套存储，
 	// 切 redis 之后多实例也共用一份。
@@ -244,6 +249,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Exam:             handler.NewExamHandler(examSvc),
 		Dashboard:        handler.NewDashboardHandler(dashboardSvc, importExportSvc),
 		WecomMessage:     handler.NewWecomMessageHandler(wecomMessageSvc),
+		AiConfig:         handler.NewAiConfigHandler(aiConfigSvc),
 		Compat:           handler.NewCompatHandler(),
 	}, version)
 

@@ -255,7 +255,7 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表、考试列表、仪表盘摘要、导入导出任务列表、企微消息列表已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表、考试列表、仪表盘摘要、导入导出任务列表、企微消息列表、AI 配置已移出兼容层、改走真实查询。
 
 **仪表盘摘要已接真实查询**：`GET /api/dashboard/summary`，响应形状与前端 `DashboardSummary`
 逐字段对应（`scope`、`scopeLabels`、`updatedAt`、`periods{today,week,month}`、`briefing`、
@@ -271,6 +271,18 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 不分页。可见性走 `canSeeOwner`（sales 只看本人、admin/manager 看同团队、super_admin 全量、
 平台身份空）。入口 `handler/wecom_message.go` → `service/wecom_message.go` →
 `repository/wecom_message.go`，DTO 在 `dto/wecom_message.go`。
+
+**AI 配置已接真实查询（只读）**：`GET /api/tools/ai-config` →
+`{config: AiModelConfig|null, configs:[AiModelConfig...]}`，空库 `config=null`、`configs=[]`。
+只取 `owner_id = 当前用户` 的配置（**本人配置，不是 `canSeeOwner`**），排序
+`enabled DESC, updated_at DESC`；`config` 取「第一条 enabled 且 apiKey 非空」，否则 `configs[0]`，
+无配置则 `null`。`apiKey` 打码为 `****` + 后 4 位、空值 `""`，并给 `hasApiKey`；其余可空列按
+Node `publicAiConfig` 兜底（`protocol` 空回 `openai-compatible`、`temperature` 空回 `0.1`、
+`useLeadFinder/useWebsiteParse/useScoring/useEmailDraft` NULL→`true`、`useExam` NULL→`false`、
+`lastTestStatus`/`webSearchStatus` 空回 `untested`、时间空回 `""`、`webSearchCitationCount` NULL→0）。
+入口 `handler/ai_config.go` → `service/ai_config.go` → `repository/ai_model_config.go`，
+模型 `model/ai_model_config.go`，DTO `dto/ai_config.go`。本服务只读：**不解密** `ai-v1.` 密文、
+不回写加密，`apiKey` 按库中存储值打码末四位（契约已登记该差异）。
 
 **导入导出任务列表已接真实查询**：`GET /api/import-export/jobs` → `{jobs:[...]}`，空表为 `[]`。
 先取全量账号按 `canSeeOwner` 得到可见操作人，再按 `operator_id` 过滤任务；库列 `rows_count → rows`，
@@ -405,7 +417,8 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
    单证三端点已移出兼容层，`CompatHandler` 上保留的同名方法不再注册路由；问题列表同理，已改由
    `handler/problem.go` 提供、`CompatHandler.Problems` 不再注册路由；考试列表同样已改由
    `handler/exam.go` 提供、`CompatHandler.Exams` 不再注册路由；企微消息列表已改由
-   `handler/wecom_message.go` 提供、`CompatHandler.WecomMessages` 已删除。
+   `handler/wecom_message.go` 提供、`CompatHandler.WecomMessages` 已删除；AI 配置已改由
+   `handler/ai_config.go` 提供、`CompatHandler.AiConfig` 已删除（`dto.AiConfigResponse` 现为真实响应类型）。
 8. 测试：至少覆盖 service 的校验分支；仓储的特殊查询补集成测试。
 9. 第 4 步定下的字段名，就是第 1 节那份对外承诺的一部分：改名按破坏性变更处理。
 

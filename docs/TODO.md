@@ -6,7 +6,7 @@
 >
 > - 任务从哪里来、为什么这样排，属于背景资料，不写在这里；策略与排期讨论在 `.ai/plan/`（本地，不入库）。
 > - 一条任务 = 一个可独立提交、可独立验证的单元；多条同类改动请拆行，不要合并成一行「做完某阶段」。
-> - 基线：2026-12-05 · `06d4cc3`（已实现 30 条真实 GET + 2 条 POST；兼容壳剩 4 条；业务写端点 0 个）。
+> - 基线：2026-12-05 · `83300cc`（已实现 31 条真实 GET + 2 条 POST；兼容壳剩 3 条；业务写端点 0 个）。
 > - **总前提：GoWork 是 GoodJob 的重构，最终只保留 GoWork。** GoodJob 是过渡实现，
 >   为回滚而暂时运行；不存在长期双活，也不需要为「两套并存」设计任何机制（见 §5）。
 
@@ -38,7 +38,6 @@
 
 | ID | 任务 | 优先级 | 状态 | 负责端 | 依赖 | 预计 | 备注 | 验收（完成判定） |
 |---|---|---|---|---|---|---|---|---|
-| A8 | AI 配置 `GET /api/tools/ai-config` → `{config: AiModelConfig\|null, configs: []}` | P0 | 待开始 | 后端+契约 | 需新建 `model/ai_model_config.go`、`repository/ai_model_config.go` | 1 工作单元 | **只做 GET**，不做 POST/DELETE | 空库返回 `config=null`、`configs=[]`；`api_key` 打码为 `****`+后 4 位并给 `hasApiKey` 布尔；选取顺序 `enabled && apiKey && supportsUseCase` → `supportsUseCase` → 第一条 → `null`；排序 `enabled DESC, updated_at DESC`；他人配置不可见 |
 | A9 | OCR 当前任务 `GET /api/tools/ocr/jobs/current` | P0 | 待开始 | 后端+契约 | 无（语义已定，见 §5-4） | 1 工作单元 | **已定：只读**。不再照搬 Node 的「缺失即新建并落库」，GET 不写库 | `fields` 恒为 9 个固定键（company/contact/title/email/whatsapp/wechat/phone/country/city）；无记录时返回 `job=null` 且不产生任何写入；与 Node 的语义差异（旧实现 GET 会落库）写进契约对应小节 |
 | A10 | 知识库素材 `GET /api/knowledge/assets` | P0 | 待开始 | 后端+契约 | 需先补只读 `model.Order`/`model.OrderFile` + `repository/order.go` | 1–2 工作单元 | 不能只查表返回空，会静默少显示「关联 N 单」 | `linkedOrders` 与 `linkedOrderCount` 与 Node 一致（来自 `order_files ⋈ orders` 且按订单可见性过滤）；`team_id` 为空或 `all` 时按 `knowledgeAssetTeamId` 反查归属人团队；`published` 过滤；顺手把 `service/dashboard.go` 私有的 `canSeeKnowledgeAsset` 提为共享实现，可清掉契约 6k 登记的一条降级 |
 | A11 | 网站商机 `GET /api/tools/website-opportunities` | P0 | 待开始 | 后端+契约 | 60+ 列大表需一次性建模型 | 1 工作单元 | JSON 大块原样透传，不在 Go 里重建 TS 结构 | 主字段与 Node 一致；8 个 JSON 大块（`source_evidence_json`、`extracted_contacts_json`、`contact_enrichment_attempts_json`、`verification_report_json`、`search_report_json`、`scorecard_json`、`invalid_contact_channels_json`、`website_probe_attempts_json`）原样透传；三条降级（`researchRunning` 恒 `false`、跳过 `expireContactEnrichmentAttempt` 写库、跳过 `reloadProspectCandidates`）写进契约 |
@@ -136,7 +135,7 @@
 
 **已确认删除的过时条目**（勿再翻回）：
 
-- 「29 条首屏 GET 全部为空壳」——已真实化 25 条，仅剩 A8–A11。
+- 「29 条首屏 GET 全部为空壳」——已真实化 26 条，仅剩 A9–A11。
 - 「仪表盘摘要 / 导入导出任务 / 考试列表待做」——已由 `1659f0e`、`bc252f0`、`4d043d8` 完成。
 - 「契约 6k 私有 `canSeeKnowledgeAsset`」——随 A10 提升为共享实现后消失，不再单列。
 - 「4 项待确认阻塞 A9/D5/E3」——2026-12-05 已全部拍定，见 §5；不再有阻塞任务。

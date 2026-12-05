@@ -67,8 +67,3 @@ func (h *CompatHandler) OcrJobCurrent(c fuego.ContextNoBody) (dto.EmptyOcrJob, e
 func (h *CompatHandler) WebsiteOpportunities(c fuego.ContextNoBody) (dto.EmptyWebsiteOpportunities, error) {
 	return dto.EmptyWebsiteOpportunities{Opportunities: emptyList()}, nil
 }
-
-// AiConfig 处理 GET /api/tools/ai-config。
-func (h *CompatHandler) AiConfig(c fuego.ContextNoBody) (dto.AiConfigResponse, error) {
-	return dto.AiConfigResponse{Configs: emptyList()}, nil
-}
