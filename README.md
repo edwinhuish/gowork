@@ -127,7 +127,8 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   ├── release-version.sh       解析本次发布的版本号（流水线用）
 │   ├── release-previous-tag.sh  查找上一个版本标签（流水线用）
 │   ├── release-notes.sh         生成 Release 正文（流水线用）
-│   └── customer-parity.sh       客户列表对拍：同一请求分别打 Node 与 Go，深比较 JSON
+│   ├── customer-parity.sh       客户列表对拍：同一请求分别打 Node 与 Go，深比较 JSON
+│   └── lead-parity.sh           线索列表对拍：未回收 / 回收站两个分支分别深比较
 ├── Taskfile.yml                 命令总入口：includes 给出 <子项目>:<命令>，8 个全局命令转调脚本
 └── VERSION.txt                  版本号正本
 ```
@@ -338,10 +339,15 @@ NODE_BASE_URL=http://127.0.0.1:3100 GO_BASE_URL=http://127.0.0.1:8080 \
 
 scripts/customer-parity.sh --dry-run            # 只查连通性与鉴权，不比较
 scripts/customer-parity.sh --scope mine --go http://127.0.0.1:8080 --node http://127.0.0.1:3100
+
+# 线索列表：缺省比「未回收」与「回收站」两个分支
+PARITY_TOKEN=<token> scripts/lead-parity.sh
+scripts/lead-parity.sh --variant trash          # 只比回收站
 ```
 
 依赖 `curl` 与 `jq`；退出码 `0` 一致、`1` 有差异、`2` 用法或环境问题。
-比较时忽略 `updatedAt`、按客户 id 排序；`pendingIntelligence` 展示字段的已知缺失单独汇报、不判红。
+客户列表比较时忽略 `updatedAt`、按客户 id 排序；`pendingIntelligence` 展示字段的已知缺失单独汇报、不判红。
+线索列表按线索 id 排序、逐字段比对（线索无派生字段，出现差异即为真差异）。
 
 ## 替换前端 / 替换后端
 
