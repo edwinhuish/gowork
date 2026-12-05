@@ -42,6 +42,7 @@ type Handlers struct {
 	Competitor       *handler.CompetitorHandler
 	CaseStudy        *handler.CaseStudyHandler
 	Problem          *handler.ProblemHandler
+	Product          *handler.ProductHandler
 	Commission       *handler.CommissionHandler
 	Reminder         *handler.ReminderHandler
 	ProspectAssignee *handler.ProspectAssigneeHandler
@@ -366,7 +367,10 @@ func registerRoutes(
 		slices.Concat(doc("listCommissionCalculations", "提成计算", "commission"), secured)...,
 	)
 
-	compatGet(s, secured, "/api/tools/products", "listProducts", "产品列表", compat.ToolsProducts)
+	// 产品列表已接真实查询：可见产品（canSeeOwner）+ 分类（团队配置 ∪ 产品分类）。
+	fuego.Get(s, "/api/tools/products", h.Product.List,
+		slices.Concat(doc("listProducts", "产品列表", "product"), secured)...,
+	)
 	compatGet(s, secured, "/api/tools/shipments", "listShipments", "发货列表", compat.ToolsShipments)
 }
 

@@ -145,6 +145,15 @@ competitors `threat_level='high'` 优先；case-studies `status='published'` 优
 `next_action → nextAction`、`due_at → dueAt`。入口 `handler/problem.go` → `service/problem.go` →
 `repository/problem.go`，模型 `model/problem.go`、响应 `dto/problem.go`。
 
+**产品列表也已接真实查询**：`GET /api/tools/products` → `{products:[...], categories:[...]}`。
+产品按 `canSeeOwner` 过滤、`updated_at DESC`；字符串空值 `""`，`unit`/`currency` 缺省
+`pcs`/`USD`，`price` 恒数字；`netWeight` 等重量/尺寸/装箱数为 `number|undefined`（未填**键缺失**，
+用指针+`omitempty`）；`hasBattery` 恒 bool；`tags` 恒数组。`categories` = 团队配置
+`team_system_settings.product_categories_json` ∪ 可见产品 `category`，`trim`+压缩空白后按小写去重、
+字节序排序（近似 Node `localeCompare("zh-CN")`）。库列改名同 Node（`name_zh→nameZh` 等）。
+入口 `handler/product.go` → `service/product.go` → `repository/product.go`，模型
+`model/product.go`、`model/team_system_settings.go`、响应 `dto/product.go`。
+
 **提成三个查询端点也已接真实查询**：`GET /api/commission/products`、
 `GET /api/commission/sales-records?month=&ownerId=`、`GET /api/commission/calculations?month=&ownerId=`。
 审核人（`commission.manage` 且作用域含 `org_subtree` / `tenant`；legacy 对应 `role=manager|admin`）
@@ -227,7 +236,7 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表已移出兼容层、改走真实查询。
 
 ### 登录锁定与兼容层
 

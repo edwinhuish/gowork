@@ -112,6 +112,12 @@
   `nextAction` 无值为 `null`；`dueAt` 是字符串（可为自然语言）；`createdAt` 无值为 `null`；
   `resolvedAt` **恒为字符串**（未解决为 `""`）。库列改名：`related_customer → relatedCustomer`、
   `root_cause → rootCause`、`next_action → nextAction`、`due_at → dueAt`。
+- 产品列表已接真实数据：`GET /api/tools/products` 响应 `{ products: Product[], categories: string[] }`，
+  对应 `src/modules/models.ts` 的 `Product`。可见性由服务端按 `canSeeOwner` 决定，服务端已按
+  `updatedAt` 倒序排好。序列化：字符串列空值 `""`；`unit`/`currency` 缺省 `pcs`/`USD`；`price`
+  恒数字；`netWeight`/`packWeight`/`packLength`/`packWidth`/`packHeight`/`unitsPerCarton` 未填时**键缺失**
+  （不是 0，前端读出来是 `undefined`）；`hasBattery` 恒 bool；`tags` 恒数组；`updatedAt` 为 ISO。
+  `categories` 已去重排序，前端可直接用作下拉选项。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、
