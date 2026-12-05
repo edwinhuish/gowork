@@ -13,13 +13,12 @@ import (
 
 // fakeCustomerRepo 只实现客户列表用到的查询，数据在用例里按需铺。
 type fakeCustomerRepo struct {
-	byTeam       map[string][]model.Customer
-	listedTeams  []string
-	activities   []model.CustomerActivity
-	deals        []model.Deal
-	bindings     []model.WhatsAppBinding
-	suggestions  []model.CustomerIntelligenceSuggestion
-	activitiesIn []string
+	byTeam      map[string][]model.Customer
+	listedTeams []string
+	activities  []model.CustomerActivity
+	deals       []model.Deal
+	bindings    []model.WhatsAppBinding
+	suggestions []model.CustomerIntelligenceSuggestion
 }
 
 func (f *fakeCustomerRepo) ListByTeam(_ context.Context, teamID string) ([]model.Customer, error) {

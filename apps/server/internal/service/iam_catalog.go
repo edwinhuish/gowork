@@ -1,9 +1,5 @@
 package service
 
-import (
-	"sort"
-)
-
 // 本文件把 GoodJob 的 IAM 权限目录与「按旧角色推导作用域」的规则落地成 Go 版。
 //
 // 为什么需要它：前端会拉 /api/iam/capabilities，拿到快照后据此决定能进哪些页面、
@@ -137,31 +133,6 @@ var iamCatalogIndex = func() map[string]iamPermissionDef {
 	}
 	return m
 }()
-
-// platformPermissionCodes 与 GoodJob PLATFORM_PERMISSION_CODES 一致（平台运营身份用）。
-var platformPermissionCodes = []string{
-	"platform.dashboard.read",
-	"platform.tenant.metadata.read",
-	"platform.tenant.create",
-	"platform.tenant.admin.bootstrap",
-	"platform.tenant.suspend",
-	"platform.tenant.restore",
-	"platform.tenant.plan.manage",
-	"platform.operator.read",
-	"platform.operator.manage",
-	"platform.role.manage",
-	"platform.support.request.create",
-	"platform.support.request.approve",
-	"platform.support.session.start",
-	"platform.support.session.terminate",
-	"platform.health.read",
-	"platform.job.read",
-	"platform.job.execute",
-	"platform.release.manage",
-	"platform.integration.connector.review",
-	"platform.audit.read",
-	"platform.audit.export",
-}
 
 // legacySalesPermissions 是 sales 角色的基础权限集合（GoodJob salesPermissions）。
 var legacySalesPermissions = strSet(
@@ -344,14 +315,4 @@ func contains(list []string, v string) bool {
 		}
 	}
 	return false
-}
-
-// sortedKeys 返回映射的键并排序，保证快照里的角色名顺序稳定（前端不会因乱序重渲染）。
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
