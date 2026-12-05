@@ -33,7 +33,8 @@
   `localStorage` 登录态——前端不做任何 token 刷新。
 - 路径前缀是 **`/api`**（不是 `/api/v1`），dev 由 vite 代理到后端 `127.0.0.1:8080`。
 - 成功响应是**裸 JSON**：接口对象直接是顶层，没有 `code/message/data` 信封；失败是
-  `{message, code?}`，`code` 为字符串机器码。
+  `{message, code?}`，`code` 为字符串机器码，现有：`TEAM_EXPIRED`（401）、`INVALID_CREDENTIALS`（401）、
+  `CUSTOMER_DUPLICATE`（409，客户创建查重，原样展示 `message`）。
 - 登录：`POST /api/auth/login`，入参 `{ email, password }`，响应 `{ token, csrfToken, user }`；
   `mfaRequired` 缺省即视为 false，直接 `completeLogin(user)`。后端同时下发 `gj_session`
   （HttpOnly）与 `gj_csrf`（可读）两枚 cookie，前端只读 `gj_csrf`。
@@ -50,6 +51,18 @@
   `releasedByName`/`poolStatus`）都由后端算好，前端不再自行推导。
   已知差异：`pendingIntelligence[]` 目前只有 `id`/`teamId`/`ownerId`/`customerId`/`status`/`createdAt`，
   Node 侧的 `sourceLabel`/`suggestedFields`/`evidenceRefs` 等展示字段尚未提供，渲染时按缺省处理。
+- 客户写端点（已接真实查询）：
+  - `POST /api/customers` → `{ customer }`。缺省值由后端补（`country`→未知、`contact`→待维护、
+    `stage`→询盘、`health`→72、`source`→手动新增、`grade`→C、`nextReminder`→明天 10:00），
+    前端 payload 可以只传 `company`。`whatsapp` 必须匹配 `^\+[1-9]\d{6,14}$` 或留空，否则 400。
+    团队内「公司名+国家」重复（大小写/空白不敏感）回 `409 {"message":"客户已存在：「X」（Y）已在客户列表中，不能重复添加","code":"CUSTOMER_DUPLICATE"}`。
+  - `PATCH /api/customers/{id}` → `{ customer }`。全字段可选；公池客户回 409「公池客户为只读…」，
+    不可见/不存在回 404「客户不存在」。
+  - `POST /api/customers/bulk-delete`（body `{ids: string[]}`）→ `{ deleted, customers }`；
+    `customers` 是删除后「我的」列表，前端用它整体刷新；一条都删不到回 404「未找到可删除的客户」。
+  - `POST /api/customers/{id}/activities`（body `{type, content, nextReminder?}`，
+    type ∈ call/email/whatsapp/wechat/meeting/note）→ `{ activity, customer }`；
+    `nextReminder` 非空时后端同步客户的下一提醒，前端无需再发一次 PATCH。
 - 线索列表：`GET /api/leads`（回收站 `GET /api/leads?trash=true`，只认字符串 `"true"`），
   响应 `{ leads: Lead[] }`；`Lead` 逐字段对应 `src/modules/models.ts` 的 `Lead`，
   **无派生字段**（不补 `ownerName`），空值兜底由后端按 Node 口径补齐

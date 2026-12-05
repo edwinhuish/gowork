@@ -160,9 +160,10 @@ func New(cfg *config.Config, version string) (*App, error) {
 	iamRepo := repository.NewIamRepository(db)
 	iamSvc := service.NewIamService(iamRepo)
 
-	// 客户列表：客户仓储 + 账号仓储拼出可见性与派生字段（ownerName / operatorName 要查 users）。
+	// 客户列表与写端点：客户仓储 + 账号仓储拼出可见性与派生字段（ownerName / operatorName 要查 users），
+	// 写端点用 txs 包事务。
 	customerRepo := repository.NewCustomerRepository(db)
-	customerSvc := service.NewCustomerService(customerRepo, userRepo)
+	customerSvc := service.NewCustomerService(customerRepo, userRepo, txs)
 
 	// 线索列表：纯读，复用客户可见性规则（canSeeOwner）。
 	leadRepo := repository.NewLeadRepository(db)

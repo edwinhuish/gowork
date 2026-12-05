@@ -12,6 +12,9 @@ import (
 )
 
 // fakeCustomerRepo 只实现客户列表用到的查询，数据在用例里按需铺。
+//
+// 写路径新增的字段：created / updated 记录最近一次写入的副本（供断言），
+// deletedIDs / deleted 表级联删除的调用痕迹；txCalls 记录事务包装器收到的事务数。
 type fakeCustomerRepo struct {
 	byTeam      map[string][]model.Customer
 	listedTeams []string
@@ -19,6 +22,34 @@ type fakeCustomerRepo struct {
 	deals       []model.Deal
 	bindings    []model.WhatsAppBinding
 	suggestions []model.CustomerIntelligenceSuggestion
+
+	created      *model.Customer
+	updated      *model.Customer
+	deleted      map[string]int64 // 表名 → 删除行数
+	dealIDs      []string
+	todos        []model.Todo
+	deletedTodos []string
+}
+
+// fakeTxManager 是写端点用的事务包装器：直接在当前 context 上执行闭包，
+// 并把「进过事务」记录下来——写端点必须包事务（规范第 3 节），用计数断言。
+type fakeTxManager struct{ calls int }
+
+func (f *fakeTxManager) Transaction(ctx context.Context, fn func(context.Context) error) error {
+	f.calls++
+	return fn(ctx)
+}
+
+func (f *fakeCustomerRepo) Create(_ context.Context, c *model.Customer) error {
+	cp := *c
+	f.created = &cp
+	f.byTeam[c.TeamID] = append(f.byTeam[c.TeamID], cp)
+	return nil
+}
+
+func (f *fakeCustomerRepo) CreateActivity(_ context.Context, a *model.CustomerActivity) error {
+	f.activities = append(f.activities, *a)
+	return nil
 }
 
 func (f *fakeCustomerRepo) ListByTeam(_ context.Context, teamID string) ([]model.Customer, error) {
@@ -28,6 +59,45 @@ func (f *fakeCustomerRepo) ListByTeam(_ context.Context, teamID string) ([]model
 
 func (f *fakeCustomerRepo) ListByOwner(_ context.Context, _, _ string) ([]model.Customer, error) {
 	return nil, nil
+}
+
+func (f *fakeCustomerRepo) Update(_ context.Context, c *model.Customer) error {
+	cp := *c
+	f.updated = &cp
+	return nil
+}
+
+func (f *fakeCustomerRepo) DeleteActivitiesByCustomerIDs(_ context.Context, _ []string) (int64, error) {
+	return f.deleted["customer_activities"], nil
+}
+
+func (f *fakeCustomerRepo) DeleteSuggestionsByCustomerIDs(_ context.Context, _ []string) (int64, error) {
+	return f.deleted["customer_intelligence_suggestions"], nil
+}
+
+func (f *fakeCustomerRepo) DealIDsByCustomerIDs(_ context.Context, _ []string) ([]string, error) {
+	return f.dealIDs, nil
+}
+
+func (f *fakeCustomerRepo) DeleteDealsByCustomerIDs(_ context.Context, _ []string) (int64, error) {
+	return f.deleted["deals"], nil
+}
+
+func (f *fakeCustomerRepo) DeleteDealEventsByDealIDs(_ context.Context, _ []string) (int64, error) {
+	return f.deleted["deal_events"], nil
+}
+
+func (f *fakeCustomerRepo) DeleteCustomersByIDs(_ context.Context, _ []string) (int64, error) {
+	return f.deleted["customers"], nil
+}
+
+func (f *fakeCustomerRepo) TodosOwnedBy(_ context.Context, _ string) ([]model.Todo, error) {
+	return f.todos, nil
+}
+
+func (f *fakeCustomerRepo) DeleteTodosByIDs(_ context.Context, ids []string) (int64, error) {
+	f.deletedTodos = append(f.deletedTodos, ids...)
+	return int64(len(ids)), nil
 }
 
 func (f *fakeCustomerRepo) ActivitiesByCustomer(_ context.Context, _ []string) ([]model.CustomerActivity, error) {
@@ -116,7 +186,7 @@ func newListFixture() (*customerService, *fakeCustomerRepo, *fakeNameRepo) {
 		"u-sales": {ID: "u-sales", Name: "销售小李"},
 		"u-other": {ID: "u-other", Name: "同事小王"},
 	}}
-	return NewCustomerService(repo, names).(*customerService), repo, names
+	return NewCustomerService(repo, names, &fakeTxManager{}).(*customerService), repo, names
 }
 
 func timePtr(t time.Time) *time.Time { return &t }

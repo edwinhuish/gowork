@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"regexp"
 
 	"github.com/go-fuego/fuego"
 	"github.com/go-playground/validator/v10"
@@ -33,8 +34,18 @@ var validate = newValidator()
 func newValidator() *validator.Validate {
 	v := validator.New()
 	v.SetTagName("binding")
+	// whatsapp_phone：与 Node 的 zod 正则一致（^\+[1-9]\d{6,14}$）。
+	// 注册成自定义标签而不是在 dto 里拼正则 struct tag，是因为 validator 的
+	// 正则标签转义繁琐、报错文案也不可读。
+	_ = v.RegisterValidation("whatsapp_phone", func(fl validator.FieldLevel) bool {
+		return whatsappPhonePattern.MatchString(fl.Field().String())
+	})
 	return v
 }
+
+// whatsappPhonePattern 校验「带国家码的手机号」，与 Node 的 zod schema 同一条正则。
+// 注意它与 zod 的语义一致：空串由 omitempty 放行，不进这个正则。
+var whatsappPhonePattern = regexp.MustCompile(`^\+[1-9]\d{6,14}$`)
 
 // Validator 把本包的校验器交给 Fuego 复用（在 server 装配时注入）。
 //

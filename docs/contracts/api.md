@@ -122,14 +122,13 @@
 
 ### 4.1 机器码 `code`
 
-只有两个，均为 401 场景：
-
 | code | HTTP | 语义 | 前端处理 |
 |---|---|---|---|
 | `TEAM_EXPIRED` | 401 | 团队/账号已过有效期 | 原样展示 `message`，提示续期 |
 | `INVALID_CREDENTIALS` | 401 | 邮箱或密码错误 / 账号停用 | 展示「邮箱或密码错误」 |
+| `CUSTOMER_DUPLICATE` | 409 | 团队内「公司名+国家」重复（客户创建查重） | 原样展示 `message`（含重复客户名与国家） |
 
-除这两个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 即可区分。
+除这三个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 即可区分。
 
 ### 4.2 登录锁定
 
@@ -166,6 +165,75 @@
 已知差异：`pendingIntelligence[]` 目前只透出库表已有的列（`id` / `teamId` / `ownerId` /
 `customerId` / `status` / `createdAt`），Node 侧的 `sourceLabel`、`suggestedFields`、
 `evidenceRefs` 等展示字段本服务库表暂无对应列，属待补项（登记在 `.ai/memory/03-execution-log.md`）。
+
+## 5b. 客户写端点（已接真实查询）
+
+`Customer` 形状与第 5 节完全一致（含全部派生字段）。
+
+### 5b.1 `POST /api/customers` 创建客户
+
+| 字段 | 约束 | 缺省 |
+|---|---|---|
+| `company` | 必填，min1 | — |
+| `country` | min1 | `"未知"` |
+| `contact` | min1 | `"待维护"` |
+| `whatsapp` | trim 后须匹配 `^\+[1-9]\d{6,14}$` 或空串 | `""` |
+| `wechat` | trim，max100 | `""` |
+| `otherNotes` | trim，max2000 | `""` |
+| `stage` | min1 | `"询盘"` |
+| `amount` | 非负整数 | `0` |
+| `health` | 0–100 整数 | `72` |
+| `source` | trim，max120 | `"手动新增"` |
+| `companyFullName` | trim，max200 | `""` |
+| `grade` | `A/B/C/D` | `"C"` |
+| `lifecycleStatus` | `open/won` | `"open"` |
+| `billingName` / `billingAddress` / `documentContact` | 字符串 | `""` |
+| `contactRemark` | max500 | `""` |
+| `nextReminder` | trim，max100 | `"明天 10:00"` |
+| `phone` / `email` / `website` / `defaultPortDischarge` / `defaultIncoterm` / `defaultPaymentTerm` | 字符串 | `""` |
+
+- 服务端补齐：`companyFullName` 缺省时依次回退 `billingName` → `company`；`billingName` 缺省时回退 `companyFullName`。
+- `lifecycleStatus = "won"` 时补 `wonAt = now`；`ownerId` / `teamId` 取登录身份；`wecomBound` 固定 `false`。
+- 成功响应 `{"customer": Customer}`。
+- 查重：`company` trim 非空时按**团队**口径比对「公司名 + 国家」（各 trim、压平空白、忽略大小写）。
+  重复 → `409 {"message":"客户已存在：「X」（Y）已在客户列表中，不能重复添加","code":"CUSTOMER_DUPLICATE"}`，
+  其中 `Y = country || "国家未知"`。Node 参考实现还会回 `existingId`，但前端从未消费，
+  Go 侧不透出该字段（机器码字段名按本项目错误体约定为 `code`，Node 是 `errorCode`）。
+
+### 5b.2 `PATCH /api/customers/{id}` 更新客户
+
+全部字段同 5b.1 但**全部可选**，另加 `wecomBound`（布尔，可选）。语义：
+
+- `companyFullName` / `billingName` 互推：传了 `companyFullName` → `billingName = companyFullName || 旧billingName || company`；
+  只传 `billingName` → `companyFullName = billingName || 旧companyFullName || company`。
+- `lifecycleStatus = "won"` → `wonAt` 已有则保留、没有则补 now；`= "open"` → 清 `wonAt` 与 `wonByDealId`。
+- 可见性：客户不存在、公池且非同团队（或平台身份）、或 `canSeeOwner` 不通过 → 一律 `404 {"message":"客户不存在"}`；
+  公池且同团队非平台身份 → `409 {"message":"公池客户为只读，请先领取后再操作"}`。
+- 成功响应 `{"customer": Customer}`。不查重（Node 亦不查）。
+
+### 5b.3 `POST /api/customers/bulk-delete` 批量删除
+
+- 入参 `{"ids": string[]}`，min1 max200；服务端先去重。
+- 删除口径：命中 ids 且**非公池**且 `canSeeOwner` 通过的客户；一条都删不了 → `404 {"message":"未找到可删除的客户"}`。
+- 级联删除：跟进记录（customer_activities）、智能建议（customer_intelligence_suggestions）、
+  商机（deals）及这些商机的全部事件（deal_events）。
+- 待办清理：仅清理**当前用户本人**的待办中，`related` 或 `title` 含已删客户名的记录。
+- 成功响应 `{"deleted": Customer[], "customers": Customer[]}`（`deleted` 是被删客户的完整派生形状，
+  `customers` 是删除后「我的」可见客户的完整派生列表，与 `GET /api/customers?scope=mine` 同口径）。
+
+### 5b.4 `POST /api/customers/{id}/activities` 新增跟进
+
+| 字段 | 约束 | 缺省 |
+|---|---|---|
+| `type` | `call/email/whatsapp/wechat/meeting/note` | 必填 |
+| `content` | trim，min1 max2000 | 必填 |
+| `nextReminder` | trim，max100 | `""` |
+
+- 客户可见性同 5b.2（404/409 语义一致）。
+- `operatorId` 取登录身份；`nextReminder` 非空时**同步更新客户**的 `nextReminder`。
+- 成功响应 `{"activity": CustomerActivity, "customer": Customer}`；
+  `CustomerActivity`：`id`/`customerId`/`type`/`content`/`operatorId`/`operatorName`/`nextReminder`/
+  `createdAt`，`updatedAt`/`editedBy` 编辑过才出现（与第 5 节的活动形状一致）。
 
 ## 6. 线索列表（已接真实查询）
 
@@ -821,6 +889,7 @@
 | 知识库素材列表实现 | `apps/server/internal/handler/knowledge_asset.go`、`service/knowledge_asset.go`、`repository/knowledge_asset.go`、`repository/order.go`、`model/order.go`、`dto/knowledge_asset.go` |
 | 网站商机列表实现 | `apps/server/internal/handler/website_opportunity.go`、`service/website_opportunity.go`、`repository/website_opportunity.go`、`model/website_opportunity.go`、`dto/website_opportunity.go` |
 | 客户列表实现 | `apps/server/internal/handler/customer.go`、`service/customer.go`、`service/customer_scope.go`、`repository/customer.go` |
+| 客户写端点实现 | `apps/server/internal/handler/customer.go`、`service/customer.go`、`repository/customer.go`、`dto/customer.go` |
 | 单证三端点实现 | `apps/server/internal/handler/trade_document.go`、`service/trade_document.go`、`service/document_asset.go`、`repository/trade_document.go` |
 | 问题列表实现 | `apps/server/internal/handler/problem.go`、`service/problem.go`、`repository/problem.go`、`model/problem.go`、`dto/problem.go` |
 | 产品列表实现 | `apps/server/internal/handler/product.go`、`service/product.go`、`repository/product.go`、`model/product.go`、`model/team_system_settings.go`、`dto/product.go` |

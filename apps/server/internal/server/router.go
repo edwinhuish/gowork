@@ -279,6 +279,25 @@ func registerRoutes(
 		slices.Concat(doc("listCustomers", "客户列表", "customer"), secured)...,
 	)
 
+	// 客户写端点（契约 5b 节）：创建 / 更新 / 批量删除 / 新增跟进。
+	// bulk-delete 是静态段，Fuego 底层 mux 静态优先于 {id} 通配，不受注册顺序影响。
+	fuego.Post(s, "/api/customers", h.Customer.Create,
+		slices.Concat(doc("createCustomer", "创建客户", "customer"),
+			secured, errorResponses(http.StatusConflict))...,
+	)
+	fuego.Patch(s, "/api/customers/{id}", h.Customer.Update,
+		slices.Concat(doc("updateCustomer", "更新客户", "customer"),
+			secured, errorResponses(http.StatusConflict, http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/customers/bulk-delete", h.Customer.BulkDelete,
+		slices.Concat(doc("bulkDeleteCustomers", "批量删除客户", "customer"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/customers/{id}/activities", h.Customer.CreateActivity,
+		slices.Concat(doc("createCustomerActivity", "新增客户跟进", "customer"),
+			secured, errorResponses(http.StatusConflict, http.StatusNotFound))...,
+	)
+
 	// 线索列表也已接上真实查询：?trash=true 返回回收站，形状同为 {leads:[...]}。
 	fuego.Get(s, "/api/leads", h.Lead.List,
 		slices.Concat(doc("listLeads", "线索列表", "lead"), secured)...,

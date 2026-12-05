@@ -71,6 +71,20 @@
 → `service/customer.go`，派生字段由 `service/customer_pipeline.go` 组装、`dto/customer.go`
 显式映射（**不要**直接序列化 `CustomerView`，原因见该文件头）。
 
+**客户写端点也已接真实查询**（契约 5b 节），四条共用同一套可见性规则：
+
+| 端点 | 语义 | 关键失败 |
+|---|---|---|
+| `POST /api/customers` | 创建。zod 缺省值逐字段补齐（country→未知、contact→待维护、stage→询盘、health→72、source→手动新增、grade→C、nextReminder→明天 10:00 等）；`companyFullName`/`billingName` 互推；`won` 补 `wonAt`；whatsapp 校验 `^\+[1-9]\d{6,14}$`（自定义 binding 标签 `whatsapp_phone`，注册在 `handler/handler.go`） | `409 code=CUSTOMER_DUPLICATE`（团队口径查重：公司名+国家 trim/压空白/忽略大小写） |
+| `PATCH /api/customers/{id}` | 全字段可选更新（指针区分未传）；互推与 won/open 痕迹同创建；**不查重** | 404「客户不存在」/ 公池 409「公池客户为只读…」 |
+| `POST /api/customers/bulk-delete` | ids 去重；删命中且**非公池**且 canSeeOwner 的客户；级联删跟进/建议/商机/商机事件；本人待办按客户名清理 related/title；回 `{deleted, customers}`（customers = 删除后「我的」列表） | 一条都删不到 → 404「未找到可删除的客户」 |
+| `POST /api/customers/{id}/activities` | 新增跟进（type 六选一，content trim 后非空 max2000）；`nextReminder` 非空时同步客户列；回 `{activity, customer}` | 404/409 同 PATCH |
+
+写端点的固定形状（事务包装）见本文第 3 节「写端点怎么写」；查重、缺省值、可见性实现在
+`service/customer.go`，写方法在 `repository/customer.go`（Update 用 `Save` 整行覆盖，
+不能用 `Updates`——零值检查会吞掉「改回空串」）。ID 生成：客户 `c_<UnixMilli>`、
+跟进 `ca_<UnixMilli>_<随机6位>`。
+
 **线索列表也已接真实查询**：`GET /api/leads`（回收站 `?trash=true`，只认字符串 `"true"`）。
 响应 `{leads:[...]}`，`Lead` 无派生字段、字段与 Node `Lead` 一一对应；空串按 Node 读库兜底
 （`intent→"中"`、`stage→"新线索"`、`status→"new"`、`sourceType→"outbound"`、`sourceChannel→"manual"`）。
@@ -220,8 +234,9 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 |---|---|---|
 | `TEAM_EXPIRED` | 401 | 团队 / 账号已过有效期 |
 | `INVALID_CREDENTIALS` | 401 | 邮箱或密码错误 / 账号停用 |
+| `CUSTOMER_DUPLICATE` | 409 | 团队内「公司名+国家」重复（客户创建查重） |
 
-除这两个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 区分。HTTP 状态码语义：| HTTP | 语义 |
+除这三个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 区分。HTTP 状态码语义：| HTTP | 语义 |
 |---|---|
 | 200 | 成功 |
 | 400 | 参数错误 / 业务校验不通过 |
