@@ -33,6 +33,27 @@ type Principal struct {
 // 判断本身在 pkg/role：这里只要一个答案，不想因此认识 ORM。
 func (p *Principal) IsAdmin() bool { return role.SeesAllData(p.Role) }
 
+// TeamID 返回所属团队（users.team_id）。
+//
+// User 未装配时返回空串：调用方按「没有团队」处理，需要同团队才能看到的规则
+// 会自然收紧到只看本人，而不是放宽成看全部。
+func (p *Principal) TeamID() string {
+	if p == nil || p.User == nil {
+		return ""
+	}
+	return p.User.TeamID
+}
+
+// IamSource 返回本轮鉴权得到的 IAM 来源（platform / iam / legacy_compatibility）。
+//
+// 快照拉取失败时 User 上该字段为空，空串本身有语义：见 service.IsPlatformIdentity。
+func (p *Principal) IamSource() string {
+	if p == nil || p.User == nil {
+		return ""
+	}
+	return p.User.IamSource
+}
+
 type actorKey struct{}
 
 // WithActor 写入登录身份；传 nil 不写入。

@@ -170,6 +170,10 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 别在两端各写一份字符串。别把它塞回 `model`——那会让 HTTP 层为了比较一个
 字符串去 import ORM，换持久化实现时 `ctxs` 也得跟着改。
 
+`SeesAllData` 只回答「能否看全部」，**不是「能否看同团队」**：`manager` 不在其中。
+按业务口径要「同团队可见」的地方（例如客户列表的归属过滤，见 `service/customer_scope.go`）
+自己判 `Admin`/`Manager`，别拿 `IsAdmin()` 顶替——那会让主管退化成只看本人。
+
 反向 import 一定是设计错了：要么这段逻辑放错了层，要么该用 Option 注入。
 
 ## 3. 硬性约束
