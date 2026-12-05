@@ -71,6 +71,11 @@
   **只返回当前登录用户本人的备忘**（与角色/团队无关）；排序 `pinned DESC, archived ASC, updated_at DESC`。
   与待办不同，备忘**每个键恒存在**：`content`/`category`/`tags`/`customerId`/`dealId` 空值为 `""`，
   `deletedAt`/`updatedAt` 无值为空串 `""`（不是 `null`、也不缺键），渲染时按空串处理。
+- 计划任务列表：`GET /api/plan-tasks`，响应 `{ tasks: PlanTask[] }`，逐字段对应
+  `src/modules/models.ts` 的 `PlanTask`。**只返回当前登录用户本人**（与角色/团队无关）；
+  服务端已按 `status`（active < planned < done < cancelled）→ `priority`（high < medium < normal）
+  → `updatedAt` 倒序排好，前端不需要再排。每个键恒存在（无值多为 `""`），
+  `phase` 空为 `"计划任务"`、`category` 空为 `"客户开发"`、`status` 空为 `"planned"`、`priority` 空为 `"normal"`。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、

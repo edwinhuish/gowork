@@ -57,6 +57,7 @@ var models = []any{
 	&model.DealEvent{},
 	&model.Todo{},
 	&model.Memo{},
+	&model.PlanTask{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -138,6 +139,10 @@ func New(cfg *config.Config, version string) (*App, error) {
 	memoRepo := repository.NewMemoRepository(db)
 	memoSvc := service.NewMemoService(memoRepo)
 
+	// 计划任务：同样个人数据，只返回本人。
+	planTaskRepo := repository.NewPlanTaskRepository(db)
+	planTaskSvc := service.NewPlanTaskService(planTaskRepo)
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数：登录接口按 IP 分桶，计数与会话共享同一套存储，
 	// 切 redis 之后多实例也共用一份。
@@ -150,6 +155,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Deal:     handler.NewDealHandler(dealSvc),
 		Todo:     handler.NewTodoHandler(todoSvc),
 		Memo:     handler.NewMemoHandler(memoSvc),
+		PlanTask: handler.NewPlanTaskHandler(planTaskSvc),
 		Compat:   handler.NewCompatHandler(),
 	}, version)
 

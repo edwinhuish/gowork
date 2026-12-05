@@ -125,11 +125,6 @@ func (h *CompatHandler) Problems(c fuego.ContextNoBody) (dto.EmptyProblems, erro
 	return dto.EmptyProblems{Problems: emptyList()}, nil
 }
 
-// PlanTasks 处理 GET /api/plan-tasks。
-func (h *CompatHandler) PlanTasks(c fuego.ContextNoBody) (dto.EmptyPlanTasks, error) {
-	return dto.EmptyPlanTasks{Tasks: emptyList()}, nil
-}
-
 // PlanTemplates 处理 GET /api/plan-templates。
 func (h *CompatHandler) PlanTemplates(c fuego.ContextNoBody) (dto.EmptyPlanTemplates, error) {
 	return dto.EmptyPlanTemplates{Templates: emptyList()}, nil

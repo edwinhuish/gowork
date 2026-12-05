@@ -263,6 +263,27 @@
 `content`/`category`/`tags`/`customerId`/`dealId` 空值为 `""`；`pinned`/`archived` 为布尔；
 `deletedAt`/`updatedAt` 无值为 **空串 `""`**（Node 侧 `row.deleted_at || ""`，不是 `null`、也不是缺键）。
 
+## 6e. 计划任务列表（已接真实查询）
+
+`GET /api/plan-tasks`
+
+| 项 | 约定 |
+|---|---|
+| 成功响应 | `{"tasks":[PlanTask...]}`；永远是数组 |
+| 可见性 | **只看本人**（`canSeePersonalData`：`task.ownerId === 当前用户 id`），与角色/团队无关；平台身份返回空列表 |
+| 排序 | `status` 权重 `active(0) < planned(1) < done(2) < cancelled(3)` → `priority` 权重 `high(0) < medium(1) < normal(2)` → `updatedAt` 倒序 |
+
+`PlanTask` 字段与 Node 的 `PlanTask` 一一对应（camelCase），不裁剪：
+`id`/`title`/`phase`/`category`/`priority`/`status`/`dueAt`/`target`/`description`/
+`customerId`/`leadId`/`dealId`/`completionResult`/`completedAt`/`cancellationReason`/
+`cancelledAt`/`rescheduledFrom`/`rescheduledAt`/`rescheduleReason`/`ownerId`/`teamId`/
+`createdAt`/`updatedAt`。
+
+与备忘一致，序列化**每个键恒存在**（无 `omitempty`）。兜底与 Node 读库一致：
+`phase` 空→`"计划任务"`、`category` 空→`"客户开发"`、`priority` 空→`"normal"`、`status` 空→`"planned"`；
+`dueAt` 是 varchar 字符串（可为自然语言），原样透出；其余字符串列空值为 `""`；
+`completedAt`/`cancelledAt`/`rescheduledAt` 无值为 **空串 `""`**。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -285,7 +306,6 @@
 | `GET /api/prospect-list/assignees` | `{assignees:[]}` |
 | `GET /api/tools/ai-config` | `{config:null, configs:[]}` |
 | `GET /api/problems` | `{problems:[]}` |
-| `GET /api/plan-tasks` | `{tasks:[]}` |
 | `GET /api/plan-templates` | `{templates:[]}` |
 | `GET /api/competitors` | `{competitors:[]}` |
 | `GET /api/peers` | `{peers:[], mineCount:0, sharedCount:0, sharedByMeCount:0}` |
@@ -322,6 +342,7 @@
 | 商机列表实现 | `apps/server/internal/handler/deal.go`、`service/deal.go`、`repository/deal.go`、`model/customer_activity.go`（Deal/DealEvent） |
 | 待办列表实现 | `apps/server/internal/handler/todo.go`、`service/todo.go`、`repository/todo.go`、`model/todo.go` |
 | 备忘列表实现 | `apps/server/internal/handler/memo.go`、`service/memo.go`、`repository/memo.go`、`model/memo.go` |
+| 计划任务列表实现 | `apps/server/internal/handler/plan_task.go`、`service/plan_task.go`、`repository/plan_task.go`、`model/plan_task.go` |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |
