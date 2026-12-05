@@ -85,6 +85,13 @@
 入口 `handler/deal.go` → `service/deal.go` → `repository/deal.go`，`dto/deal.go` 显式映射；`Deal`/`DealEvent`
 模型在 `model/customer_activity.go`（客户派生复用同一 `Deal`）。
 
+**待办列表也已接真实查询**：`GET /api/todos` → `{todos:[...]}`。待办是**个人数据**，可见性用
+`canSeePersonalData`（`todo.ownerId == 当前用户 id`），**不看角色、不看团队**——管理员也只看自己的；
+平台身份返回空列表。排序 `done ASC, created_at DESC`。`status` 空兜底 `"pending"`；`dueAt` 是字符串
+（Node 列为 varchar，可为自然语言文本）；`impactAmount` 为 NULL、字符串外键空值、时间列无值时不出现该键。
+入口 `handler/todo.go` → `service/todo.go` → `repository/todo.go`，`dto/todo.go` 显式映射，`model/todo.go` 为读模型。
+已知差异：Node 同请求还会跑 `archiveExpiredTodos` 写归档，本服务当前只做读，不复刻。
+
 `user` 由鉴权链路装配成 `dto.UserResponse`（`publicUser` + IAM 三字段）；其余端点各自返回
 自己的对象。
 
@@ -130,7 +137,7 @@
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表已移出兼容层、改走真实查询。
 
 ### 登录锁定与兼容层
 

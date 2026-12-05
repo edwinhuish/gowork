@@ -62,6 +62,10 @@
   `deals` 不保证顺序；`events` 按 `createdAt` 倒序、只含可见商机的事件，`operatorName` 查不到时为 `"未知操作人"`。
   `closedAt`/`archivedAt`/`revisitAt`/`wonReason`/`lostReason`/`lostReasonCategory`/`orderId`/`packagingPlanId`
   以及事件的 `fromStage`/`toStage`/`nextAction`/`nextActionAt`/`relatedDocumentId` 无值时该键不出现。
+- 待办列表：`GET /api/todos`，响应 `{ todos: Todo[] }`。`Todo` 逐字段对应 `src/modules/models.ts` 的 `Todo`。
+  **只返回当前登录用户本人的待办**（与角色/团队无关）；排序 `done ASC, created_at DESC`；
+  `status` 空兜底 `"pending"`；`dueAt` 是字符串（可为自然语言）。`impactAmount` 为 NULL、
+  字符串外键（`customerId` 等）空、时间列（`historyAt`/`completedAt`/`cancelledAt`）无值时该键不出现。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、

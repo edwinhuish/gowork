@@ -220,6 +220,30 @@
 `operatorName` = 用户姓名，查不到时回退 `"未知操作人"`；`fromStage`/`toStage`/`nextAction`/
 `nextActionAt`/`relatedDocumentId` 无值时不出现该键。
 
+## 6c. 待办列表（已接真实查询）
+
+`GET /api/todos`
+
+| 项 | 约定 |
+|---|---|
+| 成功响应 | `{"todos":[Todo...]}`；永远是数组 |
+| 可见性 | **只看本人**（`canSeePersonalData`：`todo.ownerId === 当前用户 id`），与角色/团队无关；平台身份返回空列表 |
+| 排序 | `done ASC, created_at DESC`（未完成在前，同序内新创建的在前） |
+
+`Todo` 字段与 Node 的 `Todo` 一一对应（camelCase），不裁剪：
+`id`/`title`/`type`/`priority`/`status`/`pinState`/`sortOrder`/`dueAt`/`ownerId`/`teamId`/
+`related`/`done`/`impactAmount`/`createdAt`/`historyAt`/`customerId`/`dealId`/`reminderRuleId`/
+`triggerKey`/`snoozedFrom`/`snoozeReason`/`snoozeCount`/`snoozedBy`/`completedBy`/`completionResult`/
+`leadId`/`prospectCandidateId`/`tenantProspectId`/`outreachChannel`/`touchpointId`/
+`cancellationReason`/`completedAt`/`cancelledAt`。
+兜底与 Node 读库一致：`status` 空→`"pending"`；`pinState`/`sortOrder`/`snoozeCount` 恒有值。
+`impactAmount` 为 NULL、以及上述字符串外键（`customerId` 等）空值、时间列
+（`historyAt`/`completedAt`/`cancelledAt`）无值时**不出现该键**。
+`dueAt` 是字符串（Node 列为 varchar，可为自然语言文本），不是时间戳。
+
+已知差异：Node 同一请求会顺带跑 `archiveExpiredTodos`（把过期未处理的待办标 `historyAt`/`status`），
+那是写路径；本服务当前只做读端点，不复刻，登记在 `.ai/memory/03-execution-log.md`。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -229,7 +253,6 @@
 | 路径 | 空结构 |
 |---|---|
 | `GET /api/dashboard/summary` | 全零 `DashboardSummary`（各 breakdown 为 `[]`） |
-| `GET /api/todos` | `{todos:[]}` |
 | `GET /api/reminders` | `{reminders:[]}` |
 | `GET /api/import-export/jobs` | `{jobs:[]}` |
 | `GET /api/trade-documents` | `{documents:[]}` |
@@ -279,6 +302,7 @@
 | 客户列表实现 | `apps/server/internal/handler/customer.go`、`service/customer.go`、`service/customer_scope.go`、`repository/customer.go` |
 | 线索列表实现 | `apps/server/internal/handler/lead.go`、`service/lead.go`、`repository/lead.go`、`model/lead.go` |
 | 商机列表实现 | `apps/server/internal/handler/deal.go`、`service/deal.go`、`repository/deal.go`、`model/customer_activity.go`（Deal/DealEvent） |
+| 待办列表实现 | `apps/server/internal/handler/todo.go`、`service/todo.go`、`repository/todo.go`、`model/todo.go` |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |
