@@ -427,9 +427,6 @@
 |---|---|
 | `GET /api/dashboard/summary` | 全零 `DashboardSummary`（各 breakdown 为 `[]`） |
 | `GET /api/import-export/jobs` | `{jobs:[]}` |
-| `GET /api/trade-documents` | `{documents:[]}` |
-| `GET /api/document-defaults` | `{profile:{...}, canManage:false}` |
-| `GET /api/document-assets` | 四类素材空数组 |
 | `GET /api/wecom/messages` | `{messages:[]}` |
 | `GET /api/knowledge/assets` | `{assets:[]}` |
 | `GET /api/exams` | `{exams:[], report:{...}, canManage:false, candidates:[]}` |
@@ -462,6 +459,7 @@
 | 机器码定义 | `apps/server/internal/service/auth.go`（`INVALID_CREDENTIALS` / `TEAM_EXPIRED`） |
 | 路由表与兼容端点 | `apps/server/internal/server/router.go`、`handler/compat.go` |
 | 客户列表实现 | `apps/server/internal/handler/customer.go`、`service/customer.go`、`service/customer_scope.go`、`repository/customer.go` |
+| 单证三端点实现 | `apps/server/internal/handler/trade_document.go`、`service/trade_document.go`、`service/document_asset.go`、`repository/trade_document.go` |
 | 线索列表实现 | `apps/server/internal/handler/lead.go`、`service/lead.go`、`repository/lead.go`、`model/lead.go` |
 | 商机列表实现 | `apps/server/internal/handler/deal.go`、`service/deal.go`、`repository/deal.go`、`model/customer_activity.go`（Deal/DealEvent） |
 | 待办列表实现 | `apps/server/internal/handler/todo.go`、`service/todo.go`、`repository/todo.go`、`model/todo.go` |

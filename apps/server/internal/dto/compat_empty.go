@@ -1,7 +1,5 @@
 package dto
 
-import "time"
-
 // 本文件是「兼容层」的响应形状：前端 refreshAll 一次性并行拉取的端点（dashboard/summary
 // 与二十余个列表）。阶段三只要求这些端点返回 200 且形状被前端接受——列表为空、
 // 计数为 0、可选对象为 null。前端对每一项都是「取字段 → 存 state → 渲染」，
@@ -23,33 +21,12 @@ type EmptyTradeDocuments struct {
 
 // EmptyDocumentDefaults 对应 GET /api/document-defaults：profile 不可为空对象，
 // 前端直接读它的字段（seller / bankInfo 等），这里给一个零值 profile。
+//
+// profile 的具体形状见 dto.DocumentDefaultProfile（trade_document.go）：该端点已接上真实查询，
+// 空对象只剩兼容层导出时的占位意义。
 type EmptyDocumentDefaults struct {
 	Profile   DocumentDefaultProfile `json:"profile"`
 	CanManage bool                   `json:"canManage"`
-}
-
-// DocumentDefaultProfile 是单证默认抬头。字段是前端 models.ts 的 DocumentDefaultProfile。
-type DocumentDefaultProfile struct {
-	TeamID               string `json:"teamId"`
-	Seller               string `json:"seller"`
-	BrandMarkText        string `json:"brandMarkText"`
-	SellerAddress        string `json:"sellerAddress"`
-	SellerContact        string `json:"sellerContact"`
-	SellerPhone          string `json:"sellerPhone"`
-	SellerEmail          string `json:"sellerEmail"`
-	SellerWebsite        string `json:"sellerWebsite"`
-	SellerTaxNo          string `json:"sellerTaxNo"`
-	BankInfo             string `json:"bankInfo"`
-	ValidityDays         int    `json:"validityDays"`
-	Notes                string `json:"notes"`
-	Language             string `json:"language"`
-	TemplateStyle        string `json:"templateStyle"`
-	LetterheadID         string `json:"letterheadId"`
-	StampID              string `json:"stampId"`
-	SignatureID          string `json:"signatureId"`
-	IncludeProductImages bool   `json:"includeProductImages"`
-	UpdatedBy            string `json:"updatedBy"`
-	UpdatedAt            string `json:"updatedAt"`
 }
 
 // EmptyDocumentAssets 对应 GET /api/document-assets。
@@ -126,22 +103,4 @@ type EmptyProducts struct {
 // EmptyShipments 对应 GET /api/tools/shipments（前端带 .catch，可失败）。
 type EmptyShipments struct {
 	Shipments []any `json:"shipments"`
-}
-
-// emptySummary 返回一份全零的仪表盘摘要。
-func emptySummary(owner, period string) DashboardSummary {
-	now := time.Now().UTC()
-	return DashboardSummary{
-		Period:           period,
-		From:             now.AddDate(0, 0, -30).Format("2006-01-02"),
-		To:               now.Format("2006-01-02"),
-		ScopedOwner:      owner,
-		StageBreakdown:   []DashboardStageCount{},
-		SourceBreakdown:  []DashboardSourceCount{},
-		OwnerBreakdown:   []DashboardOwnerCount{},
-		Trend:            []DashboardTrendPoint{},
-		RecentActivities: []DashboardActivityEntry{},
-		UpcomingTasks:    []DashboardUpcomingTask{},
-		Leaderboard:      []DashboardLeaderRow{},
-	}
 }

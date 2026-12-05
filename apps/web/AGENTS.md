@@ -90,6 +90,21 @@
   `sharedBy`/`shareReason`/`sharedFromTeamId`/`adoptedFromPeerId`/`sharedAt` 恒为字符串（无值为 `""`）；
   其余可空列（`country`/`industry`/`contact`…、竞争对手与案例除 `company`/`title` 外的字符串列）无值为 `null`；
   时间有值为 ISO 字符串、无值为 `null`。库列改名：`result_text → result`、`reusable_points → reusablePoints`。
+- 单证三端点已接真实数据（后端表沿用迁移前的 Node 库，只读）：
+  `GET /api/trade-documents`（可选 `?orderId=`）响应 `{ documents: TradeDocument[] }`，可见性按
+  `canSeeOwner`；不带 `orderId` 取按 `updatedAt` 倒序的最近 9 条、带 `orderId` 取该订单最近 100 条。
+  序列化混合口径：`brandMarkText`/`sellerContact`/`sellerPhone`/`sellerEmail`/`sellerWebsite`/
+  `sellerTaxNo` 空为 `""`，`language`/`templateStyle`/`status` 空为 `"EN"`/`"rose"`/`"draft"`；
+  `issueDate`/`buyer`/`sellerAddress`/`currency`/`bankInfo`/`approvedAt`/`updatedAt` 等无值为 `null`；
+  `derivedFrom*`/`import*`/`letterheadId`/`stampId`/`signatureId`/`templateData`/`*.Snapshot`/
+  `orderId` 无值时缺键；`audits`/`sendRecords`/`items` 恒为数组。库列改名：`doc_type → type`、
+  `doc_number → number`。
+  `GET /api/document-defaults` 响应 `{ profile: DocumentDefaultProfile, canManage }`；`profile`
+  每个键恒存在（空值多为 `""`），默认 `currency="USD"`、`incoterm="DAP"`、
+  `paymentTerm="T/T 100% in advance"`、`shippingMethod="Sea freight"`；无档案时用公司档案 +
+  默认抬头拼出。`GET /api/document-assets` 响应 `{ letterheads, stamps, signatures, canManage }`，
+  只含本团队，`canManage`（`system.settings.manage`）才返回停用素材；排序默认优先、`updatedAt` 倒序。
+  三端点的 `canManage` 都来自 `system.settings.manage` 权限。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、

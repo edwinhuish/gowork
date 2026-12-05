@@ -44,6 +44,7 @@ type Handlers struct {
 	Commission       *handler.CommissionHandler
 	Reminder         *handler.ReminderHandler
 	ProspectAssignee *handler.ProspectAssigneeHandler
+	TradeDocument    *handler.TradeDocumentHandler
 	Compat           *handler.CompatHandler
 }
 
@@ -326,9 +327,16 @@ func registerRoutes(
 	compat := h.Compat
 	compatGet(s, secured, "/api/dashboard/summary", "getDashboardSummary", "仪表盘摘要", compat.Summary)
 	compatGet(s, secured, "/api/import-export/jobs", "listImportExportJobs", "导入导出任务", compat.Jobs)
-	compatGet(s, secured, "/api/trade-documents", "listTradeDocuments", "单证列表", compat.TradeDocuments)
-	compatGet(s, secured, "/api/document-defaults", "getDocumentDefaults", "单证默认抬头", compat.DocumentDefaults)
-	compatGet(s, secured, "/api/document-assets", "listDocumentAssets", "单证素材", compat.DocumentAssets)
+	// 单证三端点已接上真实查询：列表按 canSeeOwner 过滤团队全集；默认抬头与素材按本团队取。
+	fuego.Get(s, "/api/trade-documents", h.TradeDocument.List,
+		slices.Concat(doc("listTradeDocuments", "单证列表", "tradeDocument"), secured)...,
+	)
+	fuego.Get(s, "/api/document-defaults", h.TradeDocument.Defaults,
+		slices.Concat(doc("getDocumentDefaults", "单证默认抬头", "tradeDocument"), secured)...,
+	)
+	fuego.Get(s, "/api/document-assets", h.TradeDocument.Assets,
+		slices.Concat(doc("listDocumentAssets", "单证素材", "tradeDocument"), secured)...,
+	)
 	compatGet(s, secured, "/api/wecom/messages", "listWecomMessages", "企微消息", compat.WecomMessages)
 	compatGet(s, secured, "/api/knowledge/assets", "listKnowledgeAssets", "知识库素材", compat.KnowledgeAssets)
 	compatGet(s, secured, "/api/exams", "listExams", "考试", compat.Exams)

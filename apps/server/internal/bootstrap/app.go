@@ -68,6 +68,13 @@ var models = []any{
 	&model.SalesRecordAudit{},
 	&model.CommissionCalculation{},
 	&model.CommissionItem{},
+	// 以下五张表在迁移前由 Node 侧维护；本服务的操作是只读，但新库（含测试）需要能建表。
+	&model.TradeDocument{},
+	&model.DocumentDefaultProfile{},
+	&model.CompanyProfile{},
+	&model.DocumentLetterhead{},
+	&model.DocumentStamp{},
+	&model.DocumentSignature{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -167,6 +174,12 @@ func New(cfg *config.Config, version string) (*App, error) {
 	commissionRepo := repository.NewCommissionRepository(db)
 	commissionSvc := service.NewCommissionService(commissionRepo)
 
+	// 单证：列表走 canSeeOwner，默认抬头与素材按本团队。表沿用 Node 原库，只读不建。
+	tradeDocumentRepo := repository.NewTradeDocumentRepository(db)
+	tradeDocumentSvc := service.NewTradeDocumentService(tradeDocumentRepo)
+	documentAssetRepo := repository.NewDocumentAssetRepository(db)
+	documentAssetSvc := service.NewDocumentAssetService(documentAssetRepo)
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数：登录接口按 IP 分桶，计数与会话共享同一套存储，
 	// 切 redis 之后多实例也共用一份。
@@ -187,6 +200,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Commission:       handler.NewCommissionHandler(commissionSvc),
 		Reminder:         handler.NewReminderHandler(service.NewReminderService(repository.NewReminderRepository(db))),
 		ProspectAssignee: handler.NewProspectAssigneeHandler(service.NewProspectAssigneeService(userRepo)),
+		TradeDocument:    handler.NewTradeDocumentHandler(tradeDocumentSvc, documentAssetSvc),
 		Compat:           handler.NewCompatHandler(),
 	}, version)
 

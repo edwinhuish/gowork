@@ -60,16 +60,19 @@ func (h *CompatHandler) Jobs(c fuego.ContextNoBody) (dto.EmptyJobs, error) {
 }
 
 // TradeDocuments 处理 GET /api/trade-documents。
+// 已由 TradeDocumentHandler 接上真实查询，这里保留仅为兼容层导出形状时参考，不再注册路由。
 func (h *CompatHandler) TradeDocuments(c fuego.ContextNoBody) (dto.EmptyTradeDocuments, error) {
 	return dto.EmptyTradeDocuments{Documents: emptyList()}, nil
 }
 
 // DocumentDefaults 处理 GET /api/document-defaults。
+// 已由 TradeDocumentHandler 接上真实查询，这里保留仅为兼容层导出形状时参考，不再注册路由。
 func (h *CompatHandler) DocumentDefaults(c fuego.ContextNoBody) (dto.EmptyDocumentDefaults, error) {
 	return dto.EmptyDocumentDefaults{Profile: dto.DocumentDefaultProfile{}}, nil
 }
 
 // DocumentAssets 处理 GET /api/document-assets。
+// 已由 TradeDocumentHandler 接上真实查询，这里保留仅为兼容层导出形状时参考，不再注册路由。
 func (h *CompatHandler) DocumentAssets(c fuego.ContextNoBody) (dto.EmptyDocumentAssets, error) {
 	return dto.EmptyDocumentAssets{
 		Letterheads: emptyList(), Stamps: emptyList(), Signatures: emptyList(),

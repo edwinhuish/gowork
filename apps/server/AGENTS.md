@@ -153,6 +153,26 @@ competitors `threat_level='high'` 优先；case-studies `status='published'` 优
 入口 `handler/prospect_assignee.go` → `service/prospect_assignee.go` → `repository/user.go`
 （`ListActiveByTeam`），响应 `dto/prospect_assignee.go`。
 
+**单证三个查询端点也已接真实查询**（表沿用迁移前的 Node 库，只读、不建表）：
+`GET /api/trade-documents`（可选 `?orderId=`）→ `{documents:[...]}`；取团队全集 → `canSeeOwner`
+过滤 → 可选 `orderId` 精确过滤 → `updatedAt` 倒序 → 截断（无 `orderId` 9 条、有 `orderId` 100 条）。
+平台身份得空列表。序列化是**混合口径**（复刻 Node `||` 与 `|| undefined`）：`brandMarkText`/`sellerContact`/
+`sellerPhone`/`sellerEmail`/`sellerWebsite`/`sellerTaxNo` 空为 `""`，`language`/`templateStyle`/`status`
+空为 `"EN"`/`"rose"`/`"draft"`，`customerId`/`dealId` 空为 `""`；`issueDate`/`buyer`/`buyerAddress`/
+`buyerContact`/`seller`/`sellerAddress`/`currency`/`incoterm`/`paymentTerm`/`shippingMethod`/
+`portLoading`/`portDischarge`/`validityDate`/`bankInfo`/`notes`/`approvedAt`/`updatedAt` 无值为 `null`；
+`derivedFrom*`/`import*`/`letterheadId`/`stampId`/`signatureId`/`approvalNote`/`approvedBy`/
+`letterheadSnapshot`/`stampSnapshot`/`signatureSnapshot`/`templateData`/`orderId` 无值时缺键；
+`audits`/`sendRecords`/`items` 由 `*_json` 解析、恒为数组。库列改名：`doc_type → type`、`doc_number → number`。
+`GET /api/document-defaults` → `{profile, canManage}`；有 `document_default_profiles` 记录整份返回，
+否则用 `company_profiles` + 启用的默认/首个抬头拼出（抬头优先、公司档案兜底）；`profile` 每个键恒存在。
+`GET /api/document-assets` → `{letterheads, stamps, signatures, canManage}`；只取本团队，`canManage`
+（`system.settings.manage`）才含停用素材，排序默认优先 → `updatedAt` 倒序；`match*Json`/`placement` 类
+JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。三端点的 `canManage` 都来自 `system.settings.manage`。
+入口 `handler/trade_document.go` → `service/trade_document.go`（列表）+ `service/document_asset.go`（默认抬头与素材）
+→ `repository/trade_document.go`，模型 `model/trade_document.go`、`model/document_default.go`、
+`model/document_asset.go`，响应 `dto/trade_document.go`。
+
 `user` 由鉴权链路装配成 `dto.UserResponse`（`publicUser` + IAM 三字段）；其余端点各自返回
 自己的对象。
 
@@ -198,7 +218,7 @@ competitors `threat_level='high'` 优先；case-studies `status='published'` 优
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点已移出兼容层、改走真实查询。
 
 ### 登录锁定与兼容层
 
@@ -324,7 +344,8 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 7. `internal/server/router.go`：把 handler 直接交给 `fuego.Get/Post/...`，再用
    `slices.Concat(doc(...), secured)` 复用「鉴权 + 安全声明」。需要登录的接口必须挂 `secured`，
    漏了会把接口变成公开且不报错——由 `internal/server/access_test.go` 兜住，所以别删那个文件。
-   只有空数据、形状与契约一致的只读占位接口，走 `compatGet` 泛型 helper 统一挂载。
+   只有空数据、形状与契约一致的只读占位接口，走 `compatGet` 泛型 helper 统一挂载；
+   单证三端点已移出兼容层，`CompatHandler` 上保留的同名方法不再注册路由。
 8. 测试：至少覆盖 service 的校验分支；仓储的特殊查询补集成测试。
 9. 第 4 步定下的字段名，就是第 1 节那份对外承诺的一部分：改名按破坏性变更处理。
 
