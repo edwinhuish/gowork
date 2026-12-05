@@ -123,6 +123,16 @@
   本团队全部、普通销售只看本人，前端不需要自己过滤。服务端已按 `updatedAt` 倒序。序列化：字符串列
   空值 `""`；`status` 缺省 `draft`、`statusSource` 缺省 `local`；`lastSyncedAt` 空串时**键缺失**
   （前端读出来是 `undefined`）；`trackingEvents`/`items` 恒为数组；`updatedAt` 为 ISO。
+- 仪表盘摘要已接真实数据：`GET /api/dashboard/summary` 响应逐字段对应 `src/modules/models.ts`
+  的 `DashboardSummary`（`scope`/`scopeLabels`/`updatedAt`/`periods{today,week,month}`/`briefing`/
+  `metrics`/`schedule`/`quality`/`leadFunnel`/`pipelineHealth`/`todoInsights`/`priorityTasks`），
+  所有数组恒为数组、不会缺键。**可见性由服务端算好**：客户/商机/线索/提醒/企微按归属、待办仅本人、
+  知识库按发布状态、考试按可访问范围，前端不需要再过滤。`scope`/`scopeLabels`/`briefing.riskLabel`
+  当前恒为本人口径（服务端尚未解析 IAM 数据范围），直接展示即可，不要据此隐藏入口。
+- 导入导出任务列表已接真实数据：`GET /api/import-export/jobs` 响应 `{ jobs: ImportExportJob[] }`，
+  空表为 `[]`（不是 `null`），可直接 `.map`。`rows` 恒为数字（库中 `NULL` 记 0），`createdAt` 是库中的
+  字符串原样返回（可能是「刚刚」这类文案，不要当 ISO 解析），`operatorId` 不返回——服务端已按可见性
+  过滤，前端拿到的就是本人可见的任务。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、
