@@ -1,12 +1,9 @@
 package handler
 
 import (
-	"time"
-
 	"github.com/go-fuego/fuego"
 
 	"example.com/app/internal/dto"
-	"example.com/app/internal/server/ctxs"
 )
 
 // CompatHandler 是「兼容层」：前端首屏 refreshAll 一次性并行拉取的业务端点。
@@ -25,34 +22,6 @@ func NewCompatHandler() *CompatHandler { return &CompatHandler{} }
 //
 // 用 any 作元素类型：阶段三不定义这些业务模型，前端只遍历数组，空数组足够。
 func emptyList() []any { return []any{} }
-
-// Summary 处理 GET /api/dashboard/summary：返回全零摘要，让仪表盘渲染成空面板。
-func (h *CompatHandler) Summary(c fuego.ContextNoBody) (dto.DashboardSummary, error) {
-	p, _ := ctxs.ActorFrom(c.Request().Context())
-	owner := ""
-	if p != nil {
-		owner = p.UserID
-	}
-	return emptySummary(owner, c.QueryParam("period")), nil
-}
-
-// emptySummary 返回一份全零的仪表盘摘要：所有分组都是空数组，计数为 0。
-func emptySummary(owner, period string) dto.DashboardSummary {
-	now := time.Now().UTC()
-	return dto.DashboardSummary{
-		Period:           period,
-		From:             now.AddDate(0, 0, -30).Format("2006-01-02"),
-		To:               now.Format("2006-01-02"),
-		ScopedOwner:      owner,
-		StageBreakdown:   []dto.DashboardStageCount{},
-		SourceBreakdown:  []dto.DashboardSourceCount{},
-		OwnerBreakdown:   []dto.DashboardOwnerCount{},
-		Trend:            []dto.DashboardTrendPoint{},
-		RecentActivities: []dto.DashboardActivityEntry{},
-		UpcomingTasks:    []dto.DashboardUpcomingTask{},
-		Leaderboard:      []dto.DashboardLeaderRow{},
-	}
-}
 
 // Jobs 处理 GET /api/import-export/jobs。
 func (h *CompatHandler) Jobs(c fuego.ContextNoBody) (dto.EmptyJobs, error) {

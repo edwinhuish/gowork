@@ -66,6 +66,63 @@ func (s *ExamService) List(ctx context.Context, actor *ctxs.Principal) (dto.Exam
 	return dto.ExamsResponse{Exams: exams, Report: report, CanManage: canManage, Candidates: candidates}, nil
 }
 
+// DashboardStats 返回仪表盘需要的考试侧统计，口径与 GET /api/exams 完全一致。
+//
+//   - totalAttempts / passedAttempts 取自 examReport（已按 canAccessExam 与作答归属过滤），
+//     供仪表盘算 examPassRate；
+//   - unfinished 对齐 Node reports.ts：training.manage 数「未发布」考试，
+//     否则数「已发布且本人没有通过的作答」。
+//
+// 单独暴露这个方法而不是让仪表盘自己再查一遍库，是为了让两页的通过率永远同源。
+func (s *ExamService) DashboardStats(ctx context.Context, actor *ctxs.Principal) (dto.DashboardExamStats, error) {
+	ds, err := s.loadDataset(ctx, actor)
+	if err != nil {
+		return dto.DashboardExamStats{}, err
+	}
+	canManage := s.canManageTraining(actor)
+
+	scopedExams := make([]model.Exam, 0, len(ds.exams))
+	for _, exam := range ds.exams {
+		if s.canAccessExam(actor, exam, ds) {
+			scopedExams = append(scopedExams, exam)
+		}
+	}
+
+	report := s.examReport(actor, ds, canManage)
+
+	unfinished := 0
+	if canManage {
+		for _, exam := range scopedExams {
+			if derefString(exam.Status) != "published" {
+				unfinished++
+			}
+		}
+	} else {
+		actorID := principalID(actor)
+		for _, exam := range scopedExams {
+			if derefString(exam.Status) != "published" {
+				continue
+			}
+			passed := false
+			for _, attempt := range ds.attempts {
+				if attempt.ExamID == exam.ID && attempt.UserID == actorID && attempt.Passed != nil && *attempt.Passed {
+					passed = true
+					break
+				}
+			}
+			if !passed {
+				unfinished++
+			}
+		}
+	}
+
+	return dto.DashboardExamStats{
+		TotalAttempts:  report.TotalAttempts,
+		PassedAttempts: report.PassedAttempts,
+		Unfinished:     unfinished,
+	}, nil
+}
+
 // dataset 是一次请求内取回的团队可见数据集合（对齐 Node getStore 的各集合）。
 type dataset struct {
 	exams       []model.Exam

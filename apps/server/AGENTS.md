@@ -222,8 +222,7 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 | `TEAM_EXPIRED` | 401 | 团队 / 账号已过有效期 |
 | `INVALID_CREDENTIALS` | 401 | 邮箱或密码错误 / 账号停用 |
 
-除这两个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 区分。HTTP 状态码语义：
-| HTTP | 语义 |
+除这两个外不新增机器码：其余失败单凭 HTTP 状态码 + `message` 区分。HTTP 状态码语义：| HTTP | 语义 |
 |---|---|
 | 200 | 成功 |
 | 400 | 参数错误 / 业务校验不通过 |
@@ -256,7 +255,16 @@ JSON 列解析后输出对象/数组，摆放参数非法整体回落默认。�
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表、考试列表已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表、提成三个查询端点、单证三个查询端点、问题列表、产品列表、发货单列表、考试列表、仪表盘摘要已移出兼容层、改走真实查询。
+
+**仪表盘摘要已接真实查询**：`GET /api/dashboard/summary`，响应形状与前端 `DashboardSummary`
+逐字段对应（`scope`、`scopeLabels`、`updatedAt`、`periods{today,week,month}`、`briefing`、
+`metrics`、`schedule`、`quality`、`leadFunnel`、`pipelineHealth`、`todoInsights`、`priorityTasks`），
+字段一个都不能少。聚合口径移植自 Node `reports.ts`：客户/商机/线索/提醒/企微走 `canSeeOwner`，
+待办只有本人（`ownerId === userId`），知识库按 `published` + 归属判定，考试统计复用
+`ExamService.DashboardStats`；日期键统一 `Asia/Shanghai`。入口 `handler/dashboard.go`
+→ `service/dashboard.go`，仓储用 `repository/knowledge_asset.go`、`repository/import_export.go`
+与各域既有仓储，DTO 在 `dto/dashboard.go`。
 
 ### 登录锁定与兼容层
 

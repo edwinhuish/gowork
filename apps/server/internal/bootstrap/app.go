@@ -86,6 +86,11 @@ var models = []any{
 	&model.ExamAttempt{},
 	&model.ExamAssignment{},
 	&model.ExamSnapshot{},
+	// 仪表盘与导入导出读取的三张表同样来自既有库，只读；新库需要能建表。
+	&model.KnowledgeAsset{},
+	&model.WecomMessage{},
+	// 提醒规则：仪表盘要读已启用的提醒数，同样来自既有库；新库需要能建表。
+	&model.Reminder{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -187,6 +192,13 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// 考试：只读，按团队取相关表后在 service 里复刻 Node 的过滤与报告派生。
 	examRepo := repository.NewExamRepository(db)
 	examSvc := service.NewExamService(examRepo)
+
+	// 仪表盘：把各域仓储复用给 dashboard 做聚合；导入导出按操作人可见性过滤任务。
+	knowledgeAssetRepo := repository.NewKnowledgeAssetRepository(db)
+	wecomMessageRepo := repository.NewWecomMessageRepository(db)
+	memoReminderRepo := repository.NewReminderRepository(db)
+	dashboardSvc := service.NewDashboardService(customerRepo, leadRepo, dealRepo, todoRepo,
+		memoReminderRepo, knowledgeAssetRepo, wecomMessageRepo, examSvc)
 	productRepo := repository.NewProductRepository(db)
 	productSvc := service.NewProductService(productRepo)
 	shipmentRepo := repository.NewShipmentRepository(db)
@@ -221,10 +233,11 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Product:          handler.NewProductHandler(productSvc),
 		Shipment:         handler.NewShipmentHandler(shipmentSvc),
 		Commission:       handler.NewCommissionHandler(commissionSvc),
-		Reminder:         handler.NewReminderHandler(service.NewReminderService(repository.NewReminderRepository(db))),
+		Reminder:         handler.NewReminderHandler(service.NewReminderService(memoReminderRepo)),
 		ProspectAssignee: handler.NewProspectAssigneeHandler(service.NewProspectAssigneeService(userRepo)),
 		TradeDocument:    handler.NewTradeDocumentHandler(tradeDocumentSvc, documentAssetSvc),
 		Exam:             handler.NewExamHandler(examSvc),
+		Dashboard:        handler.NewDashboardHandler(dashboardSvc),
 		Compat:           handler.NewCompatHandler(),
 	}, version)
 

@@ -49,6 +49,7 @@ type Handlers struct {
 	ProspectAssignee *handler.ProspectAssigneeHandler
 	TradeDocument    *handler.TradeDocumentHandler
 	Exam             *handler.ExamHandler
+	Dashboard        *handler.DashboardHandler
 	Compat           *handler.CompatHandler
 }
 
@@ -329,7 +330,10 @@ func registerRoutes(
 	// 每条都挂 secured：这些是「按当前用户取数据」的接口，未登录应当 401 让前端回登录页，
 	// 而不是返回一份空数据假装成功。
 	compat := h.Compat
-	compatGet(s, secured, "/api/dashboard/summary", "getDashboardSummary", "仪表盘摘要", compat.Summary)
+	// 仪表盘摘要已接真实查询：按 canSeeOwner / canSeeKnowledgeAsset / canAccessExam 逐类过滤。
+	fuego.Get(s, "/api/dashboard/summary", h.Dashboard.Summary,
+		slices.Concat(doc("getDashboardSummary", "仪表盘摘要", "dashboard"), secured)...,
+	)
 	compatGet(s, secured, "/api/import-export/jobs", "listImportExportJobs", "导入导出任务", compat.Jobs)
 	// 单证三端点已接上真实查询：列表按 canSeeOwner 过滤团队全集；默认抬头与素材按本团队取。
 	fuego.Get(s, "/api/trade-documents", h.TradeDocument.List,

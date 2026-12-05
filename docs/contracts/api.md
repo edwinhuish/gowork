@@ -480,15 +480,66 @@
 `maxAttempts→1`、`teamId→"all"`。可空时间列无值时**键缺失**（`omitempty`）；
 `candidates` 只在 `canManage` 时非空，含本团队其它在职账号的 `{id,name,role,avatar}`。
 
+## 6k. 仪表盘摘要（已接真实查询）
+
+`GET /api/dashboard/summary` 已接真实聚合（不再是兼容层全零）。响应形状以
+`apps/web/src/modules/models.ts` 的 `DashboardSummary` 为准，语义照搬 Node
+`packages/backend/src/routes/reports.ts`。**没有查询参数**（Node 侧 `period` 未使用）。
+
+作用域（逐条，均先取本团队全集再过滤）：
+
+| 数据 | 规则 |
+|---|---|
+| 客户 / 商机 / 线索 / 提醒 / 企微消息 | `canSeeOwner`（平台身份不可见；super_admin 全部；admin/manager 同团队；其余只看本人；带自定义 IAM 权限但未解析 dataScope 时收紧为不可见） |
+| 待办 | `canSeePersonalData`：仅 `ownerId == 本人` |
+| 知识库 | `canSeeKnowledgeAsset`：团队不符或平台身份不可见；`published` 直接可见，否则按 `canSeeOwner` |
+| 考试 | `canAccessExam`（与 `GET /api/exams` 同一判定） |
+
+派生口径：
+
+- `scopedDeals` 只含 `!archivedAt && stage ∉ {成交, 丢单}`；`activeTodos` 只含 `!historyAt`，
+  `pendingTodos` 为 `activeTodos` 中 `!done`；`overdueTodos` 为 `pendingTodos` 中 `priority=="high"`。
+- 日期一律用 `Asia/Shanghai` 的 `YYYY-MM-DD`（`en-CA`）：`todayKey`、`weekStartKey`（周一）/
+  `weekEndKey`（+6）、`monthStartKey`（当月 01）/ `monthEndKey`（当月末）。
+- `periods` 固定三个键 `today`/`week`/`month`，每项 `{label,start,end,expectedDeals,expectedAmounts,
+  pendingTodos,highPriorityTodos,newLeads,briefing}`：`expectedDeals` 取 `expectedCloseAt` 落在区间的
+  商机；`periodTodos` 按 `todoDueDateKey(dueAt)` 落区间（见下）；`newLeads` 取 `createdAt` 落区间的
+  活跃线索；`expectedAmounts` 按 `currency`（空串记 `"未设置"`）累加并四舍五入，金额倒序、同额按币种升序。
+- `todoDueDateKey`：`dueAt` 以 `YYYY-MM-DD` 开头取该日期；含「后天」+2 天、含「明天」+1 天、
+  含「今天」或形如 `HH:mm` 取今天；`本周[一二三四五六日天]` 取 `weekStart` 加序号（上限 6）；否则空串。
+- `briefing.riskAmount` = 风险客户金额和；`riskCustomers` = `nextReminder` 含「逾期」或 `health<60`；
+  `closableDeals`/`closableAmount` = 阶段为 `已报价`/`样品`/`谈判` 的商机数与金额和。
+- `priorityTasks`：`score = min(100, 金额权重 + 阶段权重 + 风险权重 + 待办权重)`，金额权重
+  `round(amount/maxAmount*35)`（`maxAmount` 至少 1），阶段权重 谈判30/样品24/已报价20/已联系12/询盘8/其它6，
+  风险权重 逾期25 / `health<60` 18 / 否则 0，关联待办 10；`tone` 阈值 80/60 对应 `red`/`amber`/`brand`；
+  按 `score` 降序、金额降序取前 3。`reason` 为四段「·」拼接；`action` 与 `badge`（逾期优先，否则阶段）
+  按同一套文案函数。`subtitle = "{country|未知国家} · {stage} · {moneyText} · {nextAction}"`，
+  `moneyText(v) = "$" + round(v/1000) + "k"`。
+- `pipelineHealth` 固定 5 阶段 `询盘/已联系/已报价/样品/谈判`：`width = count ? max(8, round(count/maxCount*100)) : 0`，
+  `tone = riskCount ? "amber" : "aqua"`，`riskCount` 按「逾期或 `health<60`」计。
+- `metrics`：`wecomBoundRate`、`customerCompleteness`（`contact/country/stage/nextReminder` 各 25 分均值取整）、
+  `examPassRate`（已提交作答通过率，无作答为 0）分母为 0 时取 0；`unfinishedExams`：`training.manage`
+  看未发布数，否则看「已发布且本人无通过记录」数；`forecastAmount` = `scopedDeals` 金额和。
+- `quality.avgResponseHours = round((max(1, pendingMessages + 启用提醒数) * 1.6), 1)`。
+- `leadFunnel`：阶段 `entered/pending/valid/customer/deal`，`conversionRate` 首项 100、其余
+  `round(count/首项count*100)`（首项 0 时 0）；`filteredOut` 为已删除或 `invalid`；`dealConversionRate`
+  = 已建商机 / 活跃线索。
+- `todoInsights.weekLoad` 按「待办序号 % 7」分桶、前 7 条各补 1（对齐 Node 实现，不是按真实星期）；
+  `historyCount/historyAmount` 取已归档待办。
+- `scope`/`scopeLabels.business` 依据 IAM 数据范围：Go 侧尚未解析 `iamDataScope`，故**恒为
+  「本人业务数据，本人待办」/「本人业务」**，`scopeLabels.todos` 恒为「本人待办」，
+  `briefing.riskLabel` 恒为「本人名下风险」。`updatedAt` 为当前时间的 ISO 字符串。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
 的 `refreshAll`）。任一失败会中断整页首屏，因此本服务必须让下表全部返回 `200` 与合法空结构
 （后端实现见 `apps/server/internal/handler/compat.go`）：
 
+`GET /api/dashboard/summary` 已接真实查询（见 6k），仍是 `refreshAll` 的成员，但不再走兼容层。
+
 | 路径 | 空结构 |
 |---|---|
-| `GET /api/dashboard/summary` | 全零 `DashboardSummary`（各 breakdown 为 `[]`） |
 | `GET /api/import-export/jobs` | `{jobs:[]}` |
 | `GET /api/wecom/messages` | `{messages:[]}` |
 | `GET /api/knowledge/assets` | `{assets:[]}` |
@@ -531,6 +582,7 @@
 | 同行池 / 竞争对手 / 案例实现 | `apps/server/internal/handler/{peer,competitor,case_study}.go`、`service/{peer,competitor,case_study}.go`、`repository/{peer,competitor,case_study}.go`、`model/{peer,competitor,case_study}.go` |
 | 提成实现 | `apps/server/internal/handler/commission.go`、`service/commission.go`、`repository/commission.go`、`model/commission.go`、`dto/commission.go` |
 | 考试列表实现 | `apps/server/internal/handler/exam.go`、`service/exam.go`、`repository/exam.go`、`model/exam.go`、`dto/exam.go` |
+| 仪表盘摘要实现 | `apps/server/internal/handler/dashboard.go`、`service/dashboard.go`、`repository/knowledge_asset.go`、`repository/import_export.go`、`dto/dashboard.go` |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |
