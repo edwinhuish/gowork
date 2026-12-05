@@ -58,6 +58,7 @@ var models = []any{
 	&model.Todo{},
 	&model.Memo{},
 	&model.PlanTask{},
+	&model.PlanTemplate{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -143,20 +144,25 @@ func New(cfg *config.Config, version string) (*App, error) {
 	planTaskRepo := repository.NewPlanTaskRepository(db)
 	planTaskSvc := service.NewPlanTaskService(planTaskRepo)
 
+	// 计划模板：同样个人数据，只返回本人。
+	planTemplateRepo := repository.NewPlanTemplateRepository(db)
+	planTemplateSvc := service.NewPlanTemplateService(planTemplateRepo)
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数：登录接口按 IP 分桶，计数与会话共享同一套存储，
 	// 切 redis 之后多实例也共用一份。
 	httpServer := server.New(cfg, log, authSvc, c, server.Handlers{
-		Auth:     handler.NewAuthHandler(authSvc, userSvc, cfg),
-		User:     handler.NewUserHandler(userSvc),
-		Iam:      handler.NewIamHandler(iamSvc),
-		Customer: handler.NewCustomerHandler(customerSvc),
-		Lead:     handler.NewLeadHandler(leadSvc),
-		Deal:     handler.NewDealHandler(dealSvc),
-		Todo:     handler.NewTodoHandler(todoSvc),
-		Memo:     handler.NewMemoHandler(memoSvc),
-		PlanTask: handler.NewPlanTaskHandler(planTaskSvc),
-		Compat:   handler.NewCompatHandler(),
+		Auth:         handler.NewAuthHandler(authSvc, userSvc, cfg),
+		User:         handler.NewUserHandler(userSvc),
+		Iam:          handler.NewIamHandler(iamSvc),
+		Customer:     handler.NewCustomerHandler(customerSvc),
+		Lead:         handler.NewLeadHandler(leadSvc),
+		Deal:         handler.NewDealHandler(dealSvc),
+		Todo:         handler.NewTodoHandler(todoSvc),
+		Memo:         handler.NewMemoHandler(memoSvc),
+		PlanTask:     handler.NewPlanTaskHandler(planTaskSvc),
+		PlanTemplate: handler.NewPlanTemplateHandler(planTemplateSvc),
+		Compat:       handler.NewCompatHandler(),
 	}, version)
 
 	app := &App{

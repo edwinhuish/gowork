@@ -127,11 +127,6 @@ type EmptyProblems struct {
 	Problems []any `json:"problems"`
 }
 
-// EmptyPlanTemplates 对应 GET /api/plan-templates。
-type EmptyPlanTemplates struct {
-	Templates []any `json:"templates"`
-}
-
 // EmptyCompetitors 对应 GET /api/competitors。
 type EmptyCompetitors struct {
 	Competitors []any `json:"competitors"`

@@ -76,6 +76,11 @@
   服务端已按 `status`（active < planned < done < cancelled）→ `priority`（high < medium < normal）
   → `updatedAt` 倒序排好，前端不需要再排。每个键恒存在（无值多为 `""`），
   `phase` 空为 `"计划任务"`、`category` 空为 `"客户开发"`、`status` 空为 `"planned"`、`priority` 空为 `"normal"`。
+- 计划模板列表：`GET /api/plan-templates`，响应 `{ templates: PlanTemplate[] }`，逐字段对应
+  `src/modules/models.ts` 的 `PlanTemplate`（库列改名：`section_name → section`、`output_text → output`）。
+  **只返回当前登录用户本人**；服务端已按 `sortOrder` 升序、同序内 `updatedAt` 倒序排好。
+  每个键恒存在：`section` 空为 `"knowledge"`、`phase` 空为 `"计划任务"`、`category` 空为 `"客户开发"`、
+  `priority` 空为 `"normal"`，其余字符串与 `updatedAt` 无值为 `""`，`sortOrder` 恒为数字。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、

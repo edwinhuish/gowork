@@ -28,16 +28,17 @@ import (
 // 显式字段而不是 map 或反射：少一个 handler 编译期就会报错，
 // 而 map 要等到运行到那条路由才发现是 nil。
 type Handlers struct {
-	Auth     *handler.AuthHandler
-	User     *handler.UserHandler
-	Iam      *handler.IamHandler
-	Customer *handler.CustomerHandler
-	Lead     *handler.LeadHandler
-	Deal     *handler.DealHandler
-	Todo     *handler.TodoHandler
-	Memo     *handler.MemoHandler
-	PlanTask *handler.PlanTaskHandler
-	Compat   *handler.CompatHandler
+	Auth         *handler.AuthHandler
+	User         *handler.UserHandler
+	Iam          *handler.IamHandler
+	Customer     *handler.CustomerHandler
+	Lead         *handler.LeadHandler
+	Deal         *handler.DealHandler
+	Todo         *handler.TodoHandler
+	Memo         *handler.MemoHandler
+	PlanTask     *handler.PlanTaskHandler
+	PlanTemplate *handler.PlanTemplateHandler
+	Compat       *handler.CompatHandler
 }
 
 const (
@@ -287,6 +288,11 @@ func registerRoutes(
 		slices.Concat(doc("listPlanTasks", "计划任务", "planTask"), secured)...,
 	)
 
+	// 计划模板列表已接上真实查询：只返回本人模板（canSeePersonalData）。
+	fuego.Get(s, "/api/plan-templates", h.PlanTemplate.List,
+		slices.Concat(doc("listPlanTemplates", "计划模板", "planTemplate"), secured)...,
+	)
+
 	// ---- 兼容层：前端首屏 refreshAll 的端点，一律需要登录、返回成功空数据 ----
 	//
 	// 每条都挂 secured：这些是「按当前用户取数据」的接口，未登录应当 401 让前端回登录页，
@@ -306,7 +312,6 @@ func registerRoutes(
 	compatGet(s, secured, "/api/prospect-list/assignees", "listProspectAssignees", "公海负责人", compat.ProspectAssignees)
 	compatGet(s, secured, "/api/tools/ai-config", "getAiConfig", "AI 配置", compat.AiConfig)
 	compatGet(s, secured, "/api/problems", "listProblems", "问题列表", compat.Problems)
-	compatGet(s, secured, "/api/plan-templates", "listPlanTemplates", "计划模板", compat.PlanTemplates)
 	compatGet(s, secured, "/api/competitors", "listCompetitors", "竞争对手", compat.Competitors)
 	compatGet(s, secured, "/api/peers", "listPeers", "同行池", compat.Peers)
 	compatGet(s, secured, "/api/case-studies", "listCaseStudies", "案例", compat.CaseStudies)

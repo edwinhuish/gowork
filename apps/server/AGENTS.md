@@ -107,6 +107,13 @@
 其余字符串列与 `completedAt`/`cancelledAt`/`rescheduledAt` 无值为 `""`；`dueAt` 是 varchar 原样透出。
 入口 `handler/plan_task.go` → `service/plan_task.go` → `repository/plan_task.go`，`dto/plan_task.go` 显式映射。
 
+**计划模板列表也已接真实查询**：`GET /api/plan-templates` → `{templates:[...]}`。同样是**个人数据**，
+可见性用 `canSeePersonalData`（只看本人），平台身份返回空列表。排序 `sortOrder ASC`、同序内
+`updatedAt` 倒序（仓储 `ORDER BY sort_order ASC, updated_at DESC`）。序列化**每个键恒存在**：
+`section` 空→`"knowledge"`、`phase` 空→`"计划任务"`、`category` 空→`"客户开发"`、`priority` 空→`"normal"`，
+其余字符串列与 `updatedAt` 无值为 `""`。注意库列到线上字段的改名：`section_name → section`、
+`output_text → output`。入口 `handler/plan_template.go` → `service/plan_template.go` → `repository/plan_template.go`。
+
 `user` 由鉴权链路装配成 `dto.UserResponse`（`publicUser` + IAM 三字段）；其余端点各自返回
 自己的对象。
 
@@ -152,7 +159,7 @@
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表已移出兼容层、改走真实查询。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表、线索列表、商机列表、待办列表、备忘列表、计划任务列表、计划模板列表已移出兼容层、改走真实查询。
 
 ### 登录锁定与兼容层
 

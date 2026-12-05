@@ -284,6 +284,25 @@
 `dueAt` 是 varchar 字符串（可为自然语言），原样透出；其余字符串列空值为 `""`；
 `completedAt`/`cancelledAt`/`rescheduledAt` 无值为 **空串 `""`**。
 
+## 6f. 计划模板列表（已接真实查询）
+
+`GET /api/plan-templates`
+
+| 项 | 约定 |
+|---|---|
+| 成功响应 | `{"templates":[PlanTemplate...]}`；永远是数组 |
+| 可见性 | **只看本人**（`canSeePersonalData`：`template.ownerId === 当前用户 id`），在团队全集上过滤；平台身份返回空列表 |
+| 排序 | `sortOrder ASC`，同序内 `updatedAt` 倒序（对齐 Node 的 `ORDER BY sort_order ASC, updated_at DESC`） |
+
+`PlanTemplate` 字段与前端 `models.ts` 的 `PlanTemplate` 一一对应（camelCase），不裁剪：
+`id`/`section`/`title`/`summary`/`output`/`badge`/`badgeTone`/`phase`/`category`/
+`priority`/`target`/`description`/`sortOrder`/`updatedAt`。
+库列名与线上字段不同：`section_name → section`、`output_text → output`。
+
+与备忘/计划任务一致，序列化**每个键恒存在**（无 `omitempty`）。兜底与 Node 读库一致：
+`section` 空→`"knowledge"`、`phase` 空→`"计划任务"`、`category` 空→`"客户开发"`、`priority` 空→`"normal"`；
+其余字符串列空值为 `""`；`sortOrder` 恒为数字；`updatedAt` 无值为 **空串 `""`**。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -306,7 +325,6 @@
 | `GET /api/prospect-list/assignees` | `{assignees:[]}` |
 | `GET /api/tools/ai-config` | `{config:null, configs:[]}` |
 | `GET /api/problems` | `{problems:[]}` |
-| `GET /api/plan-templates` | `{templates:[]}` |
 | `GET /api/competitors` | `{competitors:[]}` |
 | `GET /api/peers` | `{peers:[], mineCount:0, sharedCount:0, sharedByMeCount:0}` |
 | `GET /api/case-studies` | `{caseStudies:[]}` |
@@ -343,6 +361,7 @@
 | 待办列表实现 | `apps/server/internal/handler/todo.go`、`service/todo.go`、`repository/todo.go`、`model/todo.go` |
 | 备忘列表实现 | `apps/server/internal/handler/memo.go`、`service/memo.go`、`repository/memo.go`、`model/memo.go` |
 | 计划任务列表实现 | `apps/server/internal/handler/plan_task.go`、`service/plan_task.go`、`repository/plan_task.go`、`model/plan_task.go` |
+| 计划模板列表实现 | `apps/server/internal/handler/plan_template.go`、`service/plan_template.go`、`repository/plan_template.go`、`model/plan_template.go` |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |
