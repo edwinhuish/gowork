@@ -11,11 +11,6 @@ import "time"
 // 空集合响应的通用形状
 // ---------------------------------------------------------------------------
 
-// EmptyLeads 对应 GET /api/leads 与 ?trash=true。
-type EmptyLeads struct {
-	Leads []any `json:"leads"`
-}
-
 // EmptyTodos 对应 GET /api/todos。
 type EmptyTodos struct {
 	Todos []any `json:"todos"`

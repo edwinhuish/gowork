@@ -32,6 +32,7 @@ type Handlers struct {
 	User     *handler.UserHandler
 	Iam      *handler.IamHandler
 	Customer *handler.CustomerHandler
+	Lead     *handler.LeadHandler
 	Compat   *handler.CompatHandler
 }
 
@@ -257,13 +258,17 @@ func registerRoutes(
 		slices.Concat(doc("listCustomers", "客户列表", "customer"), secured)...,
 	)
 
+	// 线索列表也已接上真实查询：?trash=true 返回回收站，形状同为 {leads:[...]}。
+	fuego.Get(s, "/api/leads", h.Lead.List,
+		slices.Concat(doc("listLeads", "线索列表", "lead"), secured)...,
+	)
+
 	// ---- 兼容层：前端首屏 refreshAll 的端点，一律需要登录、返回成功空数据 ----
 	//
 	// 每条都挂 secured：这些是「按当前用户取数据」的接口，未登录应当 401 让前端回登录页，
 	// 而不是返回一份空数据假装成功。
 	compat := h.Compat
 	compatGet(s, secured, "/api/dashboard/summary", "getDashboardSummary", "仪表盘摘要", compat.Summary)
-	compatGet(s, secured, "/api/leads", "listLeads", "线索列表", compat.Leads)
 	compatGet(s, secured, "/api/todos", "listTodos", "待办列表", compat.Todos)
 	compatGet(s, secured, "/api/deals", "listDeals", "商机列表", compat.Deals)
 	compatGet(s, secured, "/api/reminders", "listReminders", "提醒列表", compat.Reminders)

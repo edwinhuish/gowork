@@ -71,6 +71,12 @@
 → `service/customer.go`，派生字段由 `service/customer_pipeline.go` 组装、`dto/customer.go`
 显式映射（**不要**直接序列化 `CustomerView`，原因见该文件头）。
 
+**线索列表也已接真实查询**：`GET /api/leads`（回收站 `?trash=true`，只认字符串 `"true"`）。
+响应 `{leads:[...]}`，`Lead` 无派生字段、字段与 Node `Lead` 一一对应；空串按 Node 读库兜底
+（`intent→"中"`、`stage→"新线索"`、`status→"new"`、`sourceType→"outbound"`、`sourceChannel→"manual"`）。
+可见性复用客户列表的 `canSeeOwner`（见 `service/customer_scope.go`），平台身份得空列表。
+入口 `handler/lead.go` → `service/lead.go` → `repository/lead.go`，`dto/lead.go` 显式映射。
+
 `user` 由鉴权链路装配成 `dto.UserResponse`（`publicUser` + IAM 三字段）；其余端点各自返回
 自己的对象。
 
@@ -116,8 +122,7 @@
 `code=INVALID_CREDENTIALS`。
 
 其余端点与空结构清单（前端首屏 `refreshAll` 必须全部 200）见契约正本的「兼容层」一节；
-本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表已移出兼容层、改走真实查询，
-兼容层现在只剩 `dashboard/summary` 与 `leads`。
+本服务用 `handler/compat.go` 返回合法空结构兜住。客户列表与线索列表已移出兼容层、改走真实查询。
 
 ### 登录锁定与兼容层
 

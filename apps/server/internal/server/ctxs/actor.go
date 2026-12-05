@@ -54,6 +54,18 @@ func (p *Principal) IamSource() string {
 	return p.User.IamSource
 }
 
+// HasIamPermissions 报告当前身份是否带「自定义 IAM 权限」。
+//
+// 对齐 GoodJob canSeeOwner 的一条分支：带了 permissions 却没有按权限码解析出的数据范围时，
+// 一律看不到他人数据（宁可收紧）。当前 Go 侧尚未解析 dataScope，所以只要 permissions
+// 非空就走这条收紧分支，其余情况仍按 legacy 角色规则判断。
+func (p *Principal) HasIamPermissions() bool {
+	if p == nil || p.User == nil {
+		return false
+	}
+	return len(p.User.IamPermissions) > 0
+}
+
 type actorKey struct{}
 
 // WithActor 写入登录身份；传 nil 不写入。

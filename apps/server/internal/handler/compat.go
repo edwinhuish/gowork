@@ -54,11 +54,6 @@ func emptySummary(owner, period string) dto.DashboardSummary {
 	}
 }
 
-// Leads 处理 GET /api/leads（含 ?trash=true）。
-func (h *CompatHandler) Leads(c fuego.ContextNoBody) (dto.EmptyLeads, error) {
-	return dto.EmptyLeads{Leads: emptyList()}, nil
-}
-
 // Todos 处理 GET /api/todos。
 func (h *CompatHandler) Todos(c fuego.ContextNoBody) (dto.EmptyTodos, error) {
 	return dto.EmptyTodos{Todos: emptyList()}, nil

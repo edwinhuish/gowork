@@ -167,7 +167,34 @@
 `customerId` / `status` / `createdAt`），Node 侧的 `sourceLabel`、`suggestedFields`、
 `evidenceRefs` 等展示字段本服务库表暂无对应列，属待补项（登记在 `.ai/memory/03-execution-log.md`）。
 
-## 6. 兼容层：首屏 `refreshAll`
+## 6. 线索列表（已接真实查询）
+
+`GET /api/leads`（回收站：`GET /api/leads?trash=true`）
+
+| 项 | 约定 |
+|---|---|
+| `trash` | 只认字符串 `"true"`（其它取值、缺省都按未回收处理） |
+| 成功响应 | `{"leads":[Lead...]}`；`leads` 永远是数组；回收站复用同一形状 |
+| 排序 | 未排序保证由库 `ORDER BY created_at DESC` 给出（与 Node 一致） |
+
+可见性（照搬 GoodJob `routes/leads.ts`）：非平台身份按团队取全集，再按 `canSeeOwner` 过滤
+（与客户列表同一规则：`super_admin` 全可见；`admin`/`manager` 限同团队；其余只看本人名下）。
+平台身份（`iamSource == "platform"`，或 `iamSource` 为空且 `role == "super_admin"`）返回 `{"leads":[]}`。
+过滤后按 `trash` 二选一：`trash=true` 取 `deletedAt` 非空的，否则取未回收的。
+
+`Lead` 字段与 Node 的 `Lead` 一一对应（camelCase），**无派生字段、不补姓名**：
+`id`/`company`/`contact`/`country`/`email`/`phone`/`wechat`/`source`/`sourceType`/
+`sourceChannel`/`sourceCampaign`/`externalId`/`sourceUrl`/`intent`/`stage`/`status`/
+`ownerId`/`teamId`/`estimatedAmount`/`nextFollowAt`/`lastActivityAt`/`remark`/
+`inquiryContent`/`convertedCustomerId`/`convertedDealId`/`lastEmailReplyAt`/
+`deletedAt`/`deletedReason`/`deletedBy`/`purgeAt`/`statusBeforeDelete`/`assignedBy`/
+`assignedAt`/`assignmentFrom`/`assignmentNote`/`createdAt`。
+空串兜底与 Node 读库一致：`intent` 空→`"中"`、`stage` 空→`"新线索"`、`status` 空→`"new"`、
+`sourceType` 空→`"outbound"`、`sourceChannel` 空→`"manual"`。
+`deletedAt`/`purgeAt`/`assignedAt` 无值为 `null`，有值为 UTC 毫秒 ISO 串；
+`lastEmailReplyAt`/`statusBeforeDelete` 无值时**不出现该键**。
+
+## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
 的 `refreshAll`）。任一失败会中断整页首屏，因此本服务必须让下表全部返回 `200` 与合法空结构
@@ -176,7 +203,6 @@
 | 路径 | 空结构 |
 |---|---|
 | `GET /api/dashboard/summary` | 全零 `DashboardSummary`（各 breakdown 为 `[]`） |
-| `GET /api/leads`（含 `?trash=true`） | `{leads:[]}` |
 | `GET /api/todos` | `{todos:[]}` |
 | `GET /api/deals` | `{deals:[], events:[]}` |
 | `GET /api/reminders` | `{reminders:[]}` |
@@ -225,6 +251,8 @@
 | 失败 `{message, code?}` | `apps/server/internal/pkg/response/response.go` |
 | 机器码定义 | `apps/server/internal/service/auth.go`（`INVALID_CREDENTIALS` / `TEAM_EXPIRED`） |
 | 路由表与兼容端点 | `apps/server/internal/server/router.go`、`handler/compat.go` |
+| 客户列表实现 | `apps/server/internal/handler/customer.go`、`service/customer.go`、`service/customer_scope.go`、`repository/customer.go` |
+| 线索列表实现 | `apps/server/internal/handler/lead.go`、`service/lead.go`、`repository/lead.go`、`model/lead.go` |
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |

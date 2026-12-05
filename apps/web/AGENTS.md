@@ -50,6 +50,11 @@
   `releasedByName`/`poolStatus`）都由后端算好，前端不再自行推导。
   已知差异：`pendingIntelligence[]` 目前只有 `id`/`teamId`/`ownerId`/`customerId`/`status`/`createdAt`，
   Node 侧的 `sourceLabel`/`suggestedFields`/`evidenceRefs` 等展示字段尚未提供，渲染时按缺省处理。
+- 线索列表：`GET /api/leads`（回收站 `GET /api/leads?trash=true`，只认字符串 `"true"`），
+  响应 `{ leads: Lead[] }`；`Lead` 逐字段对应 `src/modules/models.ts` 的 `Lead`，
+  **无派生字段**（不补 `ownerName`），空值兜底由后端按 Node 口径补齐
+  （`intent`→`"中"`、`stage`→`"新线索"`、`status`→`"new"`、`sourceType`→`"outbound"`、`sourceChannel`→`"manual"`）。
+  `deletedAt`/`purgeAt`/`assignedAt` 无值为 `null`；`lastEmailReplyAt`/`statusBeforeDelete` 无值时该键不出现。
 - 首屏 `refreshAll`（`modules/dashboard.ts`）用 `Promise.all` 一次拉约 30 个 GET：
   `dashboard/summary`、`customers`（含 `?scope=public`）、`leads`（含 `?trash=true`）、`todos`、
   `deals`、`reminders`、`import-export/jobs`、`trade-documents`、`document-defaults`、

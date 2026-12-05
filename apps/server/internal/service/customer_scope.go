@@ -100,6 +100,11 @@ func canSeeOwner(actor *ctxs.Principal, ownerID, teamID string) bool {
 	if IsPlatformIdentity(actor) {
 		return false
 	}
+	// 第 2 段：带自定义 IAM 权限但未解析出数据范围时，Node 一律判 false（收紧）。
+	// Go 尚未接入 dataScope，所以这里对有 permissions 的身份直接拒绝。
+	if actor.HasIamPermissions() {
+		return false
+	}
 	switch actor.Role {
 	case role.SuperAdmin:
 		return true
