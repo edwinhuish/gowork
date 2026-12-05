@@ -133,7 +133,8 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   ├── todo-parity.sh           待办列表对拍：按 id 排序后深比较
 │   ├── memo-parity.sh           备忘列表对拍：--trash 切换回收站，按 id 排序后深比较
 │   ├── plan-task-parity.sh      计划任务对拍：按 id 排序后深比较
-│   └── plan-template-parity.sh  计划模板对拍：按 id 排序后深比较
+│   ├── plan-template-parity.sh  计划模板对拍：按 id 排序后深比较
+│   └── peers-parity.sh          同行/竞争/案例三端点对拍：含 peers 两个 scope 与三个计数
 ├── Taskfile.yml                 命令总入口：includes 给出 <子项目>:<命令>，8 个全局命令转调脚本
 └── VERSION.txt                  版本号正本
 ```
@@ -364,6 +365,12 @@ PARITY_TOKEN=<token> scripts/plan-task-parity.sh
 
 # 计划模板：按 id 排序后逐字段比较（只看本人，两边须用同一个用户的令牌）
 PARITY_TOKEN=<token> scripts/plan-template-parity.sh
+
+# 同行池 / 竞争对手 / 案例：一次比四个请求
+# （peers?scope=mine、peers?scope=shared、competitors、case-studies）
+PARITY_TOKEN=<token> scripts/peers-parity.sh
+
+scripts/peers-parity.sh --only peers-shared    # 只比共享池
 ```
 
 依赖 `curl` 与 `jq`；退出码 `0` 一致、`1` 有差异、`2` 用法或环境问题。
@@ -375,6 +382,8 @@ PARITY_TOKEN=<token> scripts/plan-template-parity.sh
 计划任务列表按 id 排序、逐字段比对；只看本人，两边须用同一个用户的令牌。
 计划模板列表按 id 排序、逐字段比对；序列化口径同备忘（每个键恒存在），只看本人，
 两边须用同一个用户的令牌。
+同行/竞争/案例一次跑四个请求，列表按 id 排序后逐字段比对，`peers` 的三个计数一起比
+（计数与列表同源，列表对但计数错同样判红）；可见性走 `canSeeOwner`，两边须用同一个用户的令牌。
 
 ## 替换前端 / 替换后端
 
