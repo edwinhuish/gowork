@@ -425,8 +425,9 @@ func TestLeadConvertEndpoint(t *testing.T) {
 	status, _, doc = call(t, srv, http.MethodPost, "/api/leads/lead-prospect2/convert",
 		`{"customerMode":"existing","customerId":"c-ghost"}`, token)
 	if status != http.StatusNotFound {
-		t.Fatalf("客户不存在状态码 = %d", status)
+		t.Fatalf("客户不存在状态码 = %d，响应 %v", status, doc)
 	}
+	_ = doc
 }
 
 // TestLeadConvertNoDealOmitsKey 验证 createDeal=false 时响应没有 deal 键

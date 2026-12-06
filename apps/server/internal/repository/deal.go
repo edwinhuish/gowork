@@ -30,6 +30,10 @@ type DealRepository interface {
 
 	// CreateEvent 新建一条商机事件。ID 由调用方生成后填进 model 再传入。
 	CreateEvent(ctx context.Context, event *model.DealEvent) error
+
+	// Update 按主键整行覆盖（写路径先查后改；不用 Updates 是避免零值被吞，
+	// 与 Node 的 Object.assign 语义一致）。
+	Update(ctx context.Context, deal *model.Deal) error
 }
 
 type dealRepository struct {
@@ -81,6 +85,13 @@ func (r *dealRepository) Create(ctx context.Context, deal *model.Deal) error {
 func (r *dealRepository) CreateEvent(ctx context.Context, event *model.DealEvent) error {
 	if err := r.conn(ctx).Create(event).Error; err != nil {
 		return fmt.Errorf("写入商机事件: %w", err)
+	}
+	return nil
+}
+
+func (r *dealRepository) Update(ctx context.Context, deal *model.Deal) error {
+	if err := r.conn(ctx).Save(deal).Error; err != nil {
+		return fmt.Errorf("更新商机 %s: %w", deal.ID, err)
 	}
 	return nil
 }

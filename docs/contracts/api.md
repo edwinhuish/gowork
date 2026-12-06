@@ -325,7 +325,7 @@
 `deletedAt`/`purgeAt`/`assignedAt` 无值为 `null`，有值为 UTC 毫秒 ISO 串；
 `lastEmailReplyAt`/`statusBeforeDelete` 无值时**不出现该键**。
 
-## 6b. 商机列表（已接真实查询）
+## 6b.1 商机列表（已接真实查询）
 
 `GET /api/deals`
 
@@ -350,6 +350,22 @@
 `fromStage`/`toStage`/`nextAction`/`nextActionAt`/`relatedDocumentId`/`createdAt`。
 `operatorName` = 用户姓名，查不到时回退 `"未知操作人"`；`fromStage`/`toStage`/`nextAction`/
 `nextActionAt`/`relatedDocumentId` 无值时不出现该键。
+
+## 6b.2 商机创建与编辑（已接真实写入）
+
+`POST /api/deals`、`PATCH /api/deals/{id}`
+
+| 项 | 约定 |
+|---|---|
+| 请求体 | 必填 `customerId`/`title`/`product(1..200)`/`nextAction`/`nextActionAt`；可选 `items(1..50 行，行内 product 必填、quantity>0)`、`amount`、`currency(^[A-Z]{3}$，缺省 USD)`、`expectedCloseAt(缺省 "")`、`packagingPlanId(max80)`；PATCH 同形状但不收 `recommendationId` |
+| 派生口径 | `product`=去重名称汇总（≤2 个 join「、」，>2 个取前 2 加「 等 N 项」）；`quantity`=Σitems；`unitPrice`=单条取该条否则 0；`amount` 有 items 用 Σq*p 否则提交值否则 q*p（round2）；`stage`=询盘；`amountType`=estimate；`ownerId`/`teamId` 取所选客户 |
+| 成功响应 | POST `{"deal": Deal, "recommendation": null}`；PATCH `{"deal": Deal}` |
+| 错误 | 客户不可写 404「客户不存在」/409「公池客户为只读，请先领取后再操作」；PATCH 商机查不到或不可见 404「商机不存在」、已归档 400「已归档商机不能编辑」、currency 非法 400 |
+| 事件流 | POST 建 `type=created`（`创建商机并关联客户 <company>`）；PATCH 有变化才建 `type=updated`（客户/金额/下一动作三段文案 join「；」） |
+| 事务 | 写路径整体包事务（deal + event 原子落库） |
+
+`packagingPlanId` PATCH 时只有明确传了才改（不传保持原值，传空串清空）；
+`recommendationId` 当前透传忽略（商机建议引擎未移植，恒返回 `recommendation: null`）。
 
 ## 6c. 待办列表（已接真实查询）
 
@@ -959,7 +975,7 @@
 | 产品列表实现 | `apps/server/internal/handler/product.go`、`service/product.go`、`repository/product.go`、`model/product.go`、`model/team_system_settings.go`、`dto/product.go` |
 | 发货单列表实现 | `apps/server/internal/handler/shipment.go`、`service/shipment.go`、`repository/shipment.go`、`model/shipment.go`、`dto/shipment.go` |
 | 线索列表实现 | `apps/server/internal/handler/lead.go`、`service/lead.go`、`repository/lead.go`、`model/lead.go` |
-| 商机列表实现 | `apps/server/internal/handler/deal.go`、`service/deal.go`、`repository/deal.go`、`model/customer_activity.go`（Deal/DealEvent） |
+| 商机列表与创建/编辑实现 | `apps/server/internal/handler/deal.go`、`service/deal.go`、`service/deal_write.go`、`repository/deal.go`、`model/customer_activity.go`（Deal/DealEvent） |
 | 待办列表实现 | `apps/server/internal/handler/todo.go`、`service/todo.go`、`repository/todo.go`、`model/todo.go` |
 | 备忘列表实现 | `apps/server/internal/handler/memo.go`、`service/memo.go`、`repository/memo.go`、`model/memo.go` |
 | 计划任务列表实现 | `apps/server/internal/handler/plan_task.go`、`service/plan_task.go`、`repository/plan_task.go`、`model/plan_task.go` |

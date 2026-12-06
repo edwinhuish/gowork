@@ -136,6 +136,19 @@
   `deals` 不保证顺序；`events` 按 `createdAt` 倒序、只含可见商机的事件，`operatorName` 查不到时为 `"未知操作人"`。
   `closedAt`/`archivedAt`/`revisitAt`/`wonReason`/`lostReason`/`lostReasonCategory`/`orderId`/`packagingPlanId`
   以及事件的 `fromStage`/`toStage`/`nextAction`/`nextActionAt`/`relatedDocumentId` 无值时该键不出现。
+- 商机写端点（已接真实查询）：
+  - `POST /api/deals`（body `{customerId, title, product, quantity?, unitPrice?, items?, amount?,
+    currency?, nextAction, nextActionAt, expectedCloseAt?, packagingPlanId?, recommendationId?}`）→
+    `{ deal, recommendation }`（`recommendation` 当前恒为 null）。必填 `customerId/title/product/
+    nextAction/nextActionAt`；`currency` 须匹配 `^[A-Z]{3}$` 否则 400；`items` 1..50 行、每行
+    `product` 必填且 `quantity>0`。派生字段由后端算：`product` 汇总文案、`quantity`=Σ、
+    单条时 `unitPrice` 取该条否则 0、`amount` 有 items 用 Σq*p 否则提交值否则 q*p、
+    `stage` 固定询盘、`ownerId/teamId` 取所选客户。客户不可写回 404「客户不存在」或
+    409「公池客户为只读，请先领取后再操作」。
+  - `PATCH /api/deals/{id}`（body 同创建但不含 `recommendationId`）→ `{ deal }`。全量更新：
+    `packagingPlanId` 不传保持原值、传空串清空；`ownerId/teamId` 跟随新客户。
+    不存在/不可见 404「商机不存在」；已归档 400「已归档商机不能编辑」；事件流自动记
+    `updated` 事件（改了客户/金额/下一动作时），前端无需自行补事件。
 - 待办列表：`GET /api/todos`，响应 `{ todos: Todo[] }`。`Todo` 逐字段对应 `src/modules/models.ts` 的 `Todo`。
   **只返回当前登录用户本人的待办**（与角色/团队无关）；排序 `done ASC, created_at DESC`；
   `status` 空兜底 `"pending"`；`dueAt` 是字符串（可为自然语言）。`impactAmount` 为 NULL、

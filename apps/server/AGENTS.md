@@ -176,6 +176,20 @@ grade/status 非法值清洗（→C / →active）而不是拒绝；`leadTimeDay
 入口 `handler/deal.go` → `service/deal.go` → `repository/deal.go`，`dto/deal.go` 显式映射；`Deal`/`DealEvent`
 模型在 `model/customer_activity.go`（客户派生复用同一 `Deal`）。
 
+**商机创建与编辑已接真实写入**：`POST /api/deals` 与 `PATCH /api/deals/:id`。
+创建：body 必填 `customerId/title/product(min1 max200)/nextAction/nextActionAt`，可选 `items(1..50)`、
+`amount`、`currency(^[A-Z]{3}$ 缺省 USD)`、`expectedCloseAt(缺省 "")`、`packagingPlanId(max80)`、
+`recommendationId`（批次⑥前透传忽略）；items 缺省时由 `product/quantity/unitPrice` 构成单条。
+派生口径：product=`dealProductSummary(items)`（去重前 2 名 join「、」，超 2 加「 等 N 项」，slice200）、
+quantity=Σitems、unitPrice=单条时取该条单价否则 0、amount 有 items 用 Σq*p 否则 body.amount 否则 q*p
+（round2）、stage=询盘、amountType=estimate、**ownerId/teamId 取所选客户**、stageChangedAt=now；
+建事件 `type=created`、`创建商机并关联客户 <customer.company>`、toStage=询盘；响应 `{deal, recommendation}`。
+客户可写校验走 `findWritableCustomer`（404/409 文案见复用工具清单）。
+编辑：404「商机不存在」（查不到或 canSeeOwner 不过）→ 400「已归档商机不能编辑」→ 客户可写校验（新旧客户都查）→
+全量更新（`packagingPlanId` 仅明确传了才改，undefined=保持原值；ownerId/teamId 跟新客户）；变更快照
+customerId/amount/currency/nextAction/nextActionAt，有变化才建 `type=updated` 事件（三段文案 join「；」）；
+响应 `{deal}`。写路径包事务；入口 `handler/deal.go` → `service/deal.go`（写方法）→ `repository/deal.go`。
+
 **待办列表也已接真实查询**：`GET /api/todos` → `{todos:[...]}`。待办是**个人数据**，可见性用
 `canSeePersonalData`（`todo.ownerId == 当前用户 id`），**不看角色、不看团队**——管理员也只看自己的；
 平台身份返回空列表。排序 `done ASC, created_at DESC`。`status` 空兜底 `"pending"`；`dueAt` 是字符串
@@ -591,6 +605,10 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 9. 第 4 步定下的字段名，就是第 1 节那份对外承诺的一部分：改名按破坏性变更处理。
 
 本目录只有 Go 服务：页面、请求封装、前端构建都不在这里，也不为了迁就某个消费方在服务端加展示逻辑。
+
+移植 GoodJob（Node 版）端点时，按 [`docs/goodjob-porting.md`](docs/goodjob-porting.md) 的
+九步配方与复用工具清单走；端点级行为口径（字段缺省、事件文案、校验顺序）记在该移植任务的
+`.ai/plan/<topic>.md` 过程文件里，不进规范。
 
 ## 5. 插件
 

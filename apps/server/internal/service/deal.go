@@ -25,16 +25,24 @@ import (
 type DealService interface {
 	// List 返回当前身份可见的商机与它们的事件流。
 	List(ctx context.Context, actor *ctxs.Principal) ([]dto.DealResponse, []dto.DealEventResponse, error)
+	// Create 新建商机（契约 6b.2）。
+	Create(ctx context.Context, actor *ctxs.Principal, req dto.DealCreateRequest) (*dto.DealCreateResponse, error)
+	// Update 编辑商机（契约 6b.2）。
+	Update(ctx context.Context, actor *ctxs.Principal, id string, req dto.DealUpdateRequest) (*dto.DealUpdateResponse, error)
 }
 
 type dealService struct {
-	deals repository.DealRepository
-	users repository.UserRepository
+	deals     repository.DealRepository
+	users     repository.UserRepository
+	customers repository.CustomerRepository
+	txs       repository.TxManager
 }
 
-// NewDealService 构造商机服务。
-func NewDealService(deals repository.DealRepository, users repository.UserRepository) DealService {
-	return &dealService{deals: deals, users: users}
+// NewDealService 构造商机服务。customers 供写端点复用客户可写校验；
+// txs 供写端点包事务（单表也包，见规范第 3 节）。
+func NewDealService(deals repository.DealRepository, users repository.UserRepository,
+	customers repository.CustomerRepository, txs repository.TxManager) DealService {
+	return &dealService{deals: deals, users: users, customers: customers, txs: txs}
 }
 
 func (s *dealService) List(ctx context.Context, actor *ctxs.Principal) ([]dto.DealResponse, []dto.DealEventResponse, error) {

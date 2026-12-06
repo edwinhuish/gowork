@@ -74,3 +74,65 @@ type DealListResponse struct {
 	Deals  []DealResponse      `json:"deals"`
 	Events []DealEventResponse `json:"events"`
 }
+
+// DealCreateRequest 是 POST /api/deals 的入参，校验规则对齐 Node 的 createDealBodySchema
+// （deals.ts:39-61）：必填 customerId/title/product/nextAction/nextActionAt；
+// currency 匹配 ^[A-Z]{3}$（正则在 service 手写）；items 1..50 行。
+//
+// 指针 + omitempty 区分「没传」与「空串」：PackagingPlanID 是 *string——
+// Node 刻意不给它 default("")，PATCH 时只有明确传了才改，undefined 表示保持原值。
+type DealCreateRequest struct {
+	CustomerID       string          `json:"customerId" binding:"required,min=1"`
+	Title            string          `json:"title" binding:"required,min=1"`
+	Product          string          `json:"product" binding:"required,min=1,max=200"`
+	Quantity         *int            `json:"quantity,omitempty" binding:"omitempty,gte=0"`
+	UnitPrice        *float64        `json:"unitPrice,omitempty" binding:"omitempty,gte=0"`
+	Items            []DealItemInput `json:"items,omitempty" binding:"omitempty,min=1,max=50,dive"`
+	Amount           *float64        `json:"amount,omitempty" binding:"omitempty,gte=0"`
+	Currency         *string         `json:"currency,omitempty" binding:"omitempty,min=3,max=3"`
+	NextAction       string          `json:"nextAction" binding:"required,min=1"`
+	NextActionAt     string          `json:"nextActionAt" binding:"required,min=1"`
+	ExpectedCloseAt  string          `json:"expectedCloseAt"`
+	PackagingPlanID  *string         `json:"packagingPlanId,omitempty" binding:"omitempty,max=80"`
+	RecommendationID string          `json:"recommendationId"`
+}
+
+// DealUpdateRequest 是 PATCH /api/deals/{id} 的入参，与创建同形状但不含
+// recommendationId（对齐 Node：PATCH 用 dealBodySchema，不带推荐关联）。
+type DealUpdateRequest struct {
+	CustomerID      string          `json:"customerId" binding:"required,min=1"`
+	Title           string          `json:"title" binding:"required,min=1"`
+	Product         string          `json:"product" binding:"required,min=1,max=200"`
+	Quantity        *int            `json:"quantity,omitempty" binding:"omitempty,gte=0"`
+	UnitPrice       *float64        `json:"unitPrice,omitempty" binding:"omitempty,gte=0"`
+	Items           []DealItemInput `json:"items,omitempty" binding:"omitempty,min=1,max=50,dive"`
+	Amount          *float64        `json:"amount,omitempty" binding:"omitempty,gte=0"`
+	Currency        *string         `json:"currency,omitempty" binding:"omitempty,min=3,max=3"`
+	NextAction      string          `json:"nextAction" binding:"required,min=1"`
+	NextActionAt    string          `json:"nextActionAt" binding:"required,min=1"`
+	ExpectedCloseAt string          `json:"expectedCloseAt"`
+	PackagingPlanID *string         `json:"packagingPlanId,omitempty" binding:"omitempty,max=80"`
+}
+
+// DealItemInput 是请求里的一行商品明细，对齐 Node 的 dealItemSchema（deals.ts:30-37）：
+// id/productId/model 可缺省；product 必填 1..500；quantity 必须为正；unitPrice 非负。
+type DealItemInput struct {
+	ID        string  `json:"id" binding:"omitempty,max=64"`
+	ProductID string  `json:"productId" binding:"omitempty,max=64"`
+	Product   string  `json:"product" binding:"required,min=1,max=500"`
+	Model     string  `json:"model" binding:"omitempty,max=200"`
+	Quantity  float64 `json:"quantity" binding:"required,gt=0"`
+	UnitPrice float64 `json:"unitPrice" binding:"gte=0"`
+}
+
+// DealCreateResponse 是 POST /api/deals 的响应体。recommendationId 校验与
+// linkRecommendationToDeal 属于商机建议引擎（批次⑥），当前恒为 null。
+type DealCreateResponse struct {
+	Deal           DealResponse  `json:"deal"`
+	Recommendation *DealResponse `json:"recommendation"`
+}
+
+// DealUpdateResponse 是 PATCH /api/deals/{id} 的响应体。
+type DealUpdateResponse struct {
+	Deal DealResponse `json:"deal"`
+}

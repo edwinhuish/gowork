@@ -32,3 +32,37 @@ func (h *DealHandler) List(c fuego.ContextNoBody) (dto.DealListResponse, error) 
 	}
 	return dto.DealListResponse{Deals: deals, Events: events}, nil
 }
+
+// Create 处理 POST /api/deals，返回 {deal, recommendation}。
+func (h *DealHandler) Create(c fuego.ContextWithBody[dto.DealCreateRequest]) (dto.DealCreateResponse, error) {
+	p, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.DealCreateResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.DealCreateResponse{}, err
+	}
+	result, err := h.deals.Create(c.Request().Context(), p, body)
+	if err != nil {
+		return dto.DealCreateResponse{}, err
+	}
+	return *result, nil
+}
+
+// Update 处理 PATCH /api/deals/{id}，返回 {deal}。
+func (h *DealHandler) Update(c fuego.ContextWithBody[dto.DealUpdateRequest]) (dto.DealUpdateResponse, error) {
+	p, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.DealUpdateResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.DealUpdateResponse{}, err
+	}
+	result, err := h.deals.Update(c.Request().Context(), p, c.PathParam("id"), body)
+	if err != nil {
+		return dto.DealUpdateResponse{}, err
+	}
+	return *result, nil
+}

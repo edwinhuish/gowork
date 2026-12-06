@@ -385,6 +385,15 @@ func registerRoutes(
 	fuego.Get(s, "/api/deals", h.Deal.List,
 		slices.Concat(doc("listDeals", "商机列表", "deal"), secured)...,
 	)
+	// 商机写端点：创建 / 编辑（契约 6b.2）。
+	fuego.Post(s, "/api/deals", h.Deal.Create,
+		slices.Concat(doc("createDeal", "创建商机", "deal"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusConflict, http.StatusNotFound))...,
+	)
+	fuego.Patch(s, "/api/deals/{id}", h.Deal.Update,
+		slices.Concat(doc("updateDeal", "编辑商机", "deal"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
 
 	// 待办列表已接上真实查询：只返回本人待办（canSeePersonalData）。
 	fuego.Get(s, "/api/todos", h.Todo.List,
