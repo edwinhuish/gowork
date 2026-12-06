@@ -216,11 +216,22 @@
   服务端已按 `status`（active < planned < done < cancelled）→ `priority`（high < medium < normal）
   → `updatedAt` 倒序排好，前端不需要再排。每个键恒存在（无值多为 `""`），
   `phase` 空为 `"计划任务"`、`category` 空为 `"客户开发"`、`status` 空为 `"planned"`、`priority` 空为 `"normal"`。
+  写端点已接（契约 6e.1，响应里的 `task` 同 `PlanTask` 形状）：`POST /api/plan-tasks`
+  （`title` 必填，`phase/category/priority/status/dueAt/target/description/customerId/leadId/dealId`
+  全可选，缺省值由后端补）；`PATCH /api/plan-tasks/{id}`（全可选，传了才改）；
+  `POST /api/plan-tasks/{id}/complete|cancel|reschedule`（body 分别 `{result}`、`{reason}`、
+  `{dueAt, reason?}`，均为必填字段）与 `DELETE /api/plan-tasks/{id}`（`{ok, id}`）。
+  创建/编辑时引用校验失败一律 400（线索不能与客户/商机同挂、引用不存在或无权、公池客户要先领取）；
+  终态冲突 409（已取消不能完成、已完成不能取消/改期）；非本人一律 404「计划任务不存在」。
 - 计划模板列表：`GET /api/plan-templates`，响应 `{ templates: PlanTemplate[] }`，逐字段对应
   `src/modules/models.ts` 的 `PlanTemplate`（库列改名：`section_name → section`、`output_text → output`）。
   **只返回当前登录用户本人**；服务端已按 `sortOrder` 升序、同序内 `updatedAt` 倒序排好。
   每个键恒存在：`section` 空为 `"knowledge"`、`phase` 空为 `"计划任务"`、`category` 空为 `"客户开发"`、
   `priority` 空为 `"normal"`，其余字符串与 `updatedAt` 无值为 `""`，`sortOrder` 恒为数字。
+  写端点已接（契约 6f.1，响应里的 `template` 同 `PlanTemplate` 形状）：
+  `POST /api/plan-templates`（`title` 必填，`section ∈ knowledge/persona/execution` 缺省 knowledge，
+  `sortOrder` 缺省 0）；`PATCH /api/plan-templates/{id}`（传了才改）；
+  `DELETE /api/plan-templates/{id}`（`{ok, id}`）。非本人一律 404「模板不存在」。
 - 同行池 / 竞争对手 / 案例：三个只读列表，均需登录。
   `GET /api/peers?scope=mine|shared` 响应 `{ peers, scope, mineCount, sharedCount, sharedByMeCount }`；
   `scope` 缺省 `mine`，非法值回 400。`shared` 是全公司共享池（不按团队过滤）。

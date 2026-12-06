@@ -264,12 +264,27 @@ manual 清置顶，top/bottom 给 targetId 打标）、`DELETE /api/todos/{id}`�
 其余字符串列与 `completedAt`/`cancelledAt`/`rescheduledAt` 无值为 `""`；`dueAt` 是 varchar 原样透出。
 入口 `handler/plan_task.go` → `service/plan_task.go` → `repository/plan_task.go`，`dto/plan_task.go` 显式映射。
 
+**计划任务写端点已接真实写入**（9 条）：`POST /api/plan-tasks`、`PATCH /api/plan-tasks/{id}`、
+`POST /api/plan-tasks/{id}/complete|cancel|reschedule`、`DELETE /api/plan-tasks/{id}`。
+实现 `service/plan_task_write.go`，写端点用 txs 包事务并注入 leads/customers/deals 仓储做引用校验：
+引用失败一律 **400**（线索与客户/商机互斥；引用须存在且 `canSeeOwner`；客户非公池；
+挂商机时 `customerId` 归一为 `deal.customerId`，两轮校验）；创建只允许 `status ∈ planned/active`；
+`dueAt` 格式 `YYYY-MM-DDTHH:mm`。终态冲突 **409**：cancelled 上 complete、done 上 cancel、
+done/cancelled 上 reschedule。非本人/不存在一律 404「计划任务不存在」。`id` 形如 `pt_<UnixMilli>`。
+
 **计划模板列表也已接真实查询**：`GET /api/plan-templates` → `{templates:[...]}`。同样是**个人数据**，
 可见性用 `canSeePersonalData`（只看本人），平台身份返回空列表。排序 `sortOrder ASC`、同序内
 `updatedAt` 倒序（仓储 `ORDER BY sort_order ASC, updated_at DESC`）。序列化**每个键恒存在**：
 `section` 空→`"knowledge"`、`phase` 空→`"计划任务"`、`category` 空→`"客户开发"`、`priority` 空→`"normal"`，
 其余字符串列与 `updatedAt` 无值为 `""`。注意库列到线上字段的改名：`section_name → section`、
 `output_text → output`。入口 `handler/plan_template.go` → `service/plan_template.go` → `repository/plan_template.go`。
+
+**计划模板写端点已接真实写入**：`POST /api/plan-templates`、`PATCH /api/plan-templates/{id}`、
+`DELETE /api/plan-templates/{id}`（实现 `service/plan_template_write.go`）。创建时 `title` 必填、
+`section ∈ knowledge/persona/execution` 缺省 knowledge、`phase/category` min1 缺省常量、
+`priority` 同计划任务、`sortOrder` 缺省 0，`id` 形如 `ptpl_<UnixMilli>`；编辑传了才改、
+`updatedAt` 恒刷新。非本人/不存在一律 404「模板不存在」。登记不实现：Node GET 时的
+`ensurePlanTemplatesForUser` 种子逻辑（初始化数据，非契约行为）。
 
 **提醒列表也已接真实查询**：`GET /api/reminders` → `{reminders:[...]}`。它是**业务数据**（不是个人数据），
 可见性用 `canSeeOwner`：`sales` 只看本人、`admin`/`manager` 看同团队、`super_admin`（带 IAM）全量、

@@ -193,9 +193,9 @@ func New(cfg *config.Config, version string) (*App, error) {
 	memoRepo := repository.NewMemoRepository(db)
 	memoSvc := service.NewMemoService(memoRepo)
 
-	// 计划任务：同样个人数据，只返回本人。
+	// 计划任务：同样个人数据，只返回本人；写端点做引用校验（线索/客户/商机）+ txs 包事务（契约 6e.1）。
 	planTaskRepo := repository.NewPlanTaskRepository(db)
-	planTaskSvc := service.NewPlanTaskService(planTaskRepo)
+	planTaskSvc := service.NewPlanTaskService(planTaskRepo, txs, leadRepo, customerRepo, dealRepo)
 
 	// 计划模板：同样个人数据，只返回本人。
 	planTemplateRepo := repository.NewPlanTemplateRepository(db)

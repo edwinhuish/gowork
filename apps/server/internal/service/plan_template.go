@@ -19,6 +19,15 @@ import (
 // service 只做一次稳定排序兜底，保证与 Node 在软删除/并发写入场景下也一致。
 type PlanTemplateService interface {
 	List(ctx context.Context, actor *ctxs.Principal) ([]dto.PlanTemplateResponse, error)
+
+	// Create 新建一条本人模板（契约 6e.1）。
+	Create(ctx context.Context, actor *ctxs.Principal, req dto.PlanTemplateCreateRequest) (*dto.PlanTemplateCreateResponse, error)
+
+	// Update 编辑一条本人模板（契约 6e.1）。
+	Update(ctx context.Context, actor *ctxs.Principal, id string, req dto.PlanTemplateUpdateRequest) (*dto.PlanTemplateUpdateResponse, error)
+
+	// Delete 删除一条本人模板（契约 6e.1）。
+	Delete(ctx context.Context, actor *ctxs.Principal, id string) (*dto.PlanTemplateDeleteResponse, error)
 }
 
 type planTemplateService struct {
@@ -99,6 +108,8 @@ func planTemplateToResponse(t *model.PlanTemplate) dto.PlanTemplateResponse {
 		Target:      derefString(t.Target),
 		Description: derefString(t.Description),
 		SortOrder:   t.SortOrder,
+		OwnerID:     t.OwnerID,
+		TeamID:      t.TeamID,
 		UpdatedAt:   formatOptionalTimeOrEmpty(t.UpdatedAt),
 	}
 }

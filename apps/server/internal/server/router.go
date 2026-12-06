@@ -484,10 +484,48 @@ func registerRoutes(
 	fuego.Get(s, "/api/plan-tasks", h.PlanTask.List,
 		slices.Concat(doc("listPlanTasks", "计划任务", "planTask"), secured)...,
 	)
+	// 计划任务写端点（契约 6e.1）：引用校验失败 400，终态冲突 409，非本人 404。
+	fuego.Post(s, "/api/plan-tasks", h.PlanTask.Create,
+		slices.Concat(doc("createPlanTask", "新建计划任务", "planTask"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusForbidden))...,
+	)
+	fuego.Patch(s, "/api/plan-tasks/{id}", h.PlanTask.Update,
+		slices.Concat(doc("updatePlanTask", "编辑计划任务", "planTask"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict))...,
+	)
+	fuego.Post(s, "/api/plan-tasks/{id}/complete", h.PlanTask.Complete,
+		slices.Concat(doc("completePlanTask", "完成计划任务", "planTask"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict))...,
+	)
+	fuego.Post(s, "/api/plan-tasks/{id}/cancel", h.PlanTask.Cancel,
+		slices.Concat(doc("cancelPlanTask", "取消计划任务", "planTask"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict))...,
+	)
+	fuego.Post(s, "/api/plan-tasks/{id}/reschedule", h.PlanTask.Reschedule,
+		slices.Concat(doc("reschedulePlanTask", "计划任务改期", "planTask"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict))...,
+	)
+	fuego.Delete(s, "/api/plan-tasks/{id}", h.PlanTask.Delete,
+		slices.Concat(doc("deletePlanTask", "删除计划任务", "planTask"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
 
 	// 计划模板列表已接上真实查询：只返回本人模板（canSeePersonalData）。
 	fuego.Get(s, "/api/plan-templates", h.PlanTemplate.List,
 		slices.Concat(doc("listPlanTemplates", "计划模板", "planTemplate"), secured)...,
+	)
+	// 计划模板写端点（契约 6e.1）。
+	fuego.Post(s, "/api/plan-templates", h.PlanTemplate.Create,
+		slices.Concat(doc("createPlanTemplate", "新建计划模板", "planTemplate"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusForbidden))...,
+	)
+	fuego.Patch(s, "/api/plan-templates/{id}", h.PlanTemplate.Update,
+		slices.Concat(doc("updatePlanTemplate", "编辑计划模板", "planTemplate"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Delete(s, "/api/plan-templates/{id}", h.PlanTemplate.Delete,
+		slices.Concat(doc("deletePlanTemplate", "删除计划模板", "planTemplate"),
+			secured, errorResponses(http.StatusNotFound))...,
 	)
 
 	// 提醒列表已接上真实查询：按 canSeeOwner 过滤团队全集（同团队 admin/manager 可见他人规则）。

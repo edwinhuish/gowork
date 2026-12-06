@@ -568,6 +568,59 @@ manual/top/bottom（缺省 manual）。可见集按 ids 逐个找，任一缺失
 `section` 空→`"knowledge"`、`phase` 空→`"计划任务"`、`category` 空→`"客户开发"`、`priority` 空→`"normal"`；
 其余字符串列空值为 `""`；`sortOrder` 恒为数字；`updatedAt` 无值为 **空串 `""`**。
 
+## 6e.1 计划任务写端点（已接真实写入）
+
+| 端点 | 语义 |
+|---|---|
+| `POST /api/plan-tasks` | 新建，返回 `{task}` |
+| `PATCH /api/plan-tasks/{id}` | 编辑（部分更新，传了才改），返回 `{task}` |
+| `POST /api/plan-tasks/{id}/complete` | 完成，body `{result}`（必填 1-2000），返回 `{task}` |
+| `POST /api/plan-tasks/{id}/cancel` | 取消，body `{reason}`（必填 1-1000），返回 `{task}` |
+| `POST /api/plan-tasks/{id}/reschedule` | 改期，body `{dueAt, reason?}`（dueAt 必填且格式合法），返回 `{task}` |
+| `DELETE /api/plan-tasks/{id}` | 物理删除，返回 `{ok, id}` |
+
+约定（对齐 Node routes/workspace.ts:609-755）：
+
+- **创建入参**：`title` 必填；`phase` 缺省「计划任务」、`category` 缺省「客户开发」（min 1）；
+  `priority ∈ high/medium/normal` 缺省 `normal`；`status ∈ planned/active` 缺省 `planned`
+  （终态 `done/cancelled` 只能走 complete/cancel 端点）；`dueAt` 可选，非空时必须是
+  「`YYYY-MM-DDTHH:mm`」（无秒无时区），格式非法 400「计划时间格式无效」。
+- **编辑入参**：与创建同形状全可选（`planTaskSchema.partial()`）；`priority/status/dueAt`
+  传了值就校验（空串跳过）；`dueAt` 变更后 `rescheduledFrom/rescheduledAt` 不在此端点维护。
+- **引用校验（全部 400）**：`leadId` 不能与 `customerId`/`dealId` 同时关联；
+  `leadId`→须存在未删除且 `canSeeOwner`；`dealId`→须存在且 `canSeeOwner`，且
+  `customerId` 与 `deal.customerId` 不一致时 400；商机/客户须 `canSeeOwner` 且
+  客户非公池（公池 400「公池客户请先领取后再创建计划任务」）。挂商机时
+  `customerId` 归一为 `deal.customerId`。校验做两轮：显式传入值 → 归一化后再校验；
+  编辑时未传的字段沿用库里现值组成 requestedRefs。
+- **终态流转**：cancelled 上 complete → 409「已取消任务不能标记完成」；done 上 cancel →
+  409「已完成任务不能取消」；done/cancelled 上 reschedule → 409「已结束任务不能改期」。
+  complete 置 `status=done`、`completionResult`、`completedAt=now` 并清空取消字段；
+  cancel 置 `status=cancelled`、`cancellationReason`、`cancelledAt=now` 并清空完成字段；
+  reschedule 记 `rescheduledFrom=旧 dueAt || ""`、`rescheduledAt=now`、`rescheduleReason`。
+- **可见性**：个人数据，查不到或非本人一律 404「计划任务不存在」。
+- 错误码：校验 400 / 非本人与不存在 404 / 终态冲突 409 / 未登录 401。
+
+## 6f.1 计划模板写端点（已接真实写入）
+
+| 端点 | 语义 |
+|---|---|
+| `POST /api/plan-templates` | 新建，返回 `{template}` |
+| `PATCH /api/plan-templates/{id}` | 编辑（传了才改），返回 `{template}` |
+| `DELETE /api/plan-templates/{id}` | 物理删除，返回 `{ok, id}` |
+
+约定（对齐 Node routes/workspace.ts:181-194、762-801）：
+
+- **创建入参**：`title` 必填；`section ∈ knowledge/persona/execution` 缺省 `knowledge`；
+  `summary/output/badge/badgeTone/target/description` 缺省 `""`；`phase` 缺省「计划任务」、
+  `category` 缺省「客户开发」（min 1，空串 400）；`priority` 同计划任务缺省 `normal`；
+  `sortOrder` 缺省 0。
+- **编辑入参**：全可选，传了才改（Object.assign 语义），`updatedAt` 恒刷新。
+- **可见性**：个人数据，查不到或非本人一律 404「模板不存在」。
+- 已知差距（登记不实现）：Node 在 GET 列表时有 `ensurePlanTemplatesForUser`
+  种子逻辑（缺 execution 段时补种子模板），Go 未实现，属初始化数据而非契约行为。
+- 响应字段 `ownerId`/`teamId` 随写端点返回（列表正本仍见 6f 节字段表）。
+
 ## 6h. 提醒列表（已接真实查询）
 
 `GET /api/reminders`
@@ -1098,7 +1151,9 @@ manual/top/bottom（缺省 manual）。可见集按 ids 逐个找，任一缺失
 | 待办写端点实现 | `apps/server/internal/handler/todo.go`、`service/todo.go`（写端点与 shouldArchiveTodo/parseDueDate/nextTodoSortOrder/currentMinuteText）、`repository/todo.go`、`dto/todo.go`、`server/todo_write_test.go` |
 | 备忘列表实现 | `apps/server/internal/handler/memo.go`、`service/memo.go`、`repository/memo.go`、`model/memo.go` |
 | 计划任务列表实现 | `apps/server/internal/handler/plan_task.go`、`service/plan_task.go`、`repository/plan_task.go`、`model/plan_task.go` |
+| 计划任务写端点实现 | `apps/server/internal/handler/plan_task.go`、`service/plan_task.go`、`service/plan_task_write.go`（resolvePlanTaskRefs/validatePlanTaskRefs）、`repository/plan_task.go`、`dto/plan_task.go`、`server/plan_task_write_test.go` |
 | 计划模板列表实现 | `apps/server/internal/handler/plan_template.go`、`service/plan_template.go`、`repository/plan_template.go`、`model/plan_template.go` |
+| 计划模板写端点实现 | `apps/server/internal/handler/plan_template.go`、`service/plan_template.go`、`service/plan_template_write.go`、`repository/plan_template.go`、`dto/plan_template.go`、`server/plan_task_write_test.go` |
 | 同行池 / 竞争对手 / 案例实现 | `apps/server/internal/handler/{peer,competitor,case_study}.go`、`service/{peer,competitor,case_study}.go`、`repository/{peer,competitor,case_study}.go`、`model/{peer,competitor,case_study}.go` |
 | 提成实现 | `apps/server/internal/handler/commission.go`、`service/commission.go`、`repository/commission.go`、`model/commission.go`、`dto/commission.go` |
 | 考试列表实现 | `apps/server/internal/handler/exam.go`、`service/exam.go`、`repository/exam.go`、`model/exam.go`、`dto/exam.go` |

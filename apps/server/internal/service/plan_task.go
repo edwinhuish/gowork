@@ -29,15 +29,39 @@ import (
 type PlanTaskService interface {
 	// List 返回当前身份本人的计划任务。
 	List(ctx context.Context, actor *ctxs.Principal) ([]dto.PlanTaskResponse, error)
+
+	// Create 新建一条本人计划任务（契约 6e.1）。
+	Create(ctx context.Context, actor *ctxs.Principal, req dto.PlanTaskCreateRequest) (*dto.PlanTaskCreateResponse, error)
+
+	// Update 编辑一条本人计划任务（契约 6e.1）。
+	Update(ctx context.Context, actor *ctxs.Principal, id string, req dto.PlanTaskUpdateRequest) (*dto.PlanTaskUpdateResponse, error)
+
+	// Complete 完成一条本人计划任务（契约 6e.1）。
+	Complete(ctx context.Context, actor *ctxs.Principal, id string, req dto.PlanTaskCompleteRequest) (*dto.PlanTaskUpdateResponse, error)
+
+	// Cancel 取消一条本人计划任务（契约 6e.1）。
+	Cancel(ctx context.Context, actor *ctxs.Principal, id string, req dto.PlanTaskCancelRequest) (*dto.PlanTaskUpdateResponse, error)
+
+	// Reschedule 改期一条本人计划任务（契约 6e.1）。
+	Reschedule(ctx context.Context, actor *ctxs.Principal, id string, req dto.PlanTaskRescheduleRequest) (*dto.PlanTaskUpdateResponse, error)
+
+	// Delete 删除一条本人计划任务（契约 6e.1）。
+	Delete(ctx context.Context, actor *ctxs.Principal, id string) (*dto.PlanTaskDeleteResponse, error)
 }
 
 type planTaskService struct {
-	tasks repository.PlanTaskRepository
+	tasks     repository.PlanTaskRepository
+	txs       repository.TxManager
+	leads     repository.LeadRepository
+	customers repository.CustomerRepository
+	deals     repository.DealRepository
 }
 
 // NewPlanTaskService 构造计划任务服务。
-func NewPlanTaskService(tasks repository.PlanTaskRepository) PlanTaskService {
-	return &planTaskService{tasks: tasks}
+func NewPlanTaskService(tasks repository.PlanTaskRepository, txs repository.TxManager,
+	leads repository.LeadRepository, customers repository.CustomerRepository,
+	deals repository.DealRepository) PlanTaskService {
+	return &planTaskService{tasks: tasks, txs: txs, leads: leads, customers: customers, deals: deals}
 }
 
 // List 返回当前身份本人的计划任务。
