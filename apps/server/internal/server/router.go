@@ -443,9 +443,36 @@ func registerRoutes(
 			secured, errorResponses(http.StatusNotFound))...,
 	)
 
-	// 待办列表已接上真实查询：只返回本人待办（canSeePersonalData）。
+	// 待办：列表 + 写端点（契约 6c / 6c.1）。待办是个人数据，只返回本人待办。
 	fuego.Get(s, "/api/todos", h.Todo.List,
 		slices.Concat(doc("listTodos", "待办列表", "todo"), secured)...,
+	)
+	fuego.Post(s, "/api/todos", h.Todo.Create,
+		slices.Concat(doc("createTodo", "新建待办", "todo"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusForbidden))...,
+	)
+	fuego.Patch(s, "/api/todos/{id}", h.Todo.Update,
+		slices.Concat(doc("updateTodo", "编辑待办", "todo"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict))...,
+	)
+	fuego.Post(s, "/api/todos/{id}/complete", h.Todo.Complete,
+		slices.Concat(doc("completeTodo", "完成待办", "todo"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/todos/archive-due", h.Todo.ArchiveDue,
+		slices.Concat(doc("archiveDueTodos", "归档过期待办", "todo"), secured)...,
+	)
+	fuego.Post(s, "/api/todos/{id}/restore", h.Todo.Restore,
+		slices.Concat(doc("restoreTodo", "恢复历史待办", "todo"),
+			secured, errorResponses(http.StatusNotFound, http.StatusConflict))...,
+	)
+	fuego.Post(s, "/api/todos/reorder", h.Todo.Reorder,
+		slices.Concat(doc("reorderTodos", "待办排序", "todo"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Delete(s, "/api/todos/{id}", h.Todo.Delete,
+		slices.Concat(doc("deleteTodo", "删除待办", "todo"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
 	)
 
 	// 备忘列表已接上真实查询：只返回本人备忘，?trash=true 取回收站。

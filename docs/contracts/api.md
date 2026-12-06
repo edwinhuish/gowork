@@ -456,8 +456,58 @@
 （`historyAt`/`completedAt`/`cancelledAt`）无值时**不出现该键**。
 `dueAt` 是字符串（Node 列为 varchar，可为自然语言文本），不是时间戳。
 
-已知差异：Node 同一请求会顺带跑 `archiveExpiredTodos`（把过期未处理的待办标 `historyAt`/`status`），
-那是写路径；本服务当前只做读端点，不复刻，登记在 `.ai/memory/03-execution-log.md`。
+已知差异（已消除）：Node 同一请求会顺带跑 `archiveExpiredTodos`（把过期未处理的待办
+标 `historyAt`/`status`），Go 的 List 也在同一请求内联执行该归档并落库。
+
+### 6c.1 待办写端点（已接真实写入）
+
+`POST /api/todos`
+
+| 项 | 约定 |
+|---|---|
+| 入参 | `{title 必填, type?, priority?, dueAt?, related?, customerId?, triggerKey?}`；type ∈ customer/knowledge/exam/ocr/other（缺省 other）；priority ∈ high/medium/normal（缺省 normal）；triggerKey 1..256 |
+| 幂等 | `triggerKey` 非空且本人已有同键待办 → 返回 `{todo: 已有那条, deduplicated: true}`，不新建；无键命中时响应只有 `{todo}`（无 `deduplicated` 键） |
+| 派生 | id=`t_<UnixMilli>`；ownerId/teamId 取当前身份；done=false、status="pending"、pinState=""、sortOrder=`min(0, 本人全部 sort_order)-1`（**恒为负数递减**）、createdAt=now；新建后过期（`dueAt` 解析早于今天，见下）直接标 `historyAt=now` |
+| 失败 | 400「待办类型无效」/「优先级无效」；未登录/平台身份/无团队 403 |
+
+`PATCH /api/todos/{id}` —— 全字段可选（`done` 是布尔、`false` 也是有效输入）：
+
+| 分支（按序） | 语义 |
+|---|---|
+| 404 | 待办不存在或非本人（个人数据，同团队他人待办也 404） |
+| 已取消守卫 | `cancelledAt` 非空且（`done=false` 或 `historyAt=""`）→ 409「该待办已取消：${cancellationReason}」，无原因时「该待办已取消，不能重新启用」 |
+| done 分支 | `done=true` 且挂提醒（`reminderRuleId`）且未传 `completionResult` → 400「请填写本次跟进处理结果」；`done=true` → status="pending"、completedAt=now、completedBy=当前用户、completionResult=传入值或 ""；`done=false` → 三个完成字段清空 |
+| status | ∈ pending/in_progress；**done 时恒回 pending**（Node：`todo.done ? "pending" : body.status`） |
+| title/type/priority | 真值才更新；type/priority 枚举非法 400 |
+| dueAt | 传了才更新；挂提醒且值变化需 `snoozeReason` → 否则 400「延期提醒请填写原因」；变更时记 snoozedFrom/snoozeReason/snoozeCount+1/snoozedBy |
+| related/pinState/sortOrder/historyAt | 传了才更新（`historyAt=""` 也是有效输入，表示拉回当前列表） |
+| 自动归档 | 未显式传 `historyAt` 时跑 `shouldArchiveTodo`：已归档→否；挂提醒未完成→否；`dueAt` 解析早于本地今天→`historyAt=now`、status="pending"、pinState="" |
+
+`dueAt` 解析规则（Node `parseDueDate`）：`YYYY-M-D` 前缀按日期取；「昨天/前天/今天/明天」
+与 `HH:mm` 相对 `createdAt` 计算；空串回今天；其余无法识别时也按今天（有 fallback）。
+
+`POST /api/todos/{id}/complete` —— body `{completionResult?}`（trim，max 255）：
+挂提醒未填 → 400「请填写本次跟进处理结果」；否则 done=true、status="pending"、
+completedAt/completedBy=now/当前用户、completionResult=传入值（未传保留旧值）。
+
+`POST /api/todos/archive-due` —— 把本人过期未处理的待办归档，响应
+`{archived: [整条 Todo...]}`（数组，不是计数）。
+
+`POST /api/todos/{id}/restore` —— 已取消 409（无原因时「该待办已取消，不能恢复」）；
+否则 historyAt 清空、`dueAt` 回当前分钟文本「YYYY-MM-DD HH:mm」（本地时区）、
+sortOrder 取新的最小-1、pinState=""；status=in_progress 且 done 时回 pending。
+
+`POST /api/todos/reorder` —— body `{ids 非空, mode?, targetId?}`，mode ∈
+manual/top/bottom（缺省 manual）。可见集按 ids 逐个找，任一缺失 → 404「待办不存在」；
+逐个写 `sortOrder=index+1`；manual 清全部 pinState，top/bottom 给 `targetId` 那条打标。
+响应 `{todos: [按新顺序的整条]}`。
+
+`DELETE /api/todos/{id}` —— 挂提醒规则 → 400「跟进提醒需完成或标记无需处理，
+不能直接删除」；否则物理删除，响应 `{ok: true, id}`。
+
+登记：Node 在 complete / restore / PATCH(done) 后调 `synchronizeWhatsAppFollowup`
+同步企微跟进；Go 侧无企微域，**登记不实现**（透传忽略），不影响响应形状。
+写响应里 `historyAt`/`completedAt` 等时间键的空值口径与列表一致（无值缺键）。
 
 ## 6d. 备忘列表（已接真实查询）
 
@@ -1045,6 +1095,7 @@
 | 线索列表实现 | `apps/server/internal/handler/lead.go`、`service/lead.go`、`repository/lead.go`、`model/lead.go` |
 | 商机列表与创建/编辑实现 | `apps/server/internal/handler/deal.go`、`service/deal.go`、`service/deal_write.go`、`repository/deal.go`、`model/customer_activity.go`（Deal/DealEvent） |
 | 待办列表实现 | `apps/server/internal/handler/todo.go`、`service/todo.go`、`repository/todo.go`、`model/todo.go` |
+| 待办写端点实现 | `apps/server/internal/handler/todo.go`、`service/todo.go`（写端点与 shouldArchiveTodo/parseDueDate/nextTodoSortOrder/currentMinuteText）、`repository/todo.go`、`dto/todo.go`、`server/todo_write_test.go` |
 | 备忘列表实现 | `apps/server/internal/handler/memo.go`、`service/memo.go`、`repository/memo.go`、`model/memo.go` |
 | 计划任务列表实现 | `apps/server/internal/handler/plan_task.go`、`service/plan_task.go`、`repository/plan_task.go`、`model/plan_task.go` |
 | 计划模板列表实现 | `apps/server/internal/handler/plan_template.go`、`service/plan_template.go`、`repository/plan_template.go`、`model/plan_template.go` |

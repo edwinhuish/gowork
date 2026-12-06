@@ -229,12 +229,25 @@ status/stage/month 过滤，closedAt||archivedAt 倒序，counts{won,lost,revisi
 `POST /api/deals/:id/generate-customs`（只读；PI/CI 里 approved/exported 优先 + updatedAt 倒序
 取第一份，无单据回退商机资料；customsDocument 为要素摘要，完整报关单据生成属单据域）。
 
-**待办列表也已接真实查询**：`GET /api/todos` → `{todos:[...]}`。待办是**个人数据**，可见性用
-`canSeePersonalData`（`todo.ownerId == 当前用户 id`），**不看角色、不看团队**——管理员也只看自己的；
-平台身份返回空列表。排序 `done ASC, created_at DESC`。`status` 空兜底 `"pending"`；`dueAt` 是字符串
+**待办列表与写端点已接真实实现**（契约 6c / 6c.1）：`GET /api/todos` → `{todos:[...]}`。
+待办是**个人数据**，可见性用 `canSeePersonalData`（`todo.ownerId == 当前用户 id`），
+**不看角色、不看团队**——管理员也只看自己的；平台身份返回空列表（写端点 403）。
+排序 `done ASC, created_at DESC`。`status` 空兜底 `"pending"`；`dueAt` 是字符串
 （Node 列为 varchar，可为自然语言文本）；`impactAmount` 为 NULL、字符串外键空值、时间列无值时不出现该键。
-入口 `handler/todo.go` → `service/todo.go` → `repository/todo.go`，`dto/todo.go` 显式映射，`model/todo.go` 为读模型。
-已知差异：Node 同请求还会跑 `archiveExpiredTodos` 写归档，本服务当前只做读，不复刻。
+`GET` 在同一请求内联跑过期归档（`shouldArchiveTodo`：dueAt 解析早于本地今天 → historyAt=now、
+status="pending"、pinState=""；挂提醒未完成不归档），对齐 Node 同请求副作用。
+写端点（契约 6c.1）：`POST /api/todos`（type/priority 枚举校验、sortOrder=min(0,...)-1 恒负递减、
+triggerKey 幂等返回 `{todo, deduplicated}`）、`PATCH /api/todos/{id}`（全字段可选；已取消 409；
+挂提醒的 done=true 必填 completionResult「请填写本次跟进处理结果」；dueAt 变更需 snoozeReason
+「延期提醒请填写原因」；done 时 status 恒 pending）、`POST /api/todos/{id}/complete`、
+`POST /api/todos/archive-due`（返回 `{archived:[整条]}`）、`POST /api/todos/{id}/restore`
+（dueAt 回当前分钟「YYYY-MM-DD HH:mm」）、`POST /api/todos/reorder`（sortOrder=index+1；
+manual 清置顶，top/bottom 给 targetId 打标）、`DELETE /api/todos/{id}`（挂提醒 400
+「跟进提醒需完成或标记无需处理，不能直接删除」；物理删除返回 `{ok,id}`）。
+入口 `handler/todo.go` → `service/todo.go` → `repository/todo.go`，`dto/todo.go` 显式映射，
+`model/todo.go` 为读写模型。已知差异：Node 写路径后调 `synchronizeWhatsAppFollowup`
+同步企微跟进，Go 无企微域，登记不实现。
+
 
 **备忘列表也已接真实查询**：`GET /api/memos`（回收站 `?trash=true`，只认字符串 `"true"`）→ `{memos:[...]}`。
 备忘同样是**个人数据**，可见性用 `canSeePersonalData`（只看本人，不看角色/团队），平台身份返回空列表。

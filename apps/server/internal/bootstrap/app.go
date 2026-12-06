@@ -185,9 +185,9 @@ func New(cfg *config.Config, version string) (*App, error) {
 	leadRepo := repository.NewLeadRepository(db)
 	leadSvc := service.NewLeadService(leadRepo, customerRepo, dealRepo, userRepo, txs)
 
-	// 待办列表：个人数据，只返回本人（canSeePersonalData）。
+	// 待办：个人数据，只返回本人；写端点用 txs 包事务（契约 6c.1）。
 	todoRepo := repository.NewTodoRepository(db)
-	todoSvc := service.NewTodoService(todoRepo)
+	todoSvc := service.NewTodoService(todoRepo, txs)
 
 	// 备忘列表：个人数据，只返回本人；含回收站。
 	memoRepo := repository.NewMemoRepository(db)

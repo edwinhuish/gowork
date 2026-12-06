@@ -7,7 +7,7 @@
 > - 任务从哪里来、为什么这样排，属于背景资料，不写在这里；策略与排期讨论在 `.ai/plan/`（本地，不入库）。
 > - 一条任务 = 一个可独立提交、可独立验证的单元；多条同类改动请拆行，不要合并成一行「做完某阶段」。
 > - 基线：2026-12-05 · A11 完成后（已实现 34 条真实 GET + 2 条 POST；兼容层已删除；业务写端点 0 个）。
-> - 进度：B2 客户域 4 条写端点已完成（契约 5b 节）；供应商域 4 条已接真实查询（契约 5c 节：GET/POST/PATCH/bulk-delete，团队资产口径）；线索域批次 1（创建 / PATCH / 回收站 / 恢复 / 永久删除 / 跟进）与批次 2（指派 4 条 / 社交触达 / 转化预检与转化）已完成；商机域批次 1（创建 + 编辑，契约 6b.2 节）已完成，剩余商机写端点见 B2 拆分。
+> - 进度：B2 客户域 4 条写端点已完成（契约 5b 节）；供应商域 4 条已接真实查询（契约 5c 节：GET/POST/PATCH/bulk-delete，团队资产口径）；线索域批次 1（创建 / PATCH / 回收站 / 恢复 / 永久删除 / 跟进）与批次 2（指派 4 条 / 社交触达 / 转化预检与转化）已完成；商机域批次 1（创建 + 编辑，契约 6b.2 节）已完成，剩余商机写端点见 B2 拆分。B3 批次①待办写端点 7 条已完成（契约 6c.1 节；GET 内联归档一并真实化）。
 > - **总前提：GoWork 是 GoodJob 的重构，最终只保留 GoWork。** GoodJob 是过渡实现，
 >   为回滚而暂时运行；不存在长期双活，也不需要为「两套并存」设计任何机制（见 §5）。
 
@@ -64,7 +64,7 @@
 | ID | 任务 | 优先级 | 状态 | 负责端 | 依赖 | 预计 | 备注 | 验收（完成判定） |
 |---|---|---|---|---|---|---|---|---|
 | B2 | 写端点批次 1：客户 / 供应商 / 线索 / 商机（POST、PATCH、DELETE、批量操作）。**客户域已完成**（契约 5b 节），**供应商域已完成**（GET / 创建 / PATCH / bulk-delete 四条 + service 单测与集成测试，契约 5c 节，含列表端点一并真实化），**线索域已完成**（批次 1：创建 / PATCH / 回收站 / 恢复 / 永久删除 / 跟进 6 条；批次 2：assignable-members / assignments / assign / bulk-assign 指派 4 条 + social-touch + conversion-preview / convert，`send-email` 拆到 F4），**商机域批次 1 已完成**（POST /api/deals + PATCH /api/deals/{id}，契约 6b.2 节），**商机域批次 2 已完成**（PATCH /api/deals/{id}/stage 阶段流转 + POST /api/deals/{id}/lost 丢单，契约 6b.3 节；成交副作用拆 F），**商机域批次 3 已完成**（POST /api/deals/{id}/events 进展记录 + GET /api/deals/{id}/win-probability 胜率，契约 6b.4 节），**商机域批次 4 已完成**（archive/restore/duplicate + GET /api/deals/closed 关闭列表，契约 6b.5 节），**商机域批次 5 已完成**（DELETE /api/deals/{id} 删除，契约 6b.6 节；quoteHistory 恒 0 登记），**商机域批次 6 不实现已登记**（recommendationId 关联依赖 deal_recommendations/procurement_signals 建议引擎大域，不在商机域范围；保持透传忽略、恒返回 recommendation:null），**商机域批次 7 已完成**（PATCH /api/deals/{id}/packaging-plan + POST /api/deals/{id}/generate-customs，契约 6b.7 节；packaging-plan 恒 503 登记差异） | P2 | 进行中 | 后端+契约 | 无（事务骨架已完成） | W5–W6 | 按前端页面使用频率排序 | 前端对应页面增删改全部 200 且响应形状与 Node 一致 |
-| B3 | 写端点批次 2：订单 / 待办 / 提醒 / 备忘 / 计划任务 / 问题 / 同行 / 案例 | P2 | 待开始 | 后端+契约 | 无（事务骨架已完成） | W7–W9 | 含批量与阶段流转 | 同上 |
+| B3 | 写端点批次 2：订单 / 待办 / 提醒 / 备忘 / 计划任务 / 问题 / 同行 / 案例。**批次①待办已完成**（POST / PATCH / complete / archive-due / restore / reorder / DELETE 7 条，契约 6c.1 节；GET 内联归档一并真实化；企微联动登记不实现），剩余：②计划任务+模板、③问题+案例、④备忘、⑤同行+竞品、⑥提醒、⑦订单域 | P2 | 进行中 | 后端+契约 | 无（事务骨架已完成） | W7–W9 | 含批量与阶段流转 | 同上 |
 | B4 | 唯一约束与外键错误映射：MySQL 1062 → 409/400，外键失败 → 400 | P2 | 待开始 | 后端 | B2 | 1 工作单元 | 落在 `internal/pkg/errs` 或 handler | 冲突/越权返回 409/403，不折叠成 500 |
 | B5 | 权限校验下沉：`canSeeOwner` / 数据范围扩成 `internal/pkg/authz` | P2 | 待开始 | 后端 | B2 | 1 工作单元 | 不塞进 handler | 写端点越权用例返回 403；读端点行为不变 |
 | B6 | 条件写与幂等：同一请求重放不重复插入 | P2 | 待开始 | 后端 | B2、B3 | 1 工作单元 | 与网关单写入口配套 | 重放用例只产生一条记录 |

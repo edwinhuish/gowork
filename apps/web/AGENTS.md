@@ -186,10 +186,26 @@
   - `POST /api/deals/{id}/generate-customs` → `{ customsDocument, customer, deal, source }`。
     只读预生成；source ∈ trade_document（关联 PI/CI，label「PI · 编号」）| deal（回退）；
     customsDocument 为报关要素摘要对象，前端直接展示即可。
-- 待办列表：`GET /api/todos`，响应 `{ todos: Todo[] }`。`Todo` 逐字段对应 `src/modules/models.ts` 的 `Todo`。
+- 待办列表与写端点：`GET /api/todos`，响应 `{ todos: Todo[] }`。`Todo` 逐字段对应 `src/modules/models.ts` 的 `Todo`。
   **只返回当前登录用户本人的待办**（与角色/团队无关）；排序 `done ASC, created_at DESC`；
   `status` 空兜底 `"pending"`；`dueAt` 是字符串（可为自然语言）。`impactAmount` 为 NULL、
   字符串外键（`customerId` 等）空、时间列（`historyAt`/`completedAt`/`cancelledAt`）无值时该键不出现。
+  列表请求会内联归档过期待办（`historyAt` 落库），前端无需手动触发。
+  写端点（契约 6c.1，响应里的 `todo` 同 `Todo` 形状）：
+  - `POST /api/todos` body `{title, type?, priority?, dueAt?, related?, customerId?, triggerKey?}`；
+    type 缺省 other、priority 缺省 normal；`sortOrder` 恒为负数递减；带 `triggerKey` 且本人已有同键
+    待办时响应 `{todo, deduplicated: true}`（返回已有那条），无键命中时响应只有 `{todo}`。
+  - `PATCH /api/todos/{id}`：全字段可选（`done` 是布尔）；已取消的待办回 409
+    「该待办已取消：${reason}」；挂提醒的待办 `done=true` 必须带 `completionResult`
+    （400「请填写本次跟进处理结果」）；挂提醒的 `dueAt` 变更必须带 `snoozeReason`
+    （400「延期提醒请填写原因」）；**`done=true` 时响应里 `status` 恒为 `"pending"`**（服务端强制）。
+  - `POST /api/todos/{id}/complete` body `{completionResult?}` → `{ todo }`（挂提醒必填结果）。
+  - `POST /api/todos/archive-due` → `{ archived: Todo[] }`（数组，不是计数）。
+  - `POST /api/todos/{id}/restore` → `{ todo }`（恢复后 `dueAt` 是「YYYY-MM-DD HH:mm」当前分钟文本）。
+  - `POST /api/todos/reorder` body `{ids, mode?, targetId?}`，mode ∈ manual/top/bottom；
+    → `{ todos }` 按新顺序；manual 会清掉置顶，top/bottom 给 targetId 那条置顶。
+  - `DELETE /api/todos/{id}` → `{ ok: true, id }`；挂提醒的待办回 400
+    「跟进提醒需完成或标记无需处理，不能直接删除」，需先完成或标记无需处理。
 - 备忘列表：`GET /api/memos`（回收站 `GET /api/memos?trash=true`，只认字符串 `"true"`），
   响应 `{ memos: Memo[] }`。`Memo` 逐字段对应 `src/modules/models.ts` 的 `Memo`。
   **只返回当前登录用户本人的备忘**（与角色/团队无关）；排序 `pinned DESC, archived ASC, updated_at DESC`。
