@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -411,6 +412,13 @@ type ReminderWriteService interface {
 	Run(ctx context.Context, actor *ctxs.Principal, id string) (*dto.ReminderRunResponse, error)
 	// Toggle 启用/停用。
 	Toggle(ctx context.Context, actor *ctxs.Principal, id string) (*dto.ReminderResponse, error)
+	// RunRuleNow 是调度器用的无身份运行：按给定规则与其目标负责人跑一轮
+	// 匹配 → 去重 → 建站内待办并回写统计（Node runReminderRuleNow 的
+	// persistWhenNoChanges=false 口径：没建待办就不回写统计）。
+	RunRuleNow(ctx context.Context, rule *model.Reminder, targetOwnerID string, now time.Time) error
+	// AllRules 返回全部提醒规则行（含停用的），供调度器扫描；无身份过滤。
+	// 请求链路不使用它——只有 infra/scheduler 的任务体调用。
+	AllRules(ctx context.Context) ([]model.Reminder, error)
 }
 
 // reminderRuleTypeEnum 是 ruleType 的合法值（zod enum）。
@@ -917,6 +925,68 @@ func (s *reminderWriteService) Run(ctx context.Context, actor *ctxs.Principal, i
 		return nil, err
 	}
 	return out, nil
+}
+
+// Toggle 启用/停用。
+//
+// 对齐 Node runReminderRuleNow（server-core.ts:6702-6767，persistWhenNoChanges=false）：
+//   - 没建任何待办时不回写统计（与手工 Run 的恒回写不同）；
+//   - 单规则失败作为 error 上抛，由调度器逐条记日志（在 ReminderRuleTask 里）。
+func (s *reminderWriteService) RunRuleNow(ctx context.Context, rule *model.Reminder, targetOwnerID string, now time.Time) error {
+	var createdCount int
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		matched, merr := s.matchReminderRule(ctx, targetOwnerID, rule, now)
+		if merr != nil {
+			return merr
+		}
+		created := make([]*model.Todo, 0)
+		for i := range matched {
+			triggerKey := rule.ID + ":" + matched[i].TriggerKey
+			reason, rerr := s.reminderSkipReason(ctx, rule, triggerKey, now)
+			if rerr != nil {
+				return rerr
+			}
+			if reason != "" || matched[i].Customer.OwnerID == "" {
+				continue
+			}
+			todo, terr := s.reminderToTodoRow(ctx, rule, matched[i], now)
+			if terr != nil {
+				return terr
+			}
+			created = append(created, todo)
+		}
+		for i := range created {
+			if err := s.todos.Create(ctx, created[i]); err != nil {
+				return err
+			}
+		}
+		createdCount = len(created)
+		if createdCount == 0 {
+			return nil // persistWhenNoChanges=false：没建就不回写
+		}
+		rule.GeneratedCount = len(matched)
+		rule.LastRunBy = nil
+		rule.LastRunAt = &now
+		rule.LastMatchedCount = len(matched)
+		rule.LastCreatedCount = createdCount
+		rule.LastSkippedCount = len(matched) - createdCount
+		rule.LastFailedCount = 0
+		rule.LastError = nil
+		rule.LastSkipReasons = nil
+		return s.reminders.Update(ctx, rule)
+	})
+	if err != nil {
+		return err
+	}
+	if createdCount > 0 {
+		s.logInfo("提醒规则调度生成待办", "rule", rule.ID, "created", createdCount)
+	}
+	return nil
+}
+
+// logInfo 是调度路径的日志出口：reminderWriteService 没有自带 logger，用默认的。
+func (s *reminderWriteService) logInfo(msg string, args ...any) {
+	slog.Info(msg, args...)
 }
 
 // Toggle 启用/停用。

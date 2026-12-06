@@ -70,6 +70,9 @@ func run() error {
 	}
 	defer app.Close()
 
+	// 定时任务调度器：HTTP 起来之前先启动（app.Close 里会 Stop 并等在跑的执行结束）。
+	app.Sched.Start()
+
 	srv := &http.Server{
 		Addr:    cfg.HTTP.Addr,
 		Handler: app.Server.Handler(),

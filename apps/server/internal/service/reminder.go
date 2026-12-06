@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"example.com/app/internal/dto"
+	"example.com/app/internal/infra/scheduler"
 	"example.com/app/internal/model"
 	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/role"
@@ -32,6 +35,46 @@ type ReminderService interface {
 
 type reminderService struct {
 	reminders repository.ReminderRepository
+}
+
+// ReminderRuleTask 构造提醒规则调度器的任务体（TODO D6，对应 GoodJob
+// server-core.ts 的 tickReminderRules / REMINDER_RULE_SCHEDULER）：
+// 固定间隔扫描全部已启用规则，按 targetOwnerID 跑匹配 → 去重 → 建站内待办，
+// 单条规则失败只记日志不拖垮整轮（Node 同口径）。防重入、重试与 panic 恢复
+// 由 infra/scheduler 负责；手工 POST /reminders/{id}/run 的语义不变。
+//
+// interval 由装配层传入（生产 30s）；scheduler.Retries=0：匹配读库失败下一轮
+// 自然重跑，轮内重试对 30s 级的扫描没有增益。
+func ReminderRuleTask(write ReminderWriteService, interval time.Duration) scheduler.Task {
+	log := slog.Default()
+	return scheduler.Task{
+		Name:     "reminder_rule_sweeper",
+		Interval: interval,
+		Run: func(ctx context.Context) error {
+			// 全量扫描（含停用行，RunRuleNow 前再筛 enabled）：对齐 Node
+			// enabledReminderRules() 直接遍历内存全集，调度路径无身份过滤——
+			// 规则只被其 targetOwnerID 的数据匹配，与请求者是谁无关。
+			rules, err := write.AllRules(ctx)
+			if err != nil {
+				return err
+			}
+			now := time.Now()
+			for i := range rules {
+				rule := &rules[i]
+				if rule.Enabled != nil && *rule.Enabled == 0 {
+					continue
+				}
+				targetOwnerID := rule.OwnerID
+				if rule.TargetOwnerID != nil && *rule.TargetOwnerID != "" {
+					targetOwnerID = *rule.TargetOwnerID
+				}
+				if err := write.RunRuleNow(ctx, rule, targetOwnerID, now); err != nil {
+					log.Error("提醒规则调度执行失败", "rule", rule.ID, "err", err)
+				}
+			}
+			return nil
+		},
+	}
 }
 
 // NewReminderService 构造提醒服务。
@@ -73,6 +116,11 @@ func (s *reminderService) List(ctx context.Context, actor *ctxs.Principal) ([]dt
 		out = append(out, reminderToResponse(reminder))
 	}
 	return out, nil
+}
+
+// AllRules 取全部提醒规则行（调度器扫描用，无身份过滤）。
+func (s *reminderService) AllRules(ctx context.Context) ([]model.Reminder, error) {
+	return s.reminders.ListAll(ctx)
 }
 
 // reminderToResponse 把库行映射成对外形状，复刻 Node loadReminders 的兜底。

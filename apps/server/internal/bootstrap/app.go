@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -17,6 +18,7 @@ import (
 	"example.com/app/internal/infra/cache"
 	"example.com/app/internal/infra/database"
 	"example.com/app/internal/infra/logger"
+	"example.com/app/internal/infra/scheduler"
 	"example.com/app/internal/model"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/repository"
@@ -35,8 +37,11 @@ type App struct {
 	// 套一次 Transaction，里面所有仓储调用自动加入，不会漏掉某一条写。
 	//
 	// 示例服务都是单表写入，不需要它；它作为装配产物交出去，供接业务时使用。
-	Tx  repository.TxManager
-	Log *slog.Logger
+	Tx repository.TxManager
+	// Sched 是进程内定时任务调度器（infra/scheduler）。Start 在 main 里调用；
+	// Stop 已并入 Close，按注册的倒序等待在跑的执行结束。
+	Sched *scheduler.Scheduler
+	Log   *slog.Logger
 }
 
 // models 是全部需要同步结构的模型。
@@ -311,6 +316,13 @@ func New(cfg *config.Config, version string) (*App, error) {
 	approvalSvc := service.NewApprovalService(approvalRepo, txs)
 	approvalHandler := handler.NewApprovalHandler(approvalSvc)
 
+	// ---- 定时任务（TODO D6）----
+	// 目前只注册提醒规则调度器这一条：GoWork 已有 reminders/todos/customers/deals
+	// 四个域的读写实现，调度任务体复用提醒写服务的匹配/去重/建待办逻辑。
+	// Node 侧对应 server-core.ts 的 startReminderRuleScheduler（默认 30s）。
+	sched := scheduler.New(log)
+	sched.Register(service.ReminderRuleTask(reminderSvc.(service.ReminderWriteService), 30*time.Second))
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数与幂等重放缓存：登录接口按 IP 分桶、
 	// 带幂等键的写请求按用户隔离，计数与会话共享同一套存储，
@@ -350,14 +362,18 @@ func New(cfg *config.Config, version string) (*App, error) {
 	}, version)
 
 	app := &App{
-		Config: cfg, Server: httpServer, DB: db, Cache: c, Tx: txs, Log: log,
+		Config: cfg, Server: httpServer, DB: db, Cache: c, Tx: txs, Sched: sched, Log: log,
 	}
 
 	return app, nil
 }
 
-// Close 释放进程级资源，按依赖倒序关闭。
+// Close 释放进程级资源，按依赖倒序关闭。调度器先停：任务体可能还在读库，
+// 关库前必须等它们退出。
 func (a *App) Close() {
+	if a.Sched != nil {
+		a.Sched.Stop()
+	}
 	if a.Cache != nil {
 		if err := a.Cache.Close(); err != nil {
 			a.Log.Warn("关闭缓存出错", "err", err)

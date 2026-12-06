@@ -866,6 +866,29 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
   **直接可读**——不需要声明 `routes`，也不需要插件有 `entry`；插件自己的模板、提示词等资源
   由作者自行处理，宿主不开私有只读目录，也不许另开静态目录。
 
+## 5.5. 定时任务（infra/scheduler）
+
+进程内注册式调度器在 `internal/infra/scheduler`，装配产物是 `bootstrap.App.Sched`
+（`main` 调 `Sched.Start()`，`App.Close` 里 `Stop`）。不引入 cron 表达式库：任务是固定间隔
+触发（移植自 GoodJob 的 `setInterval` 调度器），不是时刻表。
+
+- **注册方式**：任务体是 `scheduler.Task{Name, Interval, Retries, Backoff, Run}`，在
+  `bootstrap.New` 里 `Register`；Run 拿到的 ctx 在 Stop 后被取消，长活任务要检查 `ctx.Done`。
+  `Start` 之后注册无效。
+- **幂等（防重入）语义**：同一任务上一轮没跑完时到点直接跳过本轮（等价于 Node 侧的
+  busy 守卫），不排队、不并发；每个任务一个 goroutine，任务之间互不影响。
+- **重试语义**：单轮失败按 `Retries` 次数重试，第 n 次重试前等 `Backoff * n`；全部耗尽记
+  Error 等下一轮。panic 被恢复转成失败走同一通道，循环不终结。调度器自身不保证「恰好一次」：
+  任务体要用业务键去重（如待办的 `trigger_key`），不能依赖调度器。
+- **已注册任务清单**（在 `bootstrap.New` 尾部）：
+  - `reminder_rule_sweeper`（默认 30s）：扫描全部已启用提醒规则，按 targetOwnerID 跑
+    匹配 → 去重 → 建站内待办（对应 GoodJob `startReminderRuleScheduler`）。任务体在
+    `service.ReminderRuleTask`，单规则失败记日志不拖垮整轮；无建待办时统计不回写。
+- **加新任务的清单**：任务体放对应 service（工厂函数返回 `scheduler.Task`，如
+  `ReminderRuleTask`）；`bootstrap.New` 注册并在本节清单加一行；只操作尚未实现的域的任务
+  登记欠账（TODO.md），不造空壳。
+- 无对外行为（不产生 HTTP 接口），契约不动。
+
 ## 6. 数据与存储约定
 
 | 主题 | 约定 |
