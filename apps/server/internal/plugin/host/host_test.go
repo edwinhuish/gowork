@@ -589,6 +589,104 @@ func TestWhatsappPluginDisabledByDefault(t *testing.T) {
 	}
 }
 
+// ---- mcp 插件（E4 骨架，仓库内 apps/server/plugins/mcp 的形状复刻）----
+
+// mcp 插件端到端：仓库插件装载（nodejs + httpProxy dynamic）、health / catalog 200、
+// rpc 形状（tools/list 回骨架工具表、坏请求 -32600、未知 method -32601）、
+// 未实现端点 501、未知路径 404（插件自答）、禁用后 404。
+func TestMcpPluginSkeleton(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("缺 Node 二进制")
+	}
+	h := host.New(host.Config{
+		Dir:                    "../../../plugins",
+		Enabled:                map[string]bool{"mcp": true},
+		HTTPProxyNotifyTimeout: 10 * time.Second,
+	}, nil, nil)
+	t.Cleanup(h.Close)
+	if err := h.Load("mcp"); err != nil {
+		t.Fatalf("装载 mcp 插件: %v", err)
+	}
+	if got := h.Registry().Get("mcp").State; got != registry.StateReady {
+		t.Fatalf("期望 ready，实际 %s", got)
+	}
+	if w := do(h, "GET", "/x/mcp/api/mcp/health"); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"status":"ok"`) {
+		t.Fatalf("health: %d %q", w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/x/mcp/api/mcp/catalog"); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"fake-mcp"`) {
+		t.Fatalf("catalog: %d %q", w.Code, w.Body.String())
+	}
+	// JSON-RPC 形状：tools/list 回骨架工具表。
+	rpcDo := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/x/mcp/api/mcp/rpc", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		h.Handler().ServeHTTP(w, req)
+		return w
+	}
+	if w := rpcDo(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"mcp.catalog.echo"`) {
+		t.Fatalf("rpc tools/list: %d %s", w.Code, w.Body.String())
+	}
+	// 坏请求 -32600，未知 method -32601。
+	if w := rpcDo(`{"method":"x"}`); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), "-32600") {
+		t.Fatalf("rpc Invalid Request: %d %s", w.Code, w.Body.String())
+	}
+	if w := rpcDo(`{"jsonrpc":"2.0","id":2,"method":"tools/call"}`); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), "-32601") {
+		t.Fatalf("rpc 未知 method: %d %s", w.Code, w.Body.String())
+	}
+	// 未实现端点 501；未知路径插件自答 404。
+	post := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		w := httptest.NewRecorder()
+		h.Handler().ServeHTTP(w, req)
+		return w
+	}
+	if w := post("/x/mcp/api/mcp/connect"); w.Code != http.StatusNotImplemented {
+		t.Fatalf("未实现端点应 501，实际 %d", w.Code)
+	}
+	if w := post("/x/mcp/nope"); w.Code != http.StatusNotFound {
+		t.Fatalf("未知路径应 404，实际 %d", w.Code)
+	}
+	// 禁用后立即 404。
+	h.Stop("mcp")
+	if w := do(h, "GET", "/x/mcp/api/mcp/health"); w.Code != http.StatusNotFound {
+		t.Fatalf("禁用后应 404，实际 %d", w.Code)
+	}
+}
+
+// mcp 禁用不影响其他插件：同宿主下 mcp 停止后 whatsapp 照常服务（需要 Node，两个插件都是 nodejs）。
+func TestMcpDisableDoesNotAffectOtherPlugin(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("缺 Node 二进制")
+	}
+	h := host.New(host.Config{
+		Dir:                    "../../../plugins",
+		Enabled:                map[string]bool{"mcp": true, "whatsapp": true},
+		HTTPProxyNotifyTimeout: 10 * time.Second,
+	}, nil, nil)
+	t.Cleanup(h.Close)
+	if err := h.Load("whatsapp"); err != nil {
+		t.Fatalf("装载 whatsapp 插件: %v", err)
+	}
+	if err := h.Load("mcp"); err != nil {
+		t.Fatalf("装载 mcp 插件: %v", err)
+	}
+	if w := do(h, "GET", "/x/whatsapp/api/whatsapp/health"); w.Code != http.StatusOK {
+		t.Fatalf("mcp 停止前 whatsapp 应 200，实际 %d", w.Code)
+	}
+	h.Stop("mcp")
+	if w := do(h, "GET", "/x/mcp/api/mcp/health"); w.Code != http.StatusNotFound {
+		t.Fatalf("mcp 禁用后应 404，实际 %d", w.Code)
+	}
+	if w := do(h, "GET", "/x/whatsapp/api/whatsapp/health"); w.Code != http.StatusOK {
+		t.Fatalf("mcp 禁用后 whatsapp 应仍 200，实际 %d: %s", w.Code, w.Body.String())
+	}
+}
+
 // 完整的「坏哈希拒绝」需要 ZIP 上传登记链路（登记欠账，见 AGENTS.md 插件一节），
 // 这里验证：源码摘要被计算并写进 registry，构建产物摘要与 verify 一致才装载成功。
 func TestEntrySHA256Recorded(t *testing.T) {

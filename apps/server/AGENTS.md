@@ -865,6 +865,20 @@ whatsapp 业务服务。骨架已实现 health、binding-modes（manual 恒可�
 存储持久化、AI 翻译（待 bridge 宿主动作注册表开放）。旧「协议部分保留在 Communication
 服务」的决策作废。
 
+**mcp 插件（E4）骨架已落地**：`plugins/mcp/`（`runtime: nodejs` +
+`httpProxy: "dynamic"`，独立 worker，同 whatsapp 模式）。对拍调研结论：既有系统的
+「MCP」不是 stdio 子进程，而是集成控制面里的 `native_mcp` 连接器类型——连接器 manifest
+携带一个 HTTP endpoint（streamable HTTP 型 MCP server，来自 `INTEGRATION_FAKE_MCP_URL`
+等环境变量），工具经 discover（BullMQ 队列）→ 审核（approve/reject）→ stableAlias
+只读调用，MCP 客户端协议实现在既有 worker 侧、业务源码里没有 spawn。骨架已实现
+`GET /api/mcp/health`、`GET /api/mcp/catalog`（连接器目录形状）、`POST /api/mcp/rpc`
+（JSON-RPC 2.0 形状校验：tools/list 回骨架工具表、坏请求 -32600、未知 method -32601），
+其余 `/api/mcp/*` 端点返回 501 + `{message, code}`。上游可用环境变量
+`GOWORK_MCP_UPSTREAM`（仅登记在插件代码里，宿主配置不感知）。欠账：真实 MCP 协议库
+未接入（tools/call 501、无 SSE/会话）；工具发现 / 审核 / 只读调用的集成控制面业务待
+bridge 宿主动作注册表开放后经 `__plugin.action` 调核心；OAuth 型连接器授权闭环未做；
+`GOWORK_MCP_UPSTREAM` 反代透传未做。
+
 - 命名统一用**插件 / plugin**（`internal/plugin`、`plugin.json`），
   不用「扩展 / extension / addon / module / capability」这些别名。
 - 只有一个分类维度：`runtime` = `default`（默认，宿主进程内）/ `nodejs`（Node 子进程）。
