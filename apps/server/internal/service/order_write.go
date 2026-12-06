@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -292,10 +291,6 @@ func (s *OrderWriteService) recalcShippedQty(ctx context.Context, order *model.O
 		return false, err
 	}
 	// 按订单号+品名+规格匹配发货单明细行，聚合发货数量。
-	type matched struct {
-		orderItemID string
-		qty         float64
-	}
 	matches := map[string]float64{}
 	for _, sh := range shipments {
 		if sh.OrderID != order.ID {
@@ -412,75 +407,6 @@ func (s *OrderWriteService) orderDocsReady(ctx context.Context, order *model.Ord
 		}
 	}
 	return ciReady, plReady
-}
-
-// nextActionFor 对齐 Node nextActionFor：按状态推导下一步动作文案。
-func (s *OrderWriteService) nextActionFor(order *model.Order, items []model.OrderItem, ciReady, plReady bool) string {
-	switch order.Status {
-	case "pending":
-		return "确认订单"
-	case "confirmed":
-		if order.ProductionRequired != 1 {
-			return "安排发货"
-		}
-		return "安排生产"
-	case "in_production":
-		return "安排发货"
-	case "shipped":
-		return "跟踪物流"
-	case "delivered":
-		if ciReady && plReady {
-			return "完成订单"
-		}
-		return "补齐单证"
-	case "completed", "cancelled":
-		return ""
-	}
-	allShipped := true
-	for _, it := range items {
-		if it.ShippedQty < it.Quantity {
-			allShipped = false
-			break
-		}
-	}
-	_ = allShipped
-	return ""
-}
-
-// daysToShip 对齐 Node deriveOrder.daysToShip：expectedShipAt 距今天的天数（负数=已过期）。
-func daysToShip(expectedShipAt string) *int {
-	if strings.TrimSpace(expectedShipAt) == "" {
-		return nil
-	}
-	t, err := time.Parse(time.RFC3339, expectedShipAt)
-	if err != nil {
-		if t2, err2 := time.Parse("2006-01-02", expectedShipAt); err2 == nil {
-			t = t2
-		} else {
-			return nil
-		}
-	}
-	days := int(time.Until(t).Hours() / 24)
-	return &days
-}
-
-// isOverdue / overdueDays 对齐 Node deriveOrder。
-func orderIsOverdue(expectedShipAt, status string) bool {
-	if isOrderPreShipment(status) {
-		if d := daysToShip(expectedShipAt); d != nil {
-			return *d < 0
-		}
-	}
-	return false
-}
-
-func orderOverdueDays(expectedShipAt, status string) int {
-	if isOrderPreShipment(status) {
-		if d := daysToShip(expectedShipAt); d != nil && *d < 0 {
-			return -*d
-		}
-	}
-	return 0
 }
 
 // ---------- 可见性与派生 ----------
@@ -1298,8 +1224,6 @@ func boolToInt(b bool) int {
 	}
 	return 0
 }
-
-var randSuffixPattern = regexp.MustCompile("[0-9a-z]{6}")
 
 // randSuffix6 与 customer.go 的 randomSuffix6 同形：6 位小写随机串。
 // 复用同包实现，避免两套发号规则。

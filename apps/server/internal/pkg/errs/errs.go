@@ -12,6 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
+
+	"gorm.io/gorm"
 )
 
 // 机器码：前端按它做分支的状态。其余错误不带码。
@@ -96,6 +99,71 @@ var (
 
 // BadRequest 构造参数错误。
 func BadRequest(msg string) *Error { return New(http.StatusBadRequest, msg) }
+
+// 约束错误的默认文案：调用方没传业务文案时使用。
+const (
+	defaultDuplicateMsg = "数据已存在：唯一字段与已有记录重复，可能是一次重复提交"
+	defaultFKMsg        = "关联数据不存在或已被引用，请检查关联的记录"
+)
+
+// MapConstraintError 把数据库约束错误翻译成业务错误：
+//
+//   - 唯一冲突（gorm.ErrDuplicatedKey，来自 MySQL 1062 / SQLite
+//     "UNIQUE constraint failed"）→ 409 ErrConflict；
+//   - 外键失败（gorm.ErrForeignKeyViolated，来自 MySQL 1452 / SQLite
+//     "FOREIGN KEY constraint failed"）→ 400 BadRequest；
+//
+// 其它错误原样返回（ok=false），不吞错。gorm.Config{TranslateError: true}
+// 已把驱动错误统一成上面两个哨兵，这里不再逐驱动比对错误码与文本。
+//
+// 注意：sqlite 的触发器 RAISE(ABORT) 报的是 SQLITE_CONSTRAINT_TRIGGER（19/1811，
+// 主码 19 而非扩展码），glebarez 驱动不翻译它；因此翻译函数还要认这个裸码。
+//
+// 选项只改文案不改状态码（见 WithDuplicateMsg / WithFKMsg）。
+func MapConstraintError(err error, opts ...ConstraintOption) (*Error, bool) {
+	if err == nil {
+		return nil, false
+	}
+	cfg := constraintConfig{duplicateMsg: defaultDuplicateMsg, fkMsg: defaultFKMsg}
+	for _, opt := range opts {
+		cfg = opt(cfg)
+	}
+	if isFKViolation(err) {
+		return Wrap(err, http.StatusBadRequest, cfg.fkMsg), true
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return Wrap(err, http.StatusConflict, cfg.duplicateMsg), true
+	}
+	return nil, false
+}
+
+// isFKViolation 判定外键失败：gorm 统一哨兵（MySQL 1452 与 sqlite 原生外键
+// 都走这条），以及 sqlite 触发器 RAISE(ABORT) 产生的裸 SQLITE_CONSTRAINT
+// （主码 19）。后者只在 sqlite 测试桩与极少量触发器里出现，按文本兜底。
+func isFKViolation(err error) bool {
+	if errors.Is(err, gorm.ErrForeignKeyViolated) {
+		return true
+	}
+	return strings.Contains(err.Error(), "FOREIGN KEY constraint failed")
+}
+
+// ConstraintOption 定制约束错误的文案。
+type ConstraintOption func(constraintConfig) constraintConfig
+
+type constraintConfig struct {
+	duplicateMsg string
+	fkMsg        string
+}
+
+// WithDuplicateMsg 覆盖唯一冲突（409）的文案。
+func WithDuplicateMsg(msg string) ConstraintOption {
+	return func(c constraintConfig) constraintConfig { c.duplicateMsg = msg; return c }
+}
+
+// WithFKMsg 覆盖外键失败（400）的文案。
+func WithFKMsg(msg string) ConstraintOption {
+	return func(c constraintConfig) constraintConfig { c.fkMsg = msg; return c }
+}
 
 // FromStatus 把 HTTP 状态码翻成本项目对应的业务错误（文案取包内默认值）。
 //

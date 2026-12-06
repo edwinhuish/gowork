@@ -7,7 +7,6 @@ package database
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -92,21 +91,27 @@ func Open(cfg config.Database, log *slog.Logger) (*gorm.DB, error) {
 // 事务、事务里的 tx.Create 三条路，逐个翻译必然漏一处。漏掉的那处表现为
 // 「偶尔保存失败，刷新一下又好了」——其实是一次 500，用户只会当成网络问题重试。
 func registerErrorTranslators(db *gorm.DB) error {
-	translate := func(tx *gorm.DB) {
-		if errors.Is(tx.Error, gorm.ErrDuplicatedKey) {
-			tx.Error = errs.ErrConflict.WithMsg("数据已存在：唯一字段与已有记录重复，可能是一次重复提交")
-		}
-	}
-
+	// 外键失败（MySQL 1452 / sqlite FOREIGN KEY constraint failed）经
+	// TranslateError 已统一为 gorm.ErrForeignKeyViolated，同样在这里接住；
+	// 不翻译就会原样漏到 handler，被折叠成 500。
+	// 删除路径的文案点明「先解除关联」；写入路径沿用默认文案。
+	const deleteDuplicateMsg = "数据已存在：唯一字段与已有记录重复，可能是一次重复提交"
+	const deleteFKMsg = "数据仍被其它记录引用，请先解除关联后再删除"
 	specs := []struct {
 		name string
 		reg  func(name string, fn func(*gorm.DB)) error
 	}{
 		{"app:translate_duplicate_create", db.Callback().Create().After("gorm:create").Register},
 		{"app:translate_duplicate_update", db.Callback().Update().After("gorm:update").Register},
+		{"app:translate_constraint_delete", db.Callback().Delete().After("gorm:delete").Register},
 	}
 	for _, s := range specs {
-		if err := s.reg(s.name, translate); err != nil {
+		if err := s.reg(s.name, func(tx *gorm.DB) {
+			if mapped, ok := errs.MapConstraintError(tx.Error,
+				errs.WithDuplicateMsg(deleteDuplicateMsg), errs.WithFKMsg(deleteFKMsg)); ok {
+				tx.Error = mapped
+			}
+		}); err != nil {
 			return err
 		}
 	}

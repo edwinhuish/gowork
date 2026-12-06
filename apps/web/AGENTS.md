@@ -38,6 +38,8 @@
   `SUPPLIER_DUPLICATE`（409，供应商创建查重）、`SUPPLIER_CODE_DUPLICATE`
   （409，供应商编码被占用，提示换编码）、
   `LEAD_DUPLICATE`（409，线索创建查重，原样展示 `message`）。
+  另有兜底规则：数据库唯一键冲突统一回 409（无专属机器码，直接展示 `message`）、
+  外键失败统一回 400「关联数据不存在或已被引用…」——这两类都不会折成 500。
 - 登录：`POST /api/auth/login`，入参 `{ email, password }`，响应 `{ token, csrfToken, user }`；
   `mfaRequired` 缺省即视为 false，直接 `completeLogin(user)`。后端同时下发 `gj_session`
   （HttpOnly）与 `gj_csrf`（可读）两枚 cookie，前端只读 `gj_csrf`。

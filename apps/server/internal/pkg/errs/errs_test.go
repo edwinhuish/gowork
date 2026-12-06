@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"example.com/app/internal/pkg/errs"
+
+	"gorm.io/gorm"
 )
 
 // TestFromStatus 断言反向映射：框架决定的状态码要能落回本项目自己的错误。
@@ -95,4 +97,55 @@ func TestErrorImplementsStatusCode(t *testing.T) {
 	if got := sc.StatusCode(); got != http.StatusForbidden {
 		t.Errorf("StatusCode() = %d，期望 403", got)
 	}
+}
+
+// TestMapConstraintError 守住两类数据库约束错误的统一翻译：
+// 唯一冲突 → 409，外键失败 → 400；其余错误必须原样带回，不能被吞掉折成业务错误。
+func TestMapConstraintError(t *testing.T) {
+	t.Run("唯一冲突409", func(t *testing.T) {
+		mapped, ok := errs.MapConstraintError(gorm.ErrDuplicatedKey)
+		if !ok {
+			t.Fatal("ErrDuplicatedKey 未被识别")
+		}
+		if mapped.Status != http.StatusConflict {
+			t.Errorf("状态码 = %d，期望 409", mapped.Status)
+		}
+		if mapped.Msg == "" {
+			t.Error("默认文案为空")
+		}
+		if !errors.Is(mapped, gorm.ErrDuplicatedKey) {
+			t.Error("翻译后的错误应能 Unwrap 回 gorm.ErrDuplicatedKey")
+		}
+	})
+
+	t.Run("外键失败400", func(t *testing.T) {
+		mapped, ok := errs.MapConstraintError(gorm.ErrForeignKeyViolated)
+		if !ok {
+			t.Fatal("ErrForeignKeyViolated 未被识别")
+		}
+		if mapped.Status != http.StatusBadRequest {
+			t.Errorf("状态码 = %d，期望 400", mapped.Status)
+		}
+	})
+
+	t.Run("其它错误原样返回", func(t *testing.T) {
+		raw := errors.New("connection refused")
+		if mapped, ok := errs.MapConstraintError(raw); ok || mapped != nil {
+			t.Errorf("普通错误不应被翻译，得到 %v, ok=%v", mapped, ok)
+		}
+		if mapped, ok := errs.MapConstraintError(nil); ok || mapped != nil {
+			t.Errorf("nil 不应被翻译，得到 %v, ok=%v", mapped, ok)
+		}
+	})
+
+	t.Run("自定义文案", func(t *testing.T) {
+		mapped, ok := errs.MapConstraintError(gorm.ErrDuplicatedKey, errs.WithDuplicateMsg("订单号已被占用"))
+		if !ok || mapped.Msg != "订单号已被占用" {
+			t.Errorf("唯一冲突文案 = %q", mapped.Msg)
+		}
+		mapped, ok = errs.MapConstraintError(gorm.ErrForeignKeyViolated, errs.WithFKMsg("客户不存在"))
+		if !ok || mapped.Msg != "客户不存在" {
+			t.Errorf("外键文案 = %q", mapped.Msg)
+		}
+	})
 }

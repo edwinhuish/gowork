@@ -61,7 +61,7 @@ func TestReminderWriteCRUDAndRun(t *testing.T) {
 	rid, _ := r["id"].(string)
 
 	// 编辑：改 days 后 generatedCount 重算，timeUnit 非法 → 400。
-	status, _, doc = call(t, srv, http.MethodPatch, "/api/reminders/"+rid,
+	status, _, _ = call(t, srv, http.MethodPatch, "/api/reminders/"+rid,
 		`{"timeUnit":"year"}`, token)
 	if status != http.StatusBadRequest {
 		t.Fatalf("非法 timeUnit 状态码 = %d", status)
@@ -116,7 +116,7 @@ func TestReminderWriteCRUDAndRun(t *testing.T) {
 	if doc["status"] != "disabled" {
 		t.Errorf("toggle 后应 disabled: %v", doc)
 	}
-	status, _, doc = call(t, srv, http.MethodPost, "/api/reminders/"+rid+"/run", `{}`, token)
+	status, _, _ = call(t, srv, http.MethodPost, "/api/reminders/"+rid+"/run", `{}`, token)
 	if status != http.StatusBadRequest {
 		t.Fatalf("停用后 run 状态码 = %d", status)
 	}
@@ -131,7 +131,7 @@ func TestReminderWriteCRUDAndRun(t *testing.T) {
 		{http.MethodPost, "/api/reminders/r_missing/run", `{}`},
 		{http.MethodPost, "/api/reminders/r_missing/toggle", `{}`},
 	} {
-		status, _, doc = call(t, srv, p.method, p.path, p.body, token)
+		status, _, _ = call(t, srv, p.method, p.path, p.body, token)
 		if status != http.StatusNotFound {
 			t.Errorf("%s %s 状态码 = %d，应 404", p.method, p.path, status)
 		}

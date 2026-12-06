@@ -668,6 +668,11 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
   框架自己抛出的错误（`fuego.HTTPError` 之类）由 `internal/server/error_handler.go` 按状态码映射；
   `internal/server/hooks.go` 只负责「怎么写出去」。别把 `WithErrorHandler` 改回恒等函数：
   框架错误会落到序列化器的「非业务错误」分支，400 被折成 500。
+- **数据库约束错误统一翻译，不折 500**：唯一冲突（MySQL 1062 / SQLite UNIQUE）→ 409，
+  外键失败（MySQL 1452 / SQLite FOREIGN KEY）→ 400。翻译在 `internal/infra/database`
+  注册的 gorm 回调里完成（`errs.MapConstraintError`，配合 `TranslateError: true`），
+  覆盖 Create / Update / Delete 三条出口；业务层的专属查重错误（`PEER_DUPLICATE` 等）
+  优先于这条兜底。不要在 service / handler 里各自再写一遍驱动错误码判断。
 - **不静默吞错**：`_ = err` 只允许出现在「这一步失败不影响本次结果」的地方，且同一处必须
   留下 `Warn` 及以上的日志，带上出错的 key 与原始错误。吞错的代价不是这次请求，而是下一次
   才发作的症状（例如登录成功但计数没清，用户下次立刻被锁），到那时日志里什么都没有就没法查。

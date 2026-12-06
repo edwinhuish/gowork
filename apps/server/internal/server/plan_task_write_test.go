@@ -131,7 +131,7 @@ func TestPlanTaskRefsAndLifecycle(t *testing.T) {
 	}
 
 	// 取消分支：再建一条 → cancel → complete 应 409。
-	status, _, doc = call(t, srv, http.MethodPost, "/api/plan-tasks", `{"title":"要取消的"}`, token)
+	_, _, doc = call(t, srv, http.MethodPost, "/api/plan-tasks", `{"title":"要取消的"}`, token)
 	id2, _ := doc["task"].(map[string]any)["id"].(string)
 	status, _, doc = call(t, srv, http.MethodPost, "/api/plan-tasks/"+id2+"/cancel", `{"reason":"不再跟进"}`, token)
 	if status != http.StatusOK {

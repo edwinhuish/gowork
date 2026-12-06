@@ -67,11 +67,11 @@ func TestMemoCRUDAndTrash(t *testing.T) {
 	if status != http.StatusOK || doc["ok"] != true || doc["id"] != id {
 		t.Errorf("软删响应有误: %v", doc)
 	}
-	status, _, doc = call(t, srv, http.MethodGet, "/api/memos", "", token)
+	_, _, doc = call(t, srv, http.MethodGet, "/api/memos", "", token)
 	if list, _ := doc["memos"].([]any); len(list) != 0 {
 		t.Errorf("主列表应为空: %v", doc)
 	}
-	status, _, doc = call(t, srv, http.MethodGet, "/api/memos?trash=true", "", token)
+	_, _, doc = call(t, srv, http.MethodGet, "/api/memos?trash=true", "", token)
 	if list, _ := doc["memos"].([]any); len(list) != 1 {
 		t.Errorf("回收站应有一条: %v", doc)
 	}
@@ -85,7 +85,7 @@ func TestMemoCRUDAndTrash(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("restore 状态码 = %d", status)
 	}
-	status, _, doc = call(t, srv, http.MethodGet, "/api/memos", "", token)
+	_, _, doc = call(t, srv, http.MethodGet, "/api/memos", "", token)
 	if list, _ := doc["memos"].([]any); len(list) != 1 {
 		t.Errorf("恢复后主列表应有一条: %v", doc)
 	}

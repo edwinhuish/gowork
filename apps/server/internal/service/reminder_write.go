@@ -633,14 +633,6 @@ func reminderEnabledVal(enabled *int) bool { return enabled == nil || *enabled !
 // intPtrV 是 int → *int 的便捷转换（reminder 包内使用）。
 func intPtrV(v int) *int { return &v }
 
-// reminderStatusText 按 enabled 推导对外 status。
-func reminderStatusText(enabled *int) string {
-	if enabled != nil && *enabled == 0 {
-		return "disabled"
-	}
-	return "enabled"
-}
-
 // ownReminder 按 canSeeOwner 找规则，找不到/不可见统一 404（Node 同口径）。
 func (s *reminderWriteService) ownReminder(ctx context.Context, actor *ctxs.Principal, id, notFoundMsg string) (*model.Reminder, error) {
 	reminder, err := s.reminders.GetByID(ctx, id)
@@ -654,15 +646,6 @@ func (s *reminderWriteService) ownReminder(ctx context.Context, actor *ctxs.Prin
 		return nil, errs.ErrNotFound.WithMsg(notFoundMsg)
 	}
 	return reminder, nil
-}
-
-// reminderUpdatedResponse 落库后重读映射响应（对齐 Node 把整行 json 回去的形状）。
-func (s *reminderWriteService) reminderUpdatedResponse(ctx context.Context, reminder *model.Reminder) (*dto.ReminderResponse, error) {
-	if err := s.reminders.Update(ctx, reminder); err != nil {
-		return nil, err
-	}
-	out := reminderToResponse(reminder)
-	return &out, nil
 }
 
 // Create 新建提醒规则。
