@@ -211,6 +211,12 @@
   **只返回当前登录用户本人的备忘**（与角色/团队无关）；排序 `pinned DESC, archived ASC, updated_at DESC`。
   与待办不同，备忘**每个键恒存在**：`content`/`category`/`tags`/`customerId`/`dealId` 空值为 `""`，
   `deletedAt`/`updatedAt` 无值为空串 `""`（不是 `null`、也不缺键），渲染时按空串处理。
+  备忘写端点已接（契约 6i.1，响应里的 `memo` 同 `Memo` 形状，含 `ownerId`/`teamId`）：
+  `POST /api/memos`（`title` 必填，`category` 缺省「客户备忘」）；`PATCH /api/memos/{id}`
+  （全可选，含 `pinned`/`archived`）；`DELETE /api/memos/{id}`（**软删除**进回收站，幂等，
+  `{ok, id}`）；`POST /api/memos/{id}/restore` 与 `DELETE /api/memos/{id}/permanent`。
+  引用校验失败 400（无公池检查）；回收站行 PATCH 404、未删除行 restore/permanent 404
+  （文案分别为「备忘录不存在」「已删除备忘录不存在」）。
 - 计划任务列表：`GET /api/plan-tasks`，响应 `{ tasks: PlanTask[] }`，逐字段对应
   `src/modules/models.ts` 的 `PlanTask`。**只返回当前登录用户本人**（与角色/团队无关）；
   服务端已按 `status`（active < planned < done < cancelled）→ `priority`（high < medium < normal）

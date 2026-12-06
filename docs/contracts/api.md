@@ -659,6 +659,33 @@ manual/top/bottom（缺省 manual）。可见集按 ids 逐个找，任一缺失
   一律 404「成功案例不存在」。
 - 可见性同 6g.1（`canSeeOwner`）。错误码：校验 400 / 404 / 未登录 401。
 
+## 6i.1 备忘写端点（已接真实写入）
+
+| 端点 | 语义 |
+|---|---|
+| `POST /api/memos` | 新建，返回 `{memo}` |
+| `PATCH /api/memos/{id}` | 编辑（含置顶 pinned / 归档 archived），返回 `{memo}` |
+| `DELETE /api/memos/{id}` | **软删除**（进回收站，幂等），返回 `{ok, id}` |
+| `POST /api/memos/{id}/restore` | 从回收站恢复，返回 `{memo}` |
+| `DELETE /api/memos/{id}/permanent` | 物理删除回收站备忘，返回 `{ok, id}` |
+
+约定（对齐 Node routes/workspace.ts:1085-1219）：
+
+- **创建入参**：`title` 必填；`content/tags` 缺省 `""`；`category` min1 缺省「客户备忘」；
+  `pinned` 缺省 false；`archived` 恒 false。`id` 形如 `m_<UnixMilli>`。
+- **编辑入参**：全可选（含 `archived`）；引用字段传了才组成 requestedRefs 校验；
+  `updatedAt` 恒刷新。
+- **引用校验（全部 400，无公池检查、无 leadId）**：`dealId` 须存在且 `canSeeOwner`
+  「关联商机不存在或无权访问」；`customerId` 与 `deal.customerId` 不一致
+  「关联客户与商机不一致」，挂商机时归一；单独 `customerId` 须存在且 `canSeeOwner`
+  「关联客户不存在或无权访问」。
+- **回收站语义**：软删除置 `deletedAt=updatedAt=now`（幂等，重复删除返回 ok）；
+  PATCH/restore/permanent 对**已删除行**的处理不同——PATCH 回收站行 404「备忘录不存在」、
+  restore/permanent 对未删除行 404「已删除备忘录不存在」（requireTrashed 反向约束）；
+  GET `?trash=true` 取回收站。
+- **可见性**：个人数据，非本人一律 404。响应含 `ownerId`/`teamId`。
+- 错误码：校验 400 / 非本人与回收站边界 404 / 未登录 401。
+
 ## 6h. 提醒列表（已接真实查询）
 
 `GET /api/reminders`
@@ -1196,6 +1223,8 @@ manual/top/bottom（缺省 manual）。可见集按 ids 逐个找，任一缺失
 | 问题写端点实现 | `apps/server/internal/handler/problem.go`、`service/problem.go`、`service/problem_write.go`、`repository/problem.go`、`dto/problem.go`、`server/problem_write_test.go` |
 | 案例列表实现 | `apps/server/internal/handler/case_study.go`、`service/case_study.go`、`repository/case_study.go`、`model/case_study.go` |
 | 案例写端点实现 | `apps/server/internal/handler/case_study.go`、`service/case_study.go`、`service/case_study_write.go`、`repository/case_study.go`、`dto/case_study.go`、`server/problem_write_test.go` |
+| 备忘列表实现 | `apps/server/internal/handler/memo.go`、`service/memo.go`、`repository/memo.go`、`model/memo.go` |
+| 备忘写端点实现 | `apps/server/internal/handler/memo.go`、`service/memo.go`、`service/memo_write.go`、`repository/memo.go`、`dto/memo.go`、`server/memo_write_test.go` |
 | 同行池 / 竞争对手 / 案例实现 | `apps/server/internal/handler/{peer,competitor,case_study}.go`、`service/{peer,competitor,case_study}.go`、`repository/{peer,competitor,case_study}.go`、`model/{peer,competitor,case_study}.go` |
 | 提成实现 | `apps/server/internal/handler/commission.go`、`service/commission.go`、`repository/commission.go`、`model/commission.go`、`dto/commission.go` |
 | 考试列表实现 | `apps/server/internal/handler/exam.go`、`service/exam.go`、`repository/exam.go`、`model/exam.go`、`dto/exam.go` |

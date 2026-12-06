@@ -479,6 +479,28 @@ func registerRoutes(
 	fuego.Get(s, "/api/memos", h.Memo.List,
 		slices.Concat(doc("listMemos", "备忘列表", "memo"), secured)...,
 	)
+	// 备忘写端点（契约 6i.1）：软删除进回收站、restore 恢复、permanent 物理删除；
+	// 引用校验失败 400（无公池检查），非本人/回收站边界 404。
+	fuego.Post(s, "/api/memos", h.Memo.Create,
+		slices.Concat(doc("createMemo", "新建备忘", "memo"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusForbidden))...,
+	)
+	fuego.Patch(s, "/api/memos/{id}", h.Memo.Update,
+		slices.Concat(doc("updateMemo", "编辑备忘（含归档/置顶）", "memo"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Delete(s, "/api/memos/{id}", h.Memo.Delete,
+		slices.Concat(doc("deleteMemo", "备忘进回收站", "memo"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/memos/{id}/restore", h.Memo.Restore,
+		slices.Concat(doc("restoreMemo", "从回收站恢复备忘", "memo"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
+	fuego.Delete(s, "/api/memos/{id}/permanent", h.Memo.DeletePermanent,
+		slices.Concat(doc("deleteMemoPermanent", "彻底删除备忘", "memo"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
 
 	// 计划任务列表已接上真实查询：只返回本人计划任务（canSeePersonalData）。
 	fuego.Get(s, "/api/plan-tasks", h.PlanTask.List,

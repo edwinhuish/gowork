@@ -27,15 +27,34 @@ import (
 type MemoService interface {
 	// List 返回当前身份本人的备忘；trash=true 取回收站。
 	List(ctx context.Context, actor *ctxs.Principal, trash bool) ([]dto.MemoResponse, error)
+
+	// Create 新建备忘（契约 6i.1）。
+	Create(ctx context.Context, actor *ctxs.Principal, req dto.MemoCreateRequest) (*dto.MemoCreateResponse, error)
+
+	// Update 编辑备忘（契约 6i.1）。
+	Update(ctx context.Context, actor *ctxs.Principal, id string, req dto.MemoUpdateRequest) (*dto.MemoUpdateResponse, error)
+
+	// Delete 软删除（进回收站，契约 6i.1）。
+	Delete(ctx context.Context, actor *ctxs.Principal, id string) (*dto.MemoDeleteResponse, error)
+
+	// Restore 从回收站恢复（契约 6i.1）。
+	Restore(ctx context.Context, actor *ctxs.Principal, id string) (*dto.MemoUpdateResponse, error)
+
+	// DeletePermanent 物理删除（契约 6i.1）。
+	DeletePermanent(ctx context.Context, actor *ctxs.Principal, id string) (*dto.MemoDeleteResponse, error)
 }
 
 type memoService struct {
-	memos repository.MemoRepository
+	memos     repository.MemoRepository
+	txs       repository.TxManager
+	customers repository.CustomerRepository
+	deals     repository.DealRepository
 }
 
-// NewMemoService 构造备忘服务。
-func NewMemoService(memos repository.MemoRepository) MemoService {
-	return &memoService{memos: memos}
+// NewMemoService 构造备忘服务（写端点需引用校验，注入 customers/deals）。
+func NewMemoService(memos repository.MemoRepository, txs repository.TxManager,
+	customers repository.CustomerRepository, deals repository.DealRepository) MemoService {
+	return &memoService{memos: memos, txs: txs, customers: customers, deals: deals}
 }
 
 // List 返回当前身份本人的备忘。
@@ -85,6 +104,8 @@ func memoToResponse(m *model.Memo) dto.MemoResponse {
 		DealID:     m.DealID,
 		Pinned:     m.Pinned != nil && *m.Pinned != 0,
 		Archived:   m.Archived != nil && *m.Archived != 0,
+		OwnerID:    m.OwnerID,
+		TeamID:     m.TeamID,
 		DeletedAt:  formatOptionalTimeOrEmpty(m.DeletedAt),
 		UpdatedAt:  formatOptionalTimeOrEmpty(m.UpdatedAt),
 	}

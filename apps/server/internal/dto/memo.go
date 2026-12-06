@@ -19,6 +19,8 @@ type MemoResponse struct {
 	Pinned   bool `json:"pinned"`
 	Archived bool `json:"archived"`
 
+	OwnerID   string `json:"ownerId"`
+	TeamID    string `json:"teamId"`
 	DeletedAt string `json:"deletedAt"`
 	UpdatedAt string `json:"updatedAt"`
 }
@@ -26,4 +28,48 @@ type MemoResponse struct {
 // MemoListResponse 是 GET /api/memos 的响应体：{memos: [...]}。
 type MemoListResponse struct {
 	Memos []MemoResponse `json:"memos"`
+}
+
+// ---- 写端点入参与响应（契约 6i.1，Node routes/workspace.ts:1089-1233）----
+
+// MemoCreateRequest 是 POST /api/memos 的入参（Node workspace.ts:1086-1094）：
+// title 1+ 必填；content/category/tags 缺省 ""；category min1 缺省「客户备忘」；
+// customerId/dealId trim 后引用校验在 service 层；pinned 缺省 false。
+type MemoCreateRequest struct {
+	Title      string  `json:"title" binding:"required,min=1"`
+	Content    *string `json:"content,omitempty"`
+	Category   *string `json:"category,omitempty" binding:"omitempty,min=1"`
+	Tags       *string `json:"tags,omitempty"`
+	CustomerID *string `json:"customerId,omitempty"`
+	DealID     *string `json:"dealId,omitempty"`
+	Pinned     *bool   `json:"pinned,omitempty"`
+}
+
+// MemoUpdateRequest 是 PATCH /api/memos/{id} 的入参（Node L1130-1139）：全可选；
+// archived 也在这里（归档/恢复走普通 PATCH）；引用字段传了才校验。
+type MemoUpdateRequest struct {
+	Title      *string `json:"title,omitempty" binding:"omitempty,min=1"`
+	Content    *string `json:"content,omitempty"`
+	Category   *string `json:"category,omitempty" binding:"omitempty,min=1"`
+	Tags       *string `json:"tags,omitempty"`
+	CustomerID *string `json:"customerId,omitempty"`
+	DealID     *string `json:"dealId,omitempty"`
+	Pinned     *bool   `json:"pinned,omitempty"`
+	Archived   *bool   `json:"archived,omitempty"`
+}
+
+// MemoCreateResponse 是 POST /api/memos 的响应体。
+type MemoCreateResponse struct {
+	Memo MemoResponse `json:"memo"`
+}
+
+// MemoUpdateResponse 是 PATCH /api/memos/{id} 的响应体。
+type MemoUpdateResponse struct {
+	Memo MemoResponse `json:"memo"`
+}
+
+// MemoDeleteResponse 是 DELETE /api/memos/{id} 的响应体。
+type MemoDeleteResponse struct {
+	OK bool   `json:"ok"`
+	ID string `json:"id"`
 }

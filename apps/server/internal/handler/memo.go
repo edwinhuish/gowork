@@ -32,3 +32,76 @@ func (h *MemoHandler) List(c fuego.ContextNoBody) (dto.MemoListResponse, error) 
 	}
 	return dto.MemoListResponse{Memos: memos}, nil
 }
+
+// Create 处理 POST /api/memos。
+func (h *MemoHandler) Create(c fuego.ContextWithBody[dto.MemoCreateRequest]) (dto.MemoCreateResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.MemoCreateResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.MemoCreateResponse{}, err
+	}
+	result, err := h.memos.Create(c.Request().Context(), actor, body)
+	if err != nil {
+		return dto.MemoCreateResponse{}, err
+	}
+	return *result, nil
+}
+
+// Update 处理 PATCH /api/memos/{id}。
+func (h *MemoHandler) Update(c fuego.ContextWithBody[dto.MemoUpdateRequest]) (dto.MemoUpdateResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.MemoUpdateResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.MemoUpdateResponse{}, err
+	}
+	result, err := h.memos.Update(c.Request().Context(), actor, c.PathParam("id"), body)
+	if err != nil {
+		return dto.MemoUpdateResponse{}, err
+	}
+	return *result, nil
+}
+
+// Delete 处理 DELETE /api/memos/{id}（软删除，进回收站；幂等）。
+func (h *MemoHandler) Delete(c fuego.ContextNoBody) (dto.MemoDeleteResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.MemoDeleteResponse{}, errs.ErrUnauthorized
+	}
+	result, err := h.memos.Delete(c.Request().Context(), actor, c.PathParam("id"))
+	if err != nil {
+		return dto.MemoDeleteResponse{}, err
+	}
+	return *result, nil
+}
+
+// Restore 处理 POST /api/memos/{id}/restore。
+func (h *MemoHandler) Restore(c fuego.ContextNoBody) (dto.MemoUpdateResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.MemoUpdateResponse{}, errs.ErrUnauthorized
+	}
+	result, err := h.memos.Restore(c.Request().Context(), actor, c.PathParam("id"))
+	if err != nil {
+		return dto.MemoUpdateResponse{}, err
+	}
+	return *result, nil
+}
+
+// DeletePermanent 处理 DELETE /api/memos/{id}/permanent。
+func (h *MemoHandler) DeletePermanent(c fuego.ContextNoBody) (dto.MemoDeleteResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.MemoDeleteResponse{}, errs.ErrUnauthorized
+	}
+	result, err := h.memos.DeletePermanent(c.Request().Context(), actor, c.PathParam("id"))
+	if err != nil {
+		return dto.MemoDeleteResponse{}, err
+	}
+	return *result, nil
+}

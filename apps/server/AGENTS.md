@@ -254,7 +254,16 @@ manual 清置顶，top/bottom 给 targetId 打标）、`DELETE /api/todos/{id}`�
 排序 `pinned DESC, archived ASC, updated_at DESC`。与待办不同，备忘序列化**每个键恒存在**：
 `content`/`category`/`tags`/`customerId`/`dealId` 空值为 `""`，`deletedAt`/`updatedAt` 无值为**空串**
 （Node 侧 `row.deleted_at || ""`）。入口 `handler/memo.go` → `service/memo.go` → `repository/memo.go`，
-`dto/memo.go` 显式映射，`model/memo.go` 为读模型。
+`dto/memo.go` 显式映射，`model/memo.go` 为读模型。响应含 `ownerId`/`teamId`。
+
+**备忘写端点已接真实写入**（5 条）：`POST /api/memos`、`PATCH /api/memos/{id}`（含置顶/归档）、
+`DELETE /api/memos/{id}`（**软删除**进回收站，幂等）、`POST /api/memos/{id}/restore`、
+`DELETE /api/memos/{id}/permanent`（实现 `service/memo_write.go`）。创建 `title` 必填、
+`category` 缺省「客户备忘」，`id` 形如 `m_<UnixMilli>`；注入 customers/deals 做引用校验
+（**无公池检查、无 leadId**，与计划任务不同）：引用失败一律 400（「关联商机不存在或无权访问」/
+「关联客户与商机不一致」/「关联客户不存在或无权访问」），挂商机时 `customerId` 归一。
+回收站口径：PATCH 回收站行 404「备忘录不存在」；restore/permanent 对未删除行
+404「已删除备忘录不存在」（requireTrashed 反向约束，见 `ownMemo`/`ownMemoTrashed`/`ownMemoAny`）。
 
 **计划任务列表也已接真实查询**：`GET /api/plan-tasks` → `{tasks:[...]}`。同样是**个人数据**，
 可见性用 `canSeePersonalData`（只看本人），平台身份返回空列表。排序在 service 的 `sortPlanTasks`：

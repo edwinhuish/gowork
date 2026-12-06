@@ -191,7 +191,8 @@ func New(cfg *config.Config, version string) (*App, error) {
 
 	// 备忘列表：个人数据，只返回本人；含回收站。
 	memoRepo := repository.NewMemoRepository(db)
-	memoSvc := service.NewMemoService(memoRepo)
+	// 备忘写端点做 customerId/dealId 引用校验，注入 customers/deals（契约 6i.1）。
+	memoSvc := service.NewMemoService(memoRepo, txs, customerRepo, dealRepo)
 
 	// 计划任务：同样个人数据，只返回本人；写端点做引用校验（线索/客户/商机）+ txs 包事务（契约 6e.1）。
 	planTaskRepo := repository.NewPlanTaskRepository(db)
