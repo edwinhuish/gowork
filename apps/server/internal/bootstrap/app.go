@@ -337,8 +337,10 @@ func New(cfg *config.Config, version string) (*App, error) {
 	if cfg.Plugin.Dir != "" {
 		pluginActions = pluginbridge.New()
 		pluginHost = pluginhost.New(pluginhost.Config{
-			Dir:     cfg.Plugin.Dir,
-			Enabled: cfg.Plugin.PluginEnabled(),
+			Dir:                    cfg.Plugin.Dir,
+			Enabled:                cfg.Plugin.PluginEnabled(),
+			ServeHTTPNotifyTimeout: cfg.Plugin.ServeHTTPNotifyTimeout,
+			ServeHTTPIdleTimeout:   cfg.Plugin.ServeHTTPIdleTimeout,
 		}, pluginActions, log)
 		pluginHost.Start()
 	}

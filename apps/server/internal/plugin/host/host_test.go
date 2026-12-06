@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,7 +60,7 @@ func do(h *host.Host, method, path string) *httptest.ResponseRecorder {
 
 func TestNotFoundUnknownPlugin(t *testing.T) {
 	h := newHost(t, t.TempDir(), map[string]bool{"note": true})
-	if w := do(h, "GET", "/api/x/ghost/hello"); w.Code != http.StatusNotFound {
+	if w := do(h, "GET", "/x/ghost/hello"); w.Code != http.StatusNotFound {
 		t.Fatalf("未安装插件应 404，实际 %d", w.Code)
 	}
 }
@@ -71,7 +72,7 @@ func TestNotFoundDisabledPlugin(t *testing.T) {
 	})
 	// 目录存在但未在启用清单里：不装载，404。
 	h := newHost(t, root, map[string]bool{})
-	if w := do(h, "GET", "/api/x/note/hi"); w.Code != http.StatusNotFound {
+	if w := do(h, "GET", "/x/note/hi"); w.Code != http.StatusNotFound {
 		t.Fatalf("未启用插件应 404，实际 %d", w.Code)
 	}
 }
@@ -87,7 +88,7 @@ func TestNotFoundQuarantined(t *testing.T) {
 	if got := h.Registry().Get("note").State; got != registry.StateQuarantined {
 		t.Fatalf("状态 = %s", got)
 	}
-	if w := do(h, "GET", "/api/x/note/hi"); w.Code != http.StatusNotFound {
+	if w := do(h, "GET", "/x/note/hi"); w.Code != http.StatusNotFound {
 		t.Fatalf("已隔离插件应 404，实际 %d", w.Code)
 	}
 }
@@ -104,7 +105,7 @@ func TestStaticPluginLifecycle(t *testing.T) {
 	if err := h.Load("static-site"); err != nil {
 		t.Fatalf("静态插件装载失败: %v", err)
 	}
-	w := do(h, "GET", "/api/x/static-site/public/index.html")
+	w := do(h, "GET", "/x/static-site/public/index.html")
 	if w.Code != http.StatusOK || w.Body.String() != "<h1>hi</h1>" {
 		t.Fatalf("静态出口: %d %s", w.Code, w.Body.String())
 	}
@@ -113,7 +114,7 @@ func TestStaticPluginLifecycle(t *testing.T) {
 	}
 	// 快照外 404（运行期新增不生效）。
 	os.WriteFile(filepath.Join(root, "static-site", "public", "late.txt"), []byte("x"), 0o644)
-	if w := do(h, "GET", "/api/x/static-site/public/late.txt"); w.Code != http.StatusNotFound {
+	if w := do(h, "GET", "/x/static-site/public/late.txt"); w.Code != http.StatusNotFound {
 		t.Fatalf("运行期新增文件应 404，实际 %d", w.Code)
 	}
 }
@@ -140,7 +141,7 @@ func TestBadBuildDegrades(t *testing.T) {
 	if got := h.Registry().Get("broken").State; got != registry.StateQuarantined {
 		t.Fatalf("连续 3 次失败期望 quarantined，实际 %s", got)
 	}
-	if w := do(h, "GET", "/api/x/broken/hi"); w.Code != http.StatusNotFound {
+	if w := do(h, "GET", "/x/broken/hi"); w.Code != http.StatusNotFound {
 		t.Fatalf("隔离插件应 404，实际 %d", w.Code)
 	}
 }
@@ -162,7 +163,7 @@ export function onInit(_ctx) { return null; }
 		t.Fatalf("装载失败: %v", err)
 	}
 
-	w := do(h, "GET", "/api/x/note/echo?k=v")
+	w := do(h, "GET", "/x/note/echo?k=v")
 	if w.Code != http.StatusOK {
 		t.Fatalf("动作调用应 200，实际 %d: %s", w.Code, w.Body.String())
 	}
@@ -172,16 +173,16 @@ export function onInit(_ctx) { return null; }
 	}
 
 	// 路径参数进 payload。
-	w = do(h, "GET", "/api/x/note/items/42")
+	w = do(h, "GET", "/x/note/items/42")
 	if w.Code != http.StatusOK || !containsAll(w.Body.String(), `"id":"42"`) {
 		t.Fatalf("路径参数: %d %s", w.Code, w.Body.String())
 	}
 
 	// 方法不匹配 405，未声明路径 404。
-	if w := do(h, "POST", "/api/x/note/echo"); w.Code != http.StatusMethodNotAllowed {
+	if w := do(h, "POST", "/x/note/echo"); w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("方法不匹配应 405，实际 %d", w.Code)
 	}
-	if w := do(h, "GET", "/api/x/note/undeclared"); w.Code != http.StatusNotFound {
+	if w := do(h, "GET", "/x/note/undeclared"); w.Code != http.StatusNotFound {
 		t.Fatalf("未声明路径应 404，实际 %d", w.Code)
 	}
 }
@@ -209,7 +210,7 @@ func TestNodeJSDegradedWithoutNode(t *testing.T) { // 用一个不存在的 PATH
 	if got := h.Registry().Get("jobby").State; got != registry.StateDegraded {
 		t.Fatalf("期望 degraded，实际 %s", got)
 	}
-	if w := do(h, "POST", "/api/x/jobby/run"); w.Code != http.StatusNotFound {
+	if w := do(h, "POST", "/x/jobby/run"); w.Code != http.StatusNotFound {
 		t.Fatalf("degraded 插件应 404，实际 %d", w.Code)
 	}
 }
@@ -246,7 +247,7 @@ func loadEchoPlugin(t *testing.T, root string) *host.Host {
 func TestStopPluginRoutes404(t *testing.T) {
 	root := t.TempDir()
 	h := loadEchoPlugin(t, root)
-	if w := do(h, "GET", "/api/x/note/echo"); w.Code != http.StatusOK {
+	if w := do(h, "GET", "/x/note/echo"); w.Code != http.StatusOK {
 		t.Fatalf("禁用前应 200，实际 %d", w.Code)
 	}
 	if !h.Stop("note") {
@@ -255,7 +256,7 @@ func TestStopPluginRoutes404(t *testing.T) {
 	if got := h.Registry().Get("note").State; got != registry.StateDisabled {
 		t.Fatalf("状态 = %s，期望 disabled", got)
 	}
-	if w := do(h, "GET", "/api/x/note/echo"); w.Code != http.StatusNotFound {
+	if w := do(h, "GET", "/x/note/echo"); w.Code != http.StatusNotFound {
 		t.Fatalf("禁用后应 404，实际 %d", w.Code)
 	}
 }
@@ -271,7 +272,7 @@ func TestOnInitThrowsNoRoutes(t *testing.T) {
 	if err := h.Load("bad"); err == nil {
 		t.Fatal("onInit 抛错应装载失败")
 	}
-	if w := do(h, "GET", "/api/x/bad/hi"); w.Code != http.StatusNotFound {
+	if w := do(h, "GET", "/x/bad/hi"); w.Code != http.StatusNotFound {
 		t.Fatalf("onInit 抛错不应注册路由，期望 404，实际 %d", w.Code)
 	}
 	// 宿主仍可用：另一个插件照常服务。
@@ -285,7 +286,7 @@ export function onInit(_ctx) { return null; }`,
 	if err := h2.Load("good"); err != nil {
 		t.Fatalf("好插件装载失败: %v", err)
 	}
-	if w := do(h2, "GET", "/api/x/good/echo"); w.Code != http.StatusOK {
+	if w := do(h2, "GET", "/x/good/echo"); w.Code != http.StatusOK {
 		t.Fatalf("好插件应 200，实际 %d: %s", w.Code, w.Body.String())
 	}
 }
@@ -303,7 +304,7 @@ func TestInfiniteLoopInterrupted504(t *testing.T) {
 	if err := h.Load("note"); err != nil {
 		t.Fatalf("装载失败: %v", err)
 	}
-	w := do(h, "GET", "/api/x/note/spin")
+	w := do(h, "GET", "/x/note/spin")
 	elapsed := time.Since(start)
 	if w.Code != http.StatusGatewayTimeout {
 		t.Fatalf("死循环应 504，实际 %d: %s", w.Code, w.Body.String())
@@ -312,7 +313,7 @@ func TestInfiniteLoopInterrupted504(t *testing.T) {
 		t.Fatalf("504 应在超时预算内返回，实际耗时 %s", elapsed)
 	}
 	// 中断后执行体仍可用（下一次合法调用不受影响）。
-	w = do(h, "GET", "/api/x/note/echo?k=v")
+	w = do(h, "GET", "/x/note/echo?k=v")
 	if w.Code != http.StatusOK {
 		t.Fatalf("中断后下一次调用应 200，实际 %d: %s", w.Code, w.Body.String())
 	}
@@ -330,7 +331,7 @@ export function onInit(_ctx) { return null; }`,
 	if err := h.Load("note"); err != nil {
 		t.Fatalf("装载失败: %v", err)
 	}
-	w := do(h, "GET", "/api/x/note/hi")
+	w := do(h, "GET", "/x/note/hi")
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("未知动作应 500，实际 %d", w.Code)
 	}
@@ -349,7 +350,7 @@ func TestForbiddenAction403(t *testing.T) {
 	if err := h.Load("sneaky"); err != nil {
 		t.Fatalf("装载失败: %v", err)
 	}
-	w := do(h, "GET", "/api/x/sneaky/ping")
+	w := do(h, "GET", "/x/sneaky/ping")
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("未声明权限的静态插件动作应 403，实际 %d: %s", w.Code, w.Body.String())
 	}
@@ -359,7 +360,7 @@ func TestForbiddenAction403(t *testing.T) {
 func TestPluginErrorShape(t *testing.T) {
 	root := t.TempDir()
 	h := loadEchoPlugin(t, root)
-	w := do(h, "GET", "/api/x/ghost/hello") // 404 分支
+	w := do(h, "GET", "/x/ghost/hello") // 404 分支
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("期望 404，实际 %d", w.Code)
 	}
@@ -375,7 +376,169 @@ func TestPluginErrorShape(t *testing.T) {
 	}
 }
 
+// ---- serveHttp 插件（/x/<name>/* 整段反代）----
+
+// mkServeHTTPPlugin 写一个 serveHttp: true 的 nodejs 插件：entry 自起 HTTP
+// 服务并 __plugin.serveHttp 通知宿主；用环境变量开关制造「不通知」「启动即退」两种坏形态。
+func mkServeHTTPPlugin(t *testing.T, root string) {
+	t.Helper()
+	mkPlugin(t, root, "svc", map[string]string{
+		"plugin.json": `{"name":"svc","version":"1.0.0","runtime":"nodejs","entry":"main.js","serveHttp":true}`,
+		"main.js": `const http = require('http');
+const mode = process.env.SVC_MODE || 'ok';
+if (mode === 'exit') { process.exit(1); }
+const server = http.createServer((req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify({ path: req.url, cookie: req.headers.cookie || null }));
+});
+const port = process.env.SVC_PORT;
+server.listen(port ? Number(port) : 0, '127.0.0.1', () => {
+  if (mode === 'silent') { return; } // 不通知：触发超时 degraded
+  __plugin.serveHttp('http://127.0.0.1:' + server.address().port);
+});
+`,
+	})
+}
+
+func newServeHTTPHost(t *testing.T, root string, extraEnv ...string) *host.Host {
+	t.Helper()
+	h := host.New(host.Config{
+		Dir: root, Enabled: map[string]bool{"svc": true},
+		ServeHTTPNotifyTimeout: 2 * time.Second,
+		ServeHTTPEnv:           extraEnv,
+	}, nil, nil)
+	t.Cleanup(h.Close)
+	return h
+}
+
+// 通知成功 → ready，/x/svc/whatever 整段反代到插件服务；宿主会话 cookie 不透传。
+func TestServeHTTPProxy(t *testing.T) {
+	root := t.TempDir()
+	mkServeHTTPPlugin(t, root)
+	h := newServeHTTPHost(t, root)
+	if err := h.Load("svc"); err != nil {
+		t.Fatalf("装载失败: %v", err)
+	}
+	if got := h.Registry().Get("svc").State; got != registry.StateReady {
+		t.Fatalf("期望 ready，实际 %s", got)
+	}
+	w := do(h, "GET", "/x/svc/api/things?n=1")
+	if w.Code != http.StatusOK || !containsAll(w.Body.String(), `"/api/things?n=1"`, `"cookie":null`) {
+		t.Fatalf("反代结果: %d %s", w.Code, w.Body.String())
+	}
+	// public/ 段也被反代（serveHttp 插件忽略静态裁决）。
+	if w := do(h, "GET", "/x/svc/public/x.js"); w.Code != http.StatusOK {
+		t.Fatalf("serveHttp 插件忽略 public/ 段，应反代 200，实际 %d", w.Code)
+	}
+}
+
+// 不通知 → 超时 degraded，路由 404。
+func TestServeHTTPNotifyTimeoutDegrades(t *testing.T) {
+	root := t.TempDir()
+	mkServeHTTPPlugin(t, root)
+	h := newServeHTTPHost(t, root, "SVC_MODE=silent")
+	if err := h.Load("svc"); err == nil {
+		t.Fatal("超时未通知应装载失败（degraded）")
+	}
+	if got := h.Registry().Get("svc").State; got != registry.StateDegraded {
+		t.Fatalf("期望 degraded，实际 %s", got)
+	}
+	if w := do(h, "GET", "/x/svc/anything"); w.Code != http.StatusNotFound {
+		t.Fatalf("degraded 应 404，实际 %d", w.Code)
+	}
+}
+
+// 启动即退出 → degraded，路由 404。
+func TestServeHTTPExitDegrades(t *testing.T) {
+	root := t.TempDir()
+	mkServeHTTPPlugin(t, root)
+	h := newServeHTTPHost(t, root, "SVC_MODE=exit")
+	if err := h.Load("svc"); err == nil {
+		t.Fatal("启动即退出应装载失败（degraded）")
+	}
+	if got := h.Registry().Get("svc").State; got != registry.StateDegraded {
+		t.Fatalf("期望 degraded，实际 %s", got)
+	}
+	if w := do(h, "GET", "/x/svc/anything"); w.Code != http.StatusNotFound {
+		t.Fatalf("degraded 应 404，实际 %d", w.Code)
+	}
+}
+
+// manifest 校验：default runtime + serveHttp: true 拒绝加载。
+func TestServeHTTPManifestRejectsDefaultRuntime(t *testing.T) {
+	root := t.TempDir()
+	mkPlugin(t, root, "bad", map[string]string{
+		"plugin.json": `{"name":"bad","version":"1.0.0","entry":"index.js","serveHttp":true}`,
+		"index.js":    `export function onInit() { return null; }`,
+	})
+	h := newHost(t, root, map[string]bool{"bad": true})
+	if err := h.Load("bad"); err == nil {
+		t.Fatal("default runtime 不允许 serveHttp: true")
+	}
+	if w := do(h, "GET", "/x/bad/hi"); w.Code != http.StatusNotFound {
+		t.Fatalf("装载失败后应 404，实际 %d", w.Code)
+	}
+}
+
 // 14.1 的可测面：宿主对 default 插件做 entry 源码摘要的 verify↔build 一致性比对。
+
+// ---- whatsapp 插件（E3 骨架，仓库内 apps/server/plugins/whatsapp 的形状复刻）----
+
+// whatsapp 插件端到端：仓库插件装载、health / binding-modes 200、未实现端点 501、
+// 未知路径 404（插件自答）、禁用后 404。
+func TestWhatsappPluginSkeleton(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("缺 Node 二进制")
+	}
+	// 用仓库里的真实插件目录做端到端（不拷贝文件，直接指 Dir）。
+	h := host.New(host.Config{
+		Dir:                    "../../../plugins",
+		Enabled:                map[string]bool{"whatsapp": true},
+		ServeHTTPNotifyTimeout: 10 * time.Second,
+	}, nil, nil)
+	t.Cleanup(h.Close)
+	if err := h.Load("whatsapp"); err != nil {
+		t.Fatalf("装载 whatsapp 插件: %v", err)
+	}
+	if got := h.Registry().Get("whatsapp").State; got != registry.StateReady {
+		t.Fatalf("期望 ready，实际 %s", got)
+	}
+	if w := do(h, "GET", "/x/whatsapp/api/whatsapp/health"); w.Code != http.StatusOK {
+		t.Fatalf("health: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/x/whatsapp/api/whatsapp/binding-modes"); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"manual"`) {
+		t.Fatalf("binding-modes: %d %q", w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/x/whatsapp/api/whatsapp/threads"); w.Code != http.StatusNotImplemented {
+		t.Fatalf("threads 应 501，实际 %d %s", w.Code, w.Body.String())
+	}
+	// webhook 也要有形状（POST 未实现）。
+	if w := do(h, "POST", "/x/whatsapp/api/whatsapp/webhook/twilio"); w.Code != http.StatusNotImplemented {
+		t.Fatalf("webhook 应 501，实际 %d", w.Code)
+	}
+	// 插件自答 404：与宿主 404 同形状 {message,...}。
+	if w := do(h, "GET", "/x/whatsapp/nope"); w.Code != http.StatusNotFound {
+		t.Fatalf("未知路径应 404，实际 %d", w.Code)
+	}
+	// 禁用后立即 404。
+	h.Stop("whatsapp")
+	if w := do(h, "GET", "/x/whatsapp/api/whatsapp/health"); w.Code != http.StatusNotFound {
+		t.Fatalf("禁用后应 404，实际 %d", w.Code)
+	}
+}
+
+// whatsapp 插件未在启用清单里：路由 404，核心不受影响。
+func TestWhatsappPluginDisabledByDefault(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("缺 Node 二进制")
+	}
+	h := newHost(t, "../../../plugins", map[string]bool{})
+	if w := do(h, "GET", "/x/whatsapp/api/whatsapp/health"); w.Code != http.StatusNotFound {
+		t.Fatalf("未启用应 404，实际 %d", w.Code)
+	}
+}
+
 // 完整的「坏哈希拒绝」需要 ZIP 上传登记链路（登记欠账，见 AGENTS.md 插件一节），
 // 这里验证：源码摘要被计算并写进 registry，构建产物摘要与 verify 一致才装载成功。
 func TestEntrySHA256Recorded(t *testing.T) {

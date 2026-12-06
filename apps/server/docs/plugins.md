@@ -2,6 +2,9 @@
 
 **状态：设计已定，宿主已实现（`internal/plugin/` 八个子包），第 14 节测试用例已落测
 （E2；用例 1 的 ZIP 哈希与用例 16 的双引擎自检随对应欠账补测，欠账清单见本端
+`AGENTS.md` 插件一节）。插件路由已整体迁移到 `/x/<plugin>/...` 统一裁决（第 10 节），
+旧段 `/api/x/<plugin>/...` 已废弃删除。whatsapp 插件（E3）骨架已落地：`runtime: nodejs`
++ `serveHttp: true`，功能全在插件侧走 `/x/whatsapp/*`，真实协议通道未接入（欠账见本端
 `AGENTS.md` 插件一节）。** 本文件是本端插件体系的唯一正本，自包含：只描述插件
 体系本身，不引用本目录之外的任何文档；分层、错误码、配置前缀这些通用规则沿用本端
 `AGENTS.md`，这里只写与插件相关的增量。
@@ -129,6 +132,7 @@ bootstrap ──> bridge.Registry   （把 service 方法注册成动作）
 | `requires` | 否 | 依赖的宿主或别的插件的动作，用于拓扑与校验 |
 | `permissions` | 否 | 见第 7 节；未声明的权限一律不授予 |
 | `routes` | 否 | 声明的 HTTP 路由，见第 10 节 |
+| `serveHttp` | 否 | `true` 时插件自起 HTTP 服务并整段反代（第 8.5 节）；只接受 `runtime: nodejs` |
 | `minHostVersion` | 否 | 低于此版本拒绝加载，不降级 |
 
 校验：规范化 ZIP 的 sha256 + 入口文件（若有）的 sha256，两者都记进 registry；任一不符即
@@ -141,7 +145,8 @@ bootstrap ──> bridge.Registry   （把 service 方法注册成动作）
 - `runtime: nodejs` 却没有 `entry`；
 - `entry` 指到包外（绝对路径、`..` 逃逸、符号链接穿出包根）；
 - `runtime` 取值不在 `default` / `nodejs` 之内（含写成引擎名 `goja`、`quickjs`，以及被废弃的
-  `none` / `embedded`——都不是 manifest 词汇）。
+  `none` / `embedded`——都不是 manifest 词汇）；
+- `serveHttp: true` 却不是 `runtime: nodejs`——内嵌引擎不能自起 HTTP 服务。
 
 `default` 的 `entry` 是**源码**入口（可带 `import`），宿主用 esbuild 就地 bundle 成单文件
 IIFE 后再进引擎；原始文件不直接进引擎，也不允许在运行期再读源码。
@@ -307,16 +312,44 @@ Node 兼容层。所以这类能力走 `runtime: nodejs`，不进内嵌引擎。
 与 `atob` 解码，运行时用 `WebAssembly` 全局。即便换一个支持 WASM 的 JS 引擎，还缺
 `WebAssembly` 之外的一整套 Node 宿主 API，换引擎这一步没有意义——这类插件直接走 `nodejs`。
 
+### 8.5 `serveHttp` 插件：自起 HTTP 服务 + 宿主整段反代
+
+需要常驻 socket / 长连接 / 流式响应（SSE）的 nodejs 插件，单次「调用一次起一个进程」
+的模型（第 8.3 节）装不下。这类插件在 manifest 里声明 `serveHttp: true`：
+
+- **插件侧**：`entry` 自起 HTTP 服务（监听 `127.0.0.1` 的任意端口），在**启动时限内**经
+  宿主注入的 `__plugin.serveHttp(url)` 把服务地址通知宿主：
+
+  ```js
+  const server = app.listen(0, '127.0.0.1', () => {
+    __plugin.serveHttp(`http://127.0.0.1:${server.address().port}`);
+  });
+  ```
+
+- **宿主侧**：宿主把 `/x/<plugin>/*` 整段反代到通知来的地址（`httputil.ReverseProxy`），
+  前缀已剥掉（`/x/<plugin>/api/x` → `/api/x`，原前缀记在 `X-Forwarded-Prefix`）；
+  反代前宿主已完成统一登录 / CSRF 鉴权，会话 cookie 不透传。
+- **通知时限**：插件启动后必须在时限内（配置 `plugins.serve_http.notify_timeout`，
+  默认 15s）通知，超时未通知或启动即退出 → `degraded`，走 degraded 重试链路恢复；
+  通知只接受 `http://127.0.0.1` / `http://localhost` 目标，其他协议或主机一律拒收。
+- **空闲回收**：连续无请求超过时限（`plugins.serve_http.idle_timeout`，默认 10 分钟）
+  的子进程被停掉并落 degraded，下一次请求重新拉起——长驻进程不是常驻成本。
+- **失败语义**：子进程意外退出 → 立即 degraded（路由 404），不拖垮其他插件。
+- `__plugin.serveHttp` 是**按协议分发的入口**：动作名与 manifest 配置项同名，将来支持
+  其他协议（如 stdio、unix socket）时按协议分发，当前只支持 `http`，参数是 URL 字符串。
+- 内嵌引擎（`default`）注入的 `__plugin.serveHttp` 是**显式拒绝桩**——调用即抛
+  「内嵌引擎不支持」；manifest 校验（第 4 节）会先拒绝这种组合。
+
 ## 9. 包内静态资源（`public/`）
 
 宿主只约定一个目录：`public/`，随包分发并计入 ZIP 的 sha256。只要包内有这个目录，宿主就
-按插件 ID 把它挂到 `/api/x/<plugin>/public/`，**直接可读**——不声明 `routes`、没有
+按插件 ID 把它挂到 `/x/<plugin>/public/`，**直接可读**——不声明 `routes`、没有
 `entry`、静态插件，都能读。插件自己的其他资源（模板、提示词、i18n 等）由作者自行处理——
 内联进 bundle，或放进 `public/`；宿主不提供私有只读目录，也不为它设计任何读接口。
 
 `public/` 的挂载与限制：
 
-- 路径：`/api/x/<plugin>/public/<path>`，**永远可读，不需要在 `routes` 里声明**，
+- 路径：`/x/<plugin>/public/<path>`，**永远可读，不需要在 `routes` 里声明**，
   也不需要插件有 `entry` 或任何代码。`public` 因此是插件内的保留段，manifest `routes`
   不得再声明以它开头的路径。
 - 只允许 `GET` / `HEAD`；其他方法 `405`。
@@ -330,15 +363,23 @@ Node 兼容层。所以这类能力走 `runtime: nodejs`，不进内嵌引擎。
 
 ## 10. 路由与对外契约
 
-- 插件路由固定在 `/api/x/<plugin>/...`，`x` 是保留段，任何核心资源都不得占用。
-- 只有 manifest `routes` 里声明过的路径会被注册（`public/` 除外，见第 9 节）；未声明的
-  路径按 404 处理。`public/` 是唯一不需要声明、也无须插件代码参与就能读的出口：
-  只要包内有 `public/`，`/api/x/<plugin>/public/<path>` 立即可读，与 `runtime`、
-  有无 `entry`、有无 `routes` 都无关。
+- 插件路由统一挂在 `/x/<plugin>/...`，`x` 是保留段，任何核心资源都不得占用。
+  **旧段 `/api/x/<plugin>/...` 已整体废弃删除**，不要与 `/x/` 混淆。
+- **裁决统一由宿主在同一前缀下完成**，按 manifest 的 `serveHttp` 字段分三种情况：
+  1. `serveHttp: true` 的插件：忽略 `public/` 与 `routes`，`/x/<plugin>/*` **整段反代**
+     到插件自起的 HTTP 服务（第 8.5 节）。宿主反代前已完成统一登录 / CSRF 鉴权，
+     插件收到的是已鉴权请求；宿主会话 cookie 不透传。反代剥掉 `/x/<plugin>` 前缀
+     （原前缀记在 `X-Forwarded-Prefix`）；目标未通知或进程不在 → `404`（与未启用同形）。
+  2. 其余插件：`/x/<plugin>/public/<path>` 是包内静态出口（第 9 节）；
+  3. `/x/<plugin>/<path>` 按 manifest `routes` 匹配后分派到动作；未声明的路径按 404 处理。
+- 只有 manifest `routes` 里声明过的路径会被注册（`public/` 与 serveHttp 反代除外）；
+  `public/` 是唯一不需要声明、也无须插件代码参与就能读的出口：只要包内有 `public/`，
+  `/x/<plugin>/public/<path>` 立即可读，与 `runtime`、有无 `entry`、有无 `routes` 都无关。
 - 插件只返回业务数据，状态码仍由 `envelope` 与 `pkg/errs` 统一生成，成功为裸 JSON；
-  插件自己写 JSON 或挑状态码一律视为 bug。
-- 插件未启用、已卸载、已隔离：一律 `404`，与「这条路由不存在」不可区分——不要用 403
-  暴露内部管理状态。
+  插件自己写 JSON 或挑状态码一律视为 bug（serveHttp 反代插件除外：整段转发后响应
+  形状由插件自己负责，错误仍按 `{message, code?}`）。
+- 插件未启用、已卸载、已隔离、已降级：一律 `404`，与「这条路由不存在」不可区分——
+  不要用 403 暴露内部管理状态。
 - 插件内部错误：折叠成 `500`，真实原因只进日志；插件超时：`504`。
 - 生产环境默认只加载 `plugins.enabled` 白名单；开发环境可以加载 `plugins.dir` 下全部已安装项。
 
@@ -350,8 +391,10 @@ Node 兼容层。所以这类能力走 `runtime: nodejs`，不进内嵌引擎。
 | `plugins.enabled` | 空 | 空 = 加载目录下全部（仅非生产）；生产必须显式列出 |
 | `plugins.watch` | 非生产 `true` | 监听 manifest 变化触发热重载；生产必须 `false` |
 | `plugins.node.binary` | `node` | 取 PATH；仅 `runtime: nodejs` 的插件使用，缺失时这些插件 `degraded` |
+| `plugins.serve_http.notify_timeout` | `15s` | serveHttp 插件启动后通知服务地址的时限；超时 `degraded` |
+| `plugins.serve_http.idle_timeout` | `10m` | serveHttp 子进程连续无请求的回收时限 |
 
-最后一项只在存在 `nodejs` 插件时才有意义，核心与 `default` 插件不读它。
+最后三项只在存在 `nodejs` / serveHttp 插件时才有意义，核心与 `default` 插件不读它们。
 
 新增配置项的流程与本端 `AGENTS.md` 配置一节相同：结构体 + 默认值 + 校验 + 文档表格，四件事一起做。
 
@@ -405,8 +448,9 @@ portable 上可用，只有两条路——改成 `default` 能实现的形式（
 
 - 兼容层（空数据占位、旧字段名、无信封的裸 JSON）属于 `server` 层，**不进**插件体系。
   插件只服务新契约；给旧前端兜底是另一件事，混在一起会让两套契约都不可维护。
-- WhatsApp 是 `runtime: nodejs` 插件：协议实现留在既有 Communication 服务或独立 worker，
-  Go 侧只做编排、鉴权与状态查询。**不建议**在 Go 进程里重写 baileys，也不要把 baileys
-  塞进 `default` 的内嵌引擎——它需要一整套 Node platform API 与常驻 socket。
+- WhatsApp 是 `runtime: nodejs` + `serveHttp: true` 插件（第 8.5 节）：协议实现与业务逻辑
+  **全部在插件代码里**，走 `/x/whatsapp/*`；核心不新增 whatsapp 业务服务。**不建议**在
+  Go 进程里重写 baileys，也不要把 baileys 塞进 `default` 的内嵌引擎——它需要一整套
+  Node platform API 与常驻 socket。
 - 同一份代码不要既当主后端又当插件：接进来的是「能力」，不是「另一个完整服务」。
   进程边界一旦确定，就只通过动作与 RPC 交互。

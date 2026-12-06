@@ -37,7 +37,7 @@ var (
 type Route struct {
 	// Method 取 GET / POST / PUT / PATCH / DELETE。
 	Method string `json:"method"`
-	// Path 是 /api/x/<plugin> 之后的段（如 "/customers/{id}"）；不得以 /public 开头。
+	// Path 是 /x/<plugin> 之后的段（如 "/customers/{id}"）；不得以 /public 开头。
 	Path string `json:"path"`
 	// Action 是路由命中的动作名（static 映射宿主动作或本插件动作）。
 	Action string `json:"action"`
@@ -54,6 +54,10 @@ type Manifest struct {
 	Permissions    []string `json:"permissions"`
 	Routes         []Route  `json:"routes"`
 	MinHostVersion string   `json:"minHostVersion"`
+	// ServeHTTP 为 true 时插件自起 HTTP 服务并在启动超时内经 __plugin.serveHttp
+	// 动作把服务地址通知宿主；宿主把 /x/<name>/* 全部反代过去（跳过 public/ 与
+	// routes 裁决）。当前只接受 nodejs runtime——内嵌引擎不能自起 HTTP 服务。
+	ServeHTTP bool `json:"serveHttp"`
 
 	// PublicDir 记录包内 public/ 目录（相对插件根）；加载时按目录是否存在填入。
 	PublicDir string `json:"-"`
@@ -71,6 +75,7 @@ type rawManifest struct {
 	Requires    []string `json:"requires"`
 	Permissions []string `json:"permissions"`
 	Routes      []Route  `json:"routes"`
+	ServeHTTP   *bool    `json:"serveHttp"`
 }
 
 // Load 从插件根目录读取并校验 plugin.json。
@@ -113,6 +118,9 @@ func Parse(data []byte, root string) (*Manifest, error) {
 	m.Requires = raw.Requires
 	m.Permissions = raw.Permissions
 	m.Routes = raw.Routes
+	if raw.ServeHTTP != nil {
+		m.ServeHTTP = *raw.ServeHTTP
+	}
 
 	if err := m.validate(root); err != nil {
 		return nil, err
@@ -160,6 +168,9 @@ func (m *Manifest) validate(root string) error {
 	}
 	if m.Runtime == RuntimeNodeJS && !m.HasCode {
 		return fmt.Errorf("插件 %s 声明 runtime: nodejs 却没有 entry", m.Name)
+	}
+	if m.ServeHTTP && m.Runtime != RuntimeNodeJS {
+		return fmt.Errorf("插件 %s 声明 serveHttp: true 却不是 runtime: nodejs：内嵌引擎不能自起 HTTP 服务", m.Name)
 	}
 
 	seen := map[string]bool{}

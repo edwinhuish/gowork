@@ -60,9 +60,10 @@ type Handlers struct {
 	Order              *handler.OrderHandler
 	IamMgmt            *handler.IamMgmtHandler
 	Approval           *handler.ApprovalHandler
-	// Plugins 是插件宿主的 /api/x/ 入口；nil 表示宿主未启用（配置没给插件目录）。
-	// 它不走 Fuego：插件路由段（/api/x/<plugin>/...）语义特殊——未启用 / 未隔离 /
-	// 静态文件，挂进 OpenAPI 只会误导，见 docs/plugins.md。
+	// Plugins 是插件宿主的 /x/ 入口；nil 表示宿主未启用（配置没给插件目录）。
+	// 它不走 Fuego：插件路由段（/x/<plugin>/...）语义特殊——未启用 / 未隔离 /
+	// 静态文件 / serveHttp 反代，挂进 OpenAPI 只会误导，见 apps/server/docs/plugins.md。
+	// 注意：新前缀是 /x/，与已废弃的旧段 /api/x/<plugin>/... 无关。
 	Plugins http.Handler
 }
 
@@ -124,11 +125,11 @@ func New(
 	// 让它能看到全部已注册的路径——区分 404 与 405 要靠这份路径集合。
 	fg.Mux.Handle("/", notFound(newRouteIndex(fg.OpenAPI.Description())))
 
-	// 插件宿主（/api/x/<plugin>/...）同样不走 Fuego（语义见 Handlers.Plugins）。
+	// 插件宿主（/x/<plugin>/...）同样不走 Fuego（语义见 Handlers.Plugins）。
 	// 必须挂在 "/" 兜底之前吗？不需要：Go 1.22 的 ServeMux 按最长前缀优先，
-	// /api/x/ 比 "/" 更具体，无论注册顺序都先命中。
+	// /x/ 比 "/" 更具体，无论注册顺序都先命中。
 	if h.Plugins != nil {
-		fg.Mux.Handle("/api/x/", h.Plugins)
+		fg.Mux.Handle("/x/", h.Plugins)
 	}
 
 	return &Server{

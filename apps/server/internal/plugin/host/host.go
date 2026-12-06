@@ -1,4 +1,4 @@
-// Package host 是插件宿主：从磁盘装载插件、落生命周期状态、服务 /api/x/<plugin>/...。
+// Package host 是插件宿主：从磁盘装载插件、落生命周期状态、服务 /x/<plugin>/...。
 //
 // 装载流程（plugins.md 第 5 节）：扫描目录 → manifest → verify（ZIP 摘要 +
 // public/ 配额 + requires 与权限声明对齐）→ build（default 有 entry 时 esbuild）→
@@ -6,9 +6,13 @@
 // 不重启）；连续 3 次启动失败 → quarantined（进程内计数）。degraded 的 nodejs
 // 插件找到二进制后可恢复：宿主用 Go 侧定时器每 30s 重试一次探测。
 //
-// 路由段语义（plugins.md 第 2 节 + AGENTS.md 第 1 节）：
-//   - /api/x/<plugin>/public/<path> 是包内 public/ 的 GET/HEAD 静态出口；
-//   - /api/x/<plugin>/<path> 按 manifest.routes 匹配后分派到动作；
+// /x/<plugin>/... 的裁决统一在宿主完成（plugins.md 第 2 节 + AGENTS.md 第 1 节）：
+//   - manifest 声明 serveHttp: true 的插件：忽略 public/ 与 routes，/x/<name>/*
+//     全部反代到插件自起的 HTTP 服务（插件在启动超时内经 __plugin.serveHttp(url)
+//     动作通知宿主地址；超时未通知或启动失败 → degraded）。反代之前宿主已统一
+//     完成登录与 CSRF 鉴权，插件收到的是已鉴权请求；
+//   - 其余插件：/x/<plugin>/public/<path> 是包内 public/ 的 GET/HEAD 静态出口；
+//   - /x/<plugin>/<path> 按 manifest.routes 匹配后分派到动作；
 //   - 未启用 / 未安装 / 已隔离 / 降级一律 404，不区分原因；manifest 里没声明的
 //     路径也 404（已启用插件只 405 方法不匹配）；
 //   - 未知动作（部署配置错误）500，越权 403（宿主记 warn），处理超时 504。
@@ -24,6 +28,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/http/httputil"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,6 +57,14 @@ type Config struct {
 	QuarantineAfter int
 	// CallTimeout 是动作调用超时；0 取 3s（处理请求）。初始化固定 10s。
 	CallTimeout time.Duration
+	// ServeHTTPNotifyTimeout 是 serveHttp 插件启动后通知服务地址的时限；0 取 15s。
+	// 超时未通知 → degraded。
+	ServeHTTPNotifyTimeout time.Duration
+	// ServeHTTPIdleTimeout 是 serveHttp 插件连续无请求的回收时限；0 取 10 分钟。
+	// 到时宿主停掉子进程，下一次请求按 degraded 重试链路重新拉起。
+	ServeHTTPIdleTimeout time.Duration
+	// ServeHTTPEnv 是注入全部 serveHttp 子进程的额外环境变量（部署层配置）。
+	ServeHTTPEnv []string
 }
 
 // Host 管理插件装载与 HTTP 分派。
@@ -64,10 +78,18 @@ type Host struct {
 	mu       sync.Mutex
 	runtimes map[string]*engine.Runtime // name → default 执行体（ready 才有）
 	nodes    map[string]*node.Runner    // name → nodejs 执行器（ready 才有）
+	servers  map[string]*serverState    // name → serveHttp 插件的子进程与反代目标
 	pub      map[string]*static.Snapshot
 	failCnt  map[string]int
 	stopCh   chan struct{}
 	stopOnce sync.Once
+}
+
+// serverState 是一个 serveHttp 插件的运行期状态：长驻 node 子进程 + 反代目标。
+type serverState struct {
+	srv      *node.Server
+	proxyURL string // 插件经 __plugin.serveHttp(url) 通知的地址
+	lastUsed time.Time
 }
 
 // New 构造宿主。动作注册表可为 nil（没有任何宿主动作时的合法形态）。
@@ -81,6 +103,18 @@ func New(cfg Config, actions *bridge.Registry, log *slog.Logger) *Host {
 	if cfg.QuarantineAfter <= 0 {
 		cfg.QuarantineAfter = 3
 	}
+	// 相对路径在子进程（工作目录不同）里会解析错位，装载前统一转绝对路径。
+	if cfg.Dir != "" {
+		if abs, err := filepath.Abs(cfg.Dir); err == nil {
+			cfg.Dir = abs
+		}
+	}
+	if cfg.ServeHTTPNotifyTimeout <= 0 {
+		cfg.ServeHTTPNotifyTimeout = 15 * time.Second
+	}
+	if cfg.ServeHTTPIdleTimeout <= 0 {
+		cfg.ServeHTTPIdleTimeout = 10 * time.Minute
+	}
 	return &Host{
 		cfg:      cfg,
 		reg:      registry.New(),
@@ -89,6 +123,7 @@ func New(cfg Config, actions *bridge.Registry, log *slog.Logger) *Host {
 		eng:      engine.New(),
 		runtimes: map[string]*engine.Runtime{},
 		nodes:    map[string]*node.Runner{},
+		servers:  map[string]*serverState{},
 		pub:      map[string]*static.Snapshot{},
 		failCnt:  map[string]int{},
 		stopCh:   make(chan struct{}),
@@ -98,11 +133,12 @@ func New(cfg Config, actions *bridge.Registry, log *slog.Logger) *Host {
 // Registry 暴露生命周期状态（健康检查 / 运维查询用）。
 func (h *Host) Registry() *registry.Registry { return h.reg }
 
-// Start 装载全部启用的插件并启动 nodejs degraded 重试循环。
+// Start 装载全部启用的插件并启动 degraded 重试循环。
 // 单个插件失败只记日志并落状态，不阻断其余插件。
 func (h *Host) Start() {
 	h.LoadAll()
 	go h.retryDegradedNodeJS()
+	go h.reapIdleServers()
 }
 
 // LoadAll 扫描插件目录并装载全部启用的插件。
@@ -157,6 +193,7 @@ func (h *Host) Load(name string) error {
 		State: registry.StateVerified, Dir: dir,
 		EntrySHA256: entrySHA, PublicDir: m.PublicDir,
 		Actions: m.Actions, Requires: m.Requires, Permissions: m.Permissions,
+		ServeHTTP: m.ServeHTTP,
 	}
 	for _, r := range m.Routes {
 		rec.Routes = append(rec.Routes, registry.RouteSpec{Method: r.Method, Path: r.Path, Action: r.Action})
@@ -213,23 +250,35 @@ func (h *Host) Load(name string) error {
 			h.log.Warn("nodejs 插件缺 Node 二进制，进入 degraded", "plugin", m.Name)
 			return nil
 		}
-		rec.State = registry.StateReady
 		h.reg.Upsert(rec)
-		h.setSide(m.Name, nil, &node.Runner{
+		h.setSide(m.Name, nil, nil, snap)
+		if m.ServeHTTP {
+			// serveHttp 插件：启动长驻子进程，等插件在超时内 __plugin.serveHttp(url)
+			// 通知地址；通知不到 → degraded（走 retryDegradedNodeJS 的重试链路）。
+			if err := h.startServeHTTPServer(m, dir, bin); err != nil {
+				h.markFailure(name, dir, m)
+				return fmt.Errorf("serveHttp 插件启动失败: %w", err)
+			}
+			return nil
+		}
+		h.reg.SetState(m.Name, registry.StateReady)
+		h.mu.Lock()
+		h.nodes[m.Name] = &node.Runner{
 			NodeBin: bin,
 			Entry:   filepath.Join(dir, filepath.FromSlash(m.Entry)),
 			Dir:     dir,
-		}, snap)
+		}
+		h.mu.Unlock()
 		return nil
 	}
 	h.markFailure(name, dir, m)
 	return fmt.Errorf("插件 %s 的 runtime %q 未知", name, m.Runtime)
 }
 
-// setSide 原子地更新插件的三份运行期旁表（runtimes / nodes / pub），并清失败计数。
+// setSide 原子地更新插件的运行期旁表（runtimes / nodes / servers / pub），并清失败计数。
+// 清掉 servers 时会顺手停掉旧子进程。
 func (h *Host) setSide(name string, rt *engine.Runtime, nr *node.Runner, snap *static.Snapshot) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if rt != nil {
 		h.runtimes[name] = rt
 	} else {
@@ -240,8 +289,122 @@ func (h *Host) setSide(name string, rt *engine.Runtime, nr *node.Runner, snap *s
 	} else {
 		delete(h.nodes, name)
 	}
+	var old *serverState
+	if ss, ok := h.servers[name]; ok {
+		delete(h.servers, name)
+		old = ss
+	}
 	h.pub[name] = snap
 	delete(h.failCnt, name)
+	h.mu.Unlock()
+	if old != nil {
+		old.srv.Close()
+	}
+}
+
+// startServeHTTPServer 为 serveHttp 插件拉起长驻 node 子进程，并等待插件在
+// ServeHTTPNotifyTimeout 内经 __plugin.serveHttp(url) 通知服务地址。
+// 超时未通知 → degraded（插件进程被停掉，走重试链路重新装载）。
+func (h *Host) startServeHTTPServer(m *manifest.Manifest, dir, bin string) error {
+	srv, err := node.StartServer(node.ServerConfig{
+		NodeBin:   bin,
+		Entry:     filepath.Join(dir, filepath.FromSlash(m.Entry)),
+		Dir:       dir,
+		Env:       h.cfg.ServeHTTPEnv,
+		StderrLog: slogWriter{h.log},
+		OnExit: func() {
+			// 子进程意外退出：落 degraded，路由立即 404，由重试循环恢复。
+			h.serveHTTPDied(m.Name)
+		},
+	})
+	if err != nil {
+		return err
+	}
+	// OnExit 在 cmd.Start 后立刻可能触发；先落旁表再挂接收器，避免通知/退出
+	// 与旁表写入交错。
+	h.mu.Lock()
+	h.servers[m.Name] = &serverState{srv: srv, lastUsed: time.Now()}
+	h.mu.Unlock()
+	// 先挂宿主端通知接收器，再等通知（防竞态：插件可能在等待前就通知了）。
+	srv.SetHostAccept(func(u string) bool {
+		// 只接受 http://127.0.0.1 与 http://localhost 目标（插件自己的回环
+		// 地址）；别的协议/主机一律拒收。
+		pu, err := neturl.Parse(u)
+		if err != nil || pu.Scheme != "http" || (pu.Hostname() != "127.0.0.1" && pu.Hostname() != "localhost") {
+			return false
+		}
+		h.mu.Lock()
+		ss, ok := h.servers[m.Name]
+		if ok {
+			ss.proxyURL = u
+		}
+		h.mu.Unlock()
+		return ok
+	})
+	// 通知等待：超时未通知即 degraded。
+	if err := srv.WaitEndpoint(h.cfg.ServeHTTPNotifyTimeout); err != nil {
+		h.mu.Lock()
+		ss := h.servers[m.Name]
+		delete(h.servers, m.Name)
+		h.mu.Unlock()
+		if ss != nil {
+			ss.srv.Close()
+		}
+		h.reg.SetState(m.Name, registry.StateDegraded)
+		h.log.Warn("serveHttp 插件未在时限内通知服务地址，进入 degraded", "plugin", m.Name)
+		return err
+	}
+	h.reg.SetState(m.Name, registry.StateReady)
+	return nil
+}
+
+// slogWriter 把 slog.Logger 包成 io.Writer（子进程 stderr 逐行进宿主日志）。
+type slogWriter struct{ l *slog.Logger }
+
+func (w slogWriter) Write(p []byte) (int, error) {
+	w.l.Warn("插件子进程输出", "out", strings.TrimRight(string(p), "\n"))
+	return len(p), nil
+}
+
+// serveHTTPDied 在 serveHttp 子进程退出时把插件落 degraded。
+func (h *Host) serveHTTPDied(name string) {
+	h.mu.Lock()
+	ss, ok := h.servers[name]
+	if ok {
+		delete(h.servers, name)
+	}
+	h.mu.Unlock()
+	if ok {
+		ss.srv.Close()
+		h.reg.SetState(name, registry.StateDegraded)
+		h.log.Warn("serveHttp 插件进程退出，进入 degraded", "plugin", name)
+	}
+}
+
+// reapIdleServers 周期回收空闲的 serveHttp 子进程：连续 ServeHTTPIdleTimeout
+// 没有请求的插件停掉进程并落 degraded，下次请求按重试链路重新拉起。
+func (h *Host) reapIdleServers() {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-h.stopCh:
+			return
+		case <-t.C:
+			h.mu.Lock()
+			var dead []string
+			for name, ss := range h.servers {
+				if time.Since(ss.lastUsed) > h.cfg.ServeHTTPIdleTimeout {
+					delete(h.servers, name)
+					dead = append(dead, name)
+				}
+			}
+			h.mu.Unlock()
+			for _, name := range dead {
+				h.serveHTTPDied(name)
+			}
+		}
+	}
 }
 
 // retryDegradedNodeJS 每 30s 重试一次 degraded 的 nodejs 插件（文档 5 节）：
@@ -306,14 +469,7 @@ func (h *Host) Quarantine(name string) bool {
 	if !h.reg.SetState(name, registry.StateQuarantined) {
 		return false
 	}
-	h.mu.Lock()
-	rt := h.runtimes[name]
-	delete(h.runtimes, name)
-	delete(h.nodes, name)
-	h.mu.Unlock()
-	if rt != nil {
-		rt.Close()
-	}
+	h.killSide(name)
 	return true
 }
 
@@ -322,15 +478,27 @@ func (h *Host) Stop(name string) bool {
 	if !h.reg.SetState(name, registry.StateDisabled) {
 		return false
 	}
+	h.killSide(name)
+	return true
+}
+
+// killSide 销毁插件的全套执行体（内嵌 runtime / node 执行器 / serveHttp 子进程）。
+func (h *Host) killSide(name string) {
 	h.mu.Lock()
 	rt := h.runtimes[name]
 	delete(h.runtimes, name)
 	delete(h.nodes, name)
+	ss, hasSS := h.servers[name]
+	if hasSS {
+		delete(h.servers, name)
+	}
 	h.mu.Unlock()
 	if rt != nil {
 		rt.Close()
 	}
-	return true
+	if hasSS {
+		ss.srv.Close()
+	}
 }
 
 // Close 停止重试循环并销毁全部执行体。
@@ -340,23 +508,28 @@ func (h *Host) Close() {
 	rts := h.runtimes
 	h.runtimes = map[string]*engine.Runtime{}
 	h.nodes = map[string]*node.Runner{}
+	servers := h.servers
+	h.servers = map[string]*serverState{}
 	h.mu.Unlock()
 	for _, rt := range rts {
 		rt.Close()
+	}
+	for _, ss := range servers {
+		ss.srv.Close()
 	}
 }
 
 // ---- HTTP ----
 
-// Handler 返回挂在 /api/x/ 下的 http.Handler；请求路径带不带 /api/x/ 前缀都能处理。
+// Handler 返回挂在 /x/ 下的 http.Handler；请求路径带不带 /x/ 前缀都能处理。
 func (h *Host) Handler() http.Handler {
 	return http.HandlerFunc(h.serveHTTP)
 }
 
 func (h *Host) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	// 形如 /api/x/<plugin>/<rest>；挂载点把 /api/x/ 交给这里，也可能整段进来
+	// 形如 /x/<plugin>/<rest>；挂载点把 /x/ 交给这里，也可能整段进来
 	// （测试直调），两种都剥掉前缀。
-	seg := strings.TrimPrefix(r.URL.Path, "/api/x/")
+	seg := strings.TrimPrefix(r.URL.Path, "/x/")
 	seg = strings.TrimPrefix(seg, "/")
 	parts := strings.SplitN(seg, "/", 2)
 	name := parts[0]
@@ -375,6 +548,12 @@ func (h *Host) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if rec.ServeHTTP {
+		// serveHttp 插件：忽略 public/ 与 routes，整段反代。
+		h.serveProxy(w, r, name, rest)
+		return
+	}
+
 	if rest == "public" || strings.HasPrefix(rest, "public/") {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -386,6 +565,42 @@ func (h *Host) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.serveRoute(w, r, rec, rest)
+}
+
+// serveProxy 把 /x/<name>/* 反代到插件自起的 HTTP 服务。
+// 走到这里时宿主的登录与 CSRF 鉴权已经完成（Fuego 中间件链在前），插件收到的是
+// 已鉴权请求。目标未通知 / 进程不在 → 404（与未启用同一形状，不区分原因）。
+func (h *Host) serveProxy(w http.ResponseWriter, r *http.Request, name string, rest string) {
+	h.mu.Lock()
+	ss := h.servers[name]
+	if ss == nil || ss.proxyURL == "" {
+		h.mu.Unlock()
+		notFound(w)
+		return
+	}
+	ss.lastUsed = time.Now()
+	proxyURL := ss.proxyURL
+	h.mu.Unlock()
+	target, perr := neturl.Parse(proxyURL)
+	if perr != nil || target == nil || target.Scheme != "http" {
+		writeErr(w, http.StatusBadGateway, "插件服务地址非法")
+		return
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	// 插件服务只看到自己名下的路径：宿主已裁决过的 rest 直接作为转发路径
+	// （/x/whatsapp/api/... → /api/...）。原前缀记到 X-Forwarded-Prefix，
+	// 插件要拼绝对地址时可还原。
+	if rest == "" {
+		rest = "/"
+	} else if !strings.HasPrefix(rest, "/") {
+		rest = "/" + rest
+	}
+	r.URL.Path = rest
+	r.Header.Set("X-Forwarded-Prefix", "/x/"+name)
+	// 不透传宿主会话 cookie：插件收到的请求已经鉴权，凭据不出宿主。
+	r.Header.Del("Cookie")
+	r.RequestURI = ""
+	proxy.ServeHTTP(w, r)
 }
 
 // serveRoute 按 manifest 声明的路由匹配方法与路径，分派到动作。

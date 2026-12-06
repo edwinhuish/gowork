@@ -39,6 +39,8 @@ type Plugin struct {
 	Requires    []string
 	Permissions []string
 	Routes      []RouteSpec
+	// ServeHTTP 为 true 时 /x/<name>/* 整段反代到插件自起的 HTTP 服务。
+	ServeHTTP bool
 }
 
 // RouteSpec 是从 manifest 带过来的一条路由声明。
