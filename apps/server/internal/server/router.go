@@ -554,6 +554,29 @@ func registerRoutes(
 	fuego.Get(s, "/api/reminders", h.Reminder.List,
 		slices.Concat(doc("listReminders", "提醒列表", "reminder"), secured)...,
 	)
+	// 提醒写端点（契约 6h.1）：创建/编辑目标负责人只能是自己（400「提醒规则目标负责人无效」）；
+	// preview/run 需要 reminder.manage 权限（403）；run 对停用规则 400「提醒规则已停用」；
+	// toggle 找不到 404「提醒不存在」（其它端点是「提醒规则不存在」）。
+	fuego.Post(s, "/api/reminders", h.Reminder.Create,
+		slices.Concat(doc("createReminder", "新建提醒规则", "reminder"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusForbidden))...,
+	)
+	fuego.Patch(s, "/api/reminders/{id}", h.Reminder.Update,
+		slices.Concat(doc("updateReminder", "编辑提醒规则", "reminder"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusForbidden))...,
+	)
+	fuego.Get(s, "/api/reminders/{id}/preview", h.Reminder.Preview,
+		slices.Concat(doc("previewReminder", "提醒规则预检", "reminder"),
+			secured, errorResponses(http.StatusNotFound, http.StatusForbidden))...,
+	)
+	fuego.Post(s, "/api/reminders/{id}/run", h.Reminder.Run,
+		slices.Concat(doc("runReminder", "手工运行提醒规则", "reminder"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusForbidden))...,
+	)
+	fuego.Post(s, "/api/reminders/{id}/toggle", h.Reminder.Toggle,
+		slices.Concat(doc("toggleReminder", "启用/停用提醒规则", "reminder"),
+			secured, errorResponses(http.StatusNotFound, http.StatusForbidden))...,
+	)
 
 	// 同行池已接上真实查询：?scope=mine|shared，缺省 mine，非法值回 400。
 	fuego.Get(s, "/api/peers", h.Peer.List,

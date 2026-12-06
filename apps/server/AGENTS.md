@@ -306,6 +306,18 @@ NULL 视为启用（`status` 随之）；可省略（omitempty）的 `ruleType/t
 `target_customer_ids_json → targetCustomerIds`。入口 `handler/reminder.go` → `service/reminder.go` →
 `repository/reminder.go`，模型 `model/reminder.go`、响应 `dto/reminder.go`。
 
+**提醒写端点也已接真实写入**（契约 6h.1；实现 `service/reminder_write.go`）。5 条：
+`POST /api/reminders`（title/rule 缺省按 ruleType 推导；targetOwnerId 只能指派给自己，他人 → 400
+「提醒规则目标负责人无效」；创建时算一次 generatedCount）、`PATCH /api/reminders/{id}`（404
+「提醒规则不存在」）、`GET /api/reminders/{id}/preview`（只算不落库，需 reminder.manage，响应
+matchedCount/creatableCount/skippedCount + preview 前 5 条）、`POST /api/reminders/{id}/run`
+（需 reminder.manage；停用 400「提醒规则已停用」；匹配→triggerKey 去重→建待办（id `t_rem_<ts36>_<rand6>`、
+title「<规则名>：<公司>」、sortOrder 本人最小-1）→统计恒回写、status 恒回 enabled）、
+`POST /api/reminders/{id}/toggle`（404「提醒不存在」，文案与其它端点不同）。匹配口径：商机类按
+stageChangedAt/nextActionAt + days×timeUnit，客户类按最新活动，无活动客户视为立即逾期（:never: 键）；
+跳过：active-todo / cooldown / generate-disabled。Node 定时调度器不移植，只有手工 run。
+`ReminderWriteService` 组合读服务 + customers/deals/todos 仓储 + TxManager（bootstrap 注入）。
+
 **同行池 / 竞争对手 / 案例也已接真实查询**（三个只读列表，可见性统一用 `canSeeOwner`）：
 `GET /api/peers`（`?scope=mine|shared`，缺省 `mine`，非法值回 400）、`GET /api/competitors`、
 `GET /api/case-studies`。平台身份三者皆空。`scope=shared` 是**全公司共享池，不按团队过滤**。

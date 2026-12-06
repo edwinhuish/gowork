@@ -221,6 +221,9 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// 企微消息列表端点与仪表盘共用同一个仓储：前者按 canSeeOwner 过滤后返回 id/summary/status。
 	wecomMessageSvc := service.NewWecomMessageService(wecomMessageRepo)
 	memoReminderRepo := repository.NewReminderRepository(db)
+	// 提醒写端点（契约 6h.1）：匹配逻辑需要 customers/deals/todos 三个域的数据 + txs 包事务。
+	reminderSvc := service.NewReminderWriteService(
+		service.NewReminderService(memoReminderRepo), customerRepo, dealRepo, todoRepo, txs)
 	dashboardSvc := service.NewDashboardService(customerRepo, leadRepo, dealRepo, todoRepo,
 		memoReminderRepo, knowledgeAssetRepo, wecomMessageRepo, examSvc)
 	importExportJobRepo := repository.NewImportExportJobRepository(db)
@@ -277,7 +280,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Product:            handler.NewProductHandler(productSvc),
 		Shipment:           handler.NewShipmentHandler(shipmentSvc),
 		Commission:         handler.NewCommissionHandler(commissionSvc),
-		Reminder:           handler.NewReminderHandler(service.NewReminderService(memoReminderRepo)),
+		Reminder:           handler.NewReminderHandler(reminderSvc),
 		ProspectAssignee:   handler.NewProspectAssigneeHandler(service.NewProspectAssigneeService(userRepo)),
 		TradeDocument:      handler.NewTradeDocumentHandler(tradeDocumentSvc, documentAssetSvc),
 		Exam:               handler.NewExamHandler(examSvc),

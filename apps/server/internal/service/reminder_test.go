@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/pkg/role"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
@@ -27,6 +28,30 @@ func (f *fakeReminderRepo) ListByTeam(_ context.Context, teamID string) ([]model
 
 func (f *fakeReminderRepo) ListAll(context.Context) ([]model.Reminder, error) {
 	return append([]model.Reminder(nil), f.rows...), nil
+}
+
+func (f *fakeReminderRepo) GetByID(_ context.Context, id string) (*model.Reminder, error) {
+	for i := range f.rows {
+		if f.rows[i].ID == id {
+			return &f.rows[i], nil
+		}
+	}
+	return nil, errs.ErrNotFound
+}
+
+func (f *fakeReminderRepo) Create(_ context.Context, r *model.Reminder) error {
+	f.rows = append(f.rows, *r)
+	return nil
+}
+
+func (f *fakeReminderRepo) Update(_ context.Context, r *model.Reminder) error {
+	for i := range f.rows {
+		if f.rows[i].ID == r.ID {
+			f.rows[i] = *r
+			return nil
+		}
+	}
+	return errs.ErrNotFound
 }
 
 func intPtr(v int) *int { return &v }

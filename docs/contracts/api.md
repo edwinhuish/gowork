@@ -752,6 +752,20 @@ manual/top/bottom（缺省 manual）。可见集按 ids 逐个找，任一缺失
 - 数组字段：`targetCustomerIds` 解析 `target_customer_ids_json`，`lastSkipReasons` 解析 `last_skip_reasons`；
   空值或非法 JSON 都回空数组 `[]`。
 
+## 6h.1 提醒写端点（已接真实写入）
+
+对齐 Node `routes/workspace.ts:1620-1761`（rule 推导文案在 `:237-261`）。
+
+| 端点 | 行为 | 关键约定 |
+|---|---|---|
+| `POST /api/reminders` | 新建规则 | `title`/`rule` 缺省时按 `ruleType` 推导（如 inactive_customer → 「长期未联系提醒」）；`ruleType` 缺省 `quote_no_reply`（非法 400）、`targetStage` 缺省「已报价」、`days` 缺省 3（0-365）、`timeUnit` 缺省 `day`（非法 400）、`priority` 缺省 `medium`（非法 400）、`generateTodo` 缺省 `false`、`enabled` 缺省 `true`、`dueAt` 缺省「今天 17:00」；`targetOwnerId` 只能指派给自己，指派他人 → 400「提醒规则目标负责人无效」；`generatedCount` 创建时按当前数据算一次；成功响应顶层即 `Reminder` 对象 |
+| `PATCH /api/reminders/{id}` | 编辑规则 | 全字段可选；`targetOwnerId` 传了且不是本人 → 400；`generatedCount` 编辑后重算；找不到/不可见 → 404「提醒规则不存在」 |
+| `GET /api/reminders/{id}/preview` | 预检不落库 | 需 `reminder.manage`（403「当前账号没有维护提醒规则的权限」）；响应 `{matchedCount, creatableCount, skippedCount, preview:[≤5 条 {customerId,customer,dealId,deal,dueAt}]}` |
+| `POST /api/reminders/{id}/run` | 手工运行 | 需 `reminder.manage`；停用规则 → 400「提醒规则已停用」；响应 `{reminder, createdCount, matchedCount, skippedCount, failedCount, todos:[本次新建待办...]}`；待办 id 形如 `t_rem_<ts36>_<rand6>`、title「<规则名>：<公司>」；无论是否建待办都回写统计（`lastRunBy`/`lastRunAt`/四个计数/`lastError`/`lastSkipReasons`，且 `status` 恒回 `enabled`） |
+| `POST /api/reminders/{id}/toggle` | 启用/停用 | `enabled` 取反；找不到/不可见 → 404「提醒不存在」（文案与其它端点不同） |
+
+匹配口径（与 Node `server-core.ts:6591-6647` 对齐）：商机类规则（`sample_feedback`/`quote_no_reply`/`custom_due`）按本人未归档商机 + `stageChangedAt`/`nextActionAt` + `days×timeUnit` 算逾期；其它规则按客户最新活动算，**无活动的客户视为已逾期立即生成**（`triggerKey` 带 `:never:`）；`high_value_revisit` 跳过 `amount < 30000 && health >= 65` 的客户。去重跳过：同 `triggerKey` 活待办存在 → `active-todo`；完结后冷却期内（`< days×timeUnit`）→ `cooldown`；`generateTodo=false` → `generate-disabled`。Node 的定时调度器不移植，Go 侧只有手工 run。
+
 ## 6i. 公海负责人下拉（已接真实查询）
 
 `GET /api/prospect-list/assignees`

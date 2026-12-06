@@ -361,6 +361,15 @@
   `enabled`/`generateTodo` 恒为布尔；而 `ruleType`/`targetStage`/`days`/`targetOwnerId`/`lastRunBy`/`lastRunAt`/
   `lastError` **可能缺键**（空值被省略），前端读取需按可选字段处理。库列改名：`rule_text → rule`、
   `due_at → dueAt`、`days_count → days`、`target_customer_ids_json → targetCustomerIds`。
+  提醒写端点已接（契约 6h.1）：`POST /api/reminders`（`title`/`rule` 缺省按 `ruleType` 推导，
+  `ruleType` 缺省 `quote_no_reply`、`timeUnit` 缺省 `day`、`priority` 缺省 `medium`，非法值 400；
+  `targetOwnerId` 只能指派给自己，他人 → 400「提醒规则目标负责人无效」；**响应顶层即 `Reminder` 对象**）；
+  `PATCH /api/reminders/{id}`（全可选）；`GET /api/reminders/{id}/preview`（需 `reminder.manage`，
+  响应 `{matchedCount, creatableCount, skippedCount, preview:[≤5条]}`，不落库）；
+  `POST /api/reminders/{id}/run`（需 `reminder.manage`；停用 400「提醒规则已停用」；响应
+  `{reminder, createdCount, matchedCount, skippedCount, failedCount, todos:[...]}`，统计恒回写、
+  `status` 恒回 `enabled`）；`POST /api/reminders/{id}/toggle`（404「提醒不存在」）。
+  不可见/不存在（toggle 外）404「提醒规则不存在」。
 - `GET /api/prospect-list/assignees` 已接真实数据：返回 `{ assignees: ProspectAssignee[] }`，
   每行只有 `id`/`name`/`role`/`teamId` 四个字符串字段（camelCase，恒存在）。只含本团队在职账号；
   当前身份无 `lead.assign` 权限时返回 `{ assignees: [] }`（200），前端据此隐藏分配入口。
