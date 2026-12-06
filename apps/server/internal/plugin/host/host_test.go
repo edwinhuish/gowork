@@ -376,14 +376,14 @@ func TestPluginErrorShape(t *testing.T) {
 	}
 }
 
-// ---- serveHttp 插件（/x/<name>/* 整段反代）----
+// ---- httpProxy 插件（/x/<name>/* 整段反代）----
 
-// mkServeHTTPPlugin 写一个 serveHttp: true 的 nodejs 插件：entry 自起 HTTP
-// 服务并 __plugin.serveHttp 通知宿主；用环境变量开关制造「不通知」「启动即退」两种坏形态。
-func mkServeHTTPPlugin(t *testing.T, root string) {
+// mkDynamicProxyPlugin 写一个 httpProxy: dynamic 的 nodejs 插件：entry 自起 HTTP
+// 服务并 __plugin.httpProxy 通知宿主；用环境变量开关制造「不通知」「启动即退」两种坏形态。
+func mkDynamicProxyPlugin(t *testing.T, root string) {
 	t.Helper()
 	mkPlugin(t, root, "svc", map[string]string{
-		"plugin.json": `{"name":"svc","version":"1.0.0","runtime":"nodejs","entry":"main.js","serveHttp":true}`,
+		"plugin.json": `{"name":"svc","version":"1.0.0","runtime":"nodejs","entry":"main.js","httpProxy":"dynamic"}`,
 		"main.js": `const http = require('http');
 const mode = process.env.SVC_MODE || 'ok';
 if (mode === 'exit') { process.exit(1); }
@@ -394,28 +394,30 @@ const server = http.createServer((req, res) => {
 const port = process.env.SVC_PORT;
 server.listen(port ? Number(port) : 0, '127.0.0.1', () => {
   if (mode === 'silent') { return; } // 不通知：触发超时 degraded
-  __plugin.serveHttp('http://127.0.0.1:' + server.address().port);
+  __plugin.httpProxy('http://127.0.0.1:' + server.address().port);
 });
 `,
 	})
 }
 
-func newServeHTTPHost(t *testing.T, root string, extraEnv ...string) *host.Host {
+func newProxyHost(t *testing.T, root string, extraEnv ...string) *host.Host {
 	t.Helper()
 	h := host.New(host.Config{
-		Dir: root, Enabled: map[string]bool{"svc": true},
-		ServeHTTPNotifyTimeout: 2 * time.Second,
-		ServeHTTPEnv:           extraEnv,
+		Dir:                    root,
+		Enabled:                map[string]bool{"svc": true, "ext": true},
+		HTTPProxyNotifyTimeout: 2 * time.Second,
+		HTTPProxyEnv:           extraEnv,
 	}, nil, nil)
 	t.Cleanup(h.Close)
 	return h
 }
 
-// 通知成功 → ready，/x/svc/whatever 整段反代到插件服务；宿主会话 cookie 不透传。
-func TestServeHTTPProxy(t *testing.T) {
+// 路径一（动态）：httpProxy: dynamic 插件通知成功 → ready，/x/svc/whatever 整段
+// 反代到插件自起的服务；宿主会话 cookie 不透传。
+func TestDynamicHTTPProxyServes(t *testing.T) {
 	root := t.TempDir()
-	mkServeHTTPPlugin(t, root)
-	h := newServeHTTPHost(t, root)
+	mkDynamicProxyPlugin(t, root)
+	h := newProxyHost(t, root)
 	if err := h.Load("svc"); err != nil {
 		t.Fatalf("装载失败: %v", err)
 	}
@@ -426,17 +428,43 @@ func TestServeHTTPProxy(t *testing.T) {
 	if w.Code != http.StatusOK || !containsAll(w.Body.String(), `"/api/things?n=1"`, `"cookie":null`) {
 		t.Fatalf("反代结果: %d %s", w.Code, w.Body.String())
 	}
-	// public/ 段也被反代（serveHttp 插件忽略静态裁决）。
+	// public/ 段也被反代（httpProxy 插件忽略静态裁决）。
 	if w := do(h, "GET", "/x/svc/public/x.js"); w.Code != http.StatusOK {
-		t.Fatalf("serveHttp 插件忽略 public/ 段，应反代 200，实际 %d", w.Code)
+		t.Fatalf("httpProxy 插件忽略 public/ 段，应反代 200，实际 %d", w.Code)
 	}
 }
 
-// 不通知 → 超时 degraded，路由 404。
-func TestServeHTTPNotifyTimeoutDegrades(t *testing.T) {
+// 路径二（静态）：manifest httpProxy 直接给 URL → ready 且无子进程，宿主直连
+// 外部地址整段反代。
+func TestStaticHTTPProxyServesExternalURL(t *testing.T) {
 	root := t.TempDir()
-	mkServeHTTPPlugin(t, root)
-	h := newServeHTTPHost(t, root, "SVC_MODE=silent")
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"path":"` + r.URL.Path + `","cookie":` + boolStr(r.Header.Get("Cookie") != "") + `}`))
+	}))
+	t.Cleanup(backend.Close)
+	mkPlugin(t, root, "ext", map[string]string{
+		"plugin.json": `{"name":"ext","version":"1.0.0","entry":"index.js","httpProxy":"` + backend.URL + `"}`,
+		"index.js":    `export function onInit() { return null; }`,
+	})
+	h := newProxyHost(t, root)
+	if err := h.Load("ext"); err != nil {
+		t.Fatalf("装载失败: %v", err)
+	}
+	if got := h.Registry().Get("ext").State; got != registry.StateReady {
+		t.Fatalf("期望 ready，实际 %s", got)
+	}
+	w := do(h, "GET", "/x/ext/api/whatever?q=2")
+	if w.Code != http.StatusOK || !containsAll(w.Body.String(), `"/api/whatever"`, `"cookie":false`) {
+		t.Fatalf("静态 httpProxy 反代结果: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// 动态通知：超时未通知 → degraded，路由 404。
+func TestDynamicHTTPProxyNotifyTimeoutDegrades(t *testing.T) {
+	root := t.TempDir()
+	mkDynamicProxyPlugin(t, root)
+	h := newProxyHost(t, root, "SVC_MODE=silent")
 	if err := h.Load("svc"); err == nil {
 		t.Fatal("超时未通知应装载失败（degraded）")
 	}
@@ -448,11 +476,11 @@ func TestServeHTTPNotifyTimeoutDegrades(t *testing.T) {
 	}
 }
 
-// 启动即退出 → degraded，路由 404。
-func TestServeHTTPExitDegrades(t *testing.T) {
+// 动态通知：启动即退出 → degraded，路由 404。
+func TestDynamicHTTPProxyExitDegrades(t *testing.T) {
 	root := t.TempDir()
-	mkServeHTTPPlugin(t, root)
-	h := newServeHTTPHost(t, root, "SVC_MODE=exit")
+	mkDynamicProxyPlugin(t, root)
+	h := newProxyHost(t, root, "SVC_MODE=exit")
 	if err := h.Load("svc"); err == nil {
 		t.Fatal("启动即退出应装载失败（degraded）")
 	}
@@ -464,20 +492,42 @@ func TestServeHTTPExitDegrades(t *testing.T) {
 	}
 }
 
-// manifest 校验：default runtime + serveHttp: true 拒绝加载。
-func TestServeHTTPManifestRejectsDefaultRuntime(t *testing.T) {
+// manifest 校验：default runtime + httpProxy: dynamic 拒绝加载（内嵌引擎不能自起服务）。
+func TestHTTPProxyDynamicRejectsDefaultRuntime(t *testing.T) {
 	root := t.TempDir()
 	mkPlugin(t, root, "bad", map[string]string{
-		"plugin.json": `{"name":"bad","version":"1.0.0","entry":"index.js","serveHttp":true}`,
+		"plugin.json": `{"name":"bad","version":"1.0.0","entry":"index.js","httpProxy":"dynamic"}`,
 		"index.js":    `export function onInit() { return null; }`,
 	})
 	h := newHost(t, root, map[string]bool{"bad": true})
 	if err := h.Load("bad"); err == nil {
-		t.Fatal("default runtime 不允许 serveHttp: true")
+		t.Fatal("default runtime 不允许 httpProxy: dynamic")
 	}
 	if w := do(h, "GET", "/x/bad/hi"); w.Code != http.StatusNotFound {
 		t.Fatalf("装载失败后应 404，实际 %d", w.Code)
 	}
+}
+
+// manifest 校验：httpProxy 是非法 URL（非 http/https）→ 拒绝加载。
+func TestHTTPProxyInvalidURLRejected(t *testing.T) {
+	root := t.TempDir()
+	mkPlugin(t, root, "bad", map[string]string{
+		"plugin.json": `{"name":"bad","version":"1.0.0","httpProxy":"ftp://example.com/x"}`,
+	})
+	h := newHost(t, root, map[string]bool{"bad": true})
+	if err := h.Load("bad"); err == nil {
+		t.Fatal("非法 httpProxy URL 应拒绝加载")
+	}
+	if w := do(h, "GET", "/x/bad/hi"); w.Code != http.StatusNotFound {
+		t.Fatalf("装载失败后应 404，实际 %d", w.Code)
+	}
+}
+
+func boolStr(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
 }
 
 // 14.1 的可测面：宿主对 default 插件做 entry 源码摘要的 verify↔build 一致性比对。
@@ -494,7 +544,7 @@ func TestWhatsappPluginSkeleton(t *testing.T) {
 	h := host.New(host.Config{
 		Dir:                    "../../../plugins",
 		Enabled:                map[string]bool{"whatsapp": true},
-		ServeHTTPNotifyTimeout: 10 * time.Second,
+		HTTPProxyNotifyTimeout: 10 * time.Second,
 	}, nil, nil)
 	t.Cleanup(h.Close)
 	if err := h.Load("whatsapp"); err != nil {

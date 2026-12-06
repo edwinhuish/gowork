@@ -62,7 +62,7 @@ type Handlers struct {
 	Approval           *handler.ApprovalHandler
 	// Plugins 是插件宿主的 /x/ 入口；nil 表示宿主未启用（配置没给插件目录）。
 	// 它不走 Fuego：插件路由段（/x/<plugin>/...）语义特殊——未启用 / 未隔离 /
-	// 静态文件 / serveHttp 反代，挂进 OpenAPI 只会误导，见 apps/server/docs/plugins.md。
+	// 静态文件 / httpProxy 反代，挂进 OpenAPI 只会误导，见 apps/server/docs/plugins.md。
 	// 注意：新前缀是 /x/，与已废弃的旧段 /api/x/<plugin>/... 无关。
 	Plugins http.Handler
 }

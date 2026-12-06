@@ -74,12 +74,12 @@ type Plugin struct {
 	// Enabled 是启用插件的名单（目录名，kebab-case）。空名单 = 一个都不启用。
 	// nodejs 插件缺 Node 二进制时进 degraded，不阻断启动。
 	Enabled []string `yaml:"enabled"`
-	// ServeHTTPNotifyTimeout 是 serveHttp 插件启动后通知宿主地址的时限，
+	// HTTPProxyNotifyTimeout 是 httpProxy: dynamic 插件启动后通知宿主地址的时限，
 	// 超时进 degraded。0 用宿主默认（15s）。
-	ServeHTTPNotifyTimeout time.Duration `yaml:"serve_http_notify_timeout"`
-	// ServeHTTPIdleTimeout 是 serveHttp 插件空闲多久后被宿主回收，下次请求再拉起。
+	HTTPProxyNotifyTimeout time.Duration `yaml:"http_proxy_notify_timeout"`
+	// HTTPProxyIdleTimeout 是 dynamic proxy 插件空闲多久后被宿主回收，下次请求再拉起。
 	// 0 用宿主默认（10m）。
-	ServeHTTPIdleTimeout time.Duration `yaml:"serve_http_idle_timeout"`
+	HTTPProxyIdleTimeout time.Duration `yaml:"http_proxy_idle_timeout"`
 }
 
 // PluginEnabled 返回启用插件的集合。

@@ -39,8 +39,9 @@ type Plugin struct {
 	Requires    []string
 	Permissions []string
 	Routes      []RouteSpec
-	// ServeHTTP 为 true 时 /x/<name>/* 整段反代到插件自起的 HTTP 服务。
-	ServeHTTP bool
+	// HTTPProxy 为 manifest httpProxy 的静态值（URL 或 dynamic）；运行期实际反代
+	// 目标由 host 维护（dynamic 时等插件通知，URL 时即为该地址）。
+	HTTPProxy string
 }
 
 // RouteSpec 是从 manifest 带过来的一条路由声明。

@@ -339,8 +339,8 @@ func New(cfg *config.Config, version string) (*App, error) {
 		pluginHost = pluginhost.New(pluginhost.Config{
 			Dir:                    cfg.Plugin.Dir,
 			Enabled:                cfg.Plugin.PluginEnabled(),
-			ServeHTTPNotifyTimeout: cfg.Plugin.ServeHTTPNotifyTimeout,
-			ServeHTTPIdleTimeout:   cfg.Plugin.ServeHTTPIdleTimeout,
+			HTTPProxyNotifyTimeout: cfg.Plugin.HTTPProxyNotifyTimeout,
+			HTTPProxyIdleTimeout:   cfg.Plugin.HTTPProxyIdleTimeout,
 		}, pluginActions, log)
 		pluginHost.Start()
 	}

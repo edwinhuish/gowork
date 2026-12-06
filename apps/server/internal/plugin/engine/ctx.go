@@ -92,17 +92,17 @@ func (Goja) injectCtx(vm VM, opts RuntimeOptions) error {
 		_ = pluginObj.Set("actions", rt.NewObject())
 		_ = rt.Set("__plugin", pluginObj)
 	}
-	// __plugin.serveHttp：内嵌引擎（default runtime）不能自起 HTTP 服务，
-	// manifest 校验已拒绝 serveHttp: true 的 default 插件；这里注入显式拒绝的
+	// __plugin.httpProxy：内嵌引擎（default runtime）不能自起 HTTP 服务，
+	// manifest 校验已拒绝 httpProxy: dynamic 的 default 插件；这里注入显式拒绝的
 	// 函数而非留空，让误用得到清晰的错误而不是 ReferenceError。
 	if _, err := rt.RunString(`(function () {
-  if (typeof __plugin === "object" && __plugin !== null && typeof __plugin.serveHttp !== "function") {
-    __plugin.serveHttp = function () {
-      throw new Error("内嵌引擎不支持 __plugin.serveHttp：只有 runtime: nodejs 的插件能自起 HTTP 服务");
+  if (typeof __plugin === "object" && __plugin !== null && typeof __plugin.httpProxy !== "function") {
+    __plugin.httpProxy = function () {
+      throw new Error("内嵌引擎不支持 __plugin.httpProxy：只有 runtime: nodejs 的插件能自起 HTTP 服务");
     };
   }
 })();`); err != nil {
-		return fmt.Errorf("注入 __plugin.serveHttp 拒绝桩: %w", err)
+		return fmt.Errorf("注入 __plugin.httpProxy 拒绝桩: %w", err)
 	}
 	return nil
 }

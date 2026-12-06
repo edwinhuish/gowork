@@ -7,10 +7,11 @@
 // 插件找到二进制后可恢复：宿主用 Go 侧定时器每 30s 重试一次探测。
 //
 // /x/<plugin>/... 的裁决统一在宿主完成（plugins.md 第 2 节 + AGENTS.md 第 1 节）：
-//   - manifest 声明 serveHttp: true 的插件：忽略 public/ 与 routes，/x/<name>/*
-//     全部反代到插件自起的 HTTP 服务（插件在启动超时内经 __plugin.serveHttp(url)
-//     动作通知宿主地址；超时未通知或启动失败 → degraded）。反代之前宿主已统一
-//     完成登录与 CSRF 鉴权，插件收到的是已鉴权请求；
+//   - httpProxy 插件（manifest 声明 httpProxy URL 或 httpProxy: dynamic）：忽略
+//     public/ 与 routes，/x/<name>/* 全部反代到目标地址。静态 URL 由外部进程承载
+//     服务，宿主直连；dynamic 由插件自起 HTTP 服务并在启动超时内经
+//     __plugin.httpProxy(url) 动作通知宿主地址（超时未通知或启动失败 → degraded）。
+//     反代之前宿主已统一完成登录与 CSRF 鉴权，插件收到的是已鉴权请求；
 //   - 其余插件：/x/<plugin>/public/<path> 是包内 public/ 的 GET/HEAD 静态出口；
 //   - /x/<plugin>/<path> 按 manifest.routes 匹配后分派到动作；
 //   - 未启用 / 未安装 / 已隔离 / 降级一律 404，不区分原因；manifest 里没声明的
@@ -57,14 +58,14 @@ type Config struct {
 	QuarantineAfter int
 	// CallTimeout 是动作调用超时；0 取 3s（处理请求）。初始化固定 10s。
 	CallTimeout time.Duration
-	// ServeHTTPNotifyTimeout 是 serveHttp 插件启动后通知服务地址的时限；0 取 15s。
-	// 超时未通知 → degraded。
-	ServeHTTPNotifyTimeout time.Duration
-	// ServeHTTPIdleTimeout 是 serveHttp 插件连续无请求的回收时限；0 取 10 分钟。
+	// HTTPProxyNotifyTimeout 是 httpProxy: dynamic 插件启动后通知服务地址的时限；
+	// 0 取 15s。超时未通知 → degraded。
+	HTTPProxyNotifyTimeout time.Duration
+	// HTTPProxyIdleTimeout 是 dynamic proxy 插件连续无请求的回收时限；0 取 10 分钟。
 	// 到时宿主停掉子进程，下一次请求按 degraded 重试链路重新拉起。
-	ServeHTTPIdleTimeout time.Duration
-	// ServeHTTPEnv 是注入全部 serveHttp 子进程的额外环境变量（部署层配置）。
-	ServeHTTPEnv []string
+	HTTPProxyIdleTimeout time.Duration
+	// HTTPProxyEnv 是注入全部 dynamic proxy 子进程的额外环境变量（部署层配置）。
+	HTTPProxyEnv []string
 }
 
 // Host 管理插件装载与 HTTP 分派。
@@ -78,17 +79,18 @@ type Host struct {
 	mu       sync.Mutex
 	runtimes map[string]*engine.Runtime // name → default 执行体（ready 才有）
 	nodes    map[string]*node.Runner    // name → nodejs 执行器（ready 才有）
-	servers  map[string]*serverState    // name → serveHttp 插件的子进程与反代目标
+	servers  map[string]*serverState    // name → http proxy 插件的反代目标（dynamic 模式含子进程）
 	pub      map[string]*static.Snapshot
 	failCnt  map[string]int
 	stopCh   chan struct{}
 	stopOnce sync.Once
 }
 
-// serverState 是一个 serveHttp 插件的运行期状态：长驻 node 子进程 + 反代目标。
+// serverState 是一个 http proxy 插件的运行期状态：反代目标 + dynamic 模式的
+// 长驻 node 子进程（静态 URL 模式 srv 为 nil，由外部进程承载服务）。
 type serverState struct {
-	srv      *node.Server
-	proxyURL string // 插件经 __plugin.serveHttp(url) 通知的地址
+	srv      *node.Server // 仅 dynamic 模式非 nil
+	proxyURL string       // 反代目标：静态来自 manifest，dynamic 来自插件通知
 	lastUsed time.Time
 }
 
@@ -109,11 +111,11 @@ func New(cfg Config, actions *bridge.Registry, log *slog.Logger) *Host {
 			cfg.Dir = abs
 		}
 	}
-	if cfg.ServeHTTPNotifyTimeout <= 0 {
-		cfg.ServeHTTPNotifyTimeout = 15 * time.Second
+	if cfg.HTTPProxyNotifyTimeout <= 0 {
+		cfg.HTTPProxyNotifyTimeout = 15 * time.Second
 	}
-	if cfg.ServeHTTPIdleTimeout <= 0 {
-		cfg.ServeHTTPIdleTimeout = 10 * time.Minute
+	if cfg.HTTPProxyIdleTimeout <= 0 {
+		cfg.HTTPProxyIdleTimeout = 10 * time.Minute
 	}
 	return &Host{
 		cfg:      cfg,
@@ -193,10 +195,21 @@ func (h *Host) Load(name string) error {
 		State: registry.StateVerified, Dir: dir,
 		EntrySHA256: entrySHA, PublicDir: m.PublicDir,
 		Actions: m.Actions, Requires: m.Requires, Permissions: m.Permissions,
-		ServeHTTP: m.ServeHTTP,
+		HTTPProxy: m.HTTPProxy,
 	}
 	for _, r := range m.Routes {
 		rec.Routes = append(rec.Routes, registry.RouteSpec{Method: r.Method, Path: r.Path, Action: r.Action})
+	}
+
+	// 静态 httpProxy：manifest 直接给出反代目标，外部进程承载服务，插件代码
+	// 不参与 /x/<name>/* 的处理——直接 ready 并登记反代目标，不初始化执行体。
+	if m.HTTPProxy != "" && m.HTTPProxy != manifest.ProxyDynamic {
+		rec.State = registry.StateReady
+		h.reg.Upsert(rec)
+		h.mu.Lock()
+		h.servers[m.Name] = &serverState{proxyURL: m.HTTPProxy, lastUsed: time.Now()}
+		h.mu.Unlock()
+		return nil
 	}
 
 	switch {
@@ -252,12 +265,12 @@ func (h *Host) Load(name string) error {
 		}
 		h.reg.Upsert(rec)
 		h.setSide(m.Name, nil, nil, snap)
-		if m.ServeHTTP {
-			// serveHttp 插件：启动长驻子进程，等插件在超时内 __plugin.serveHttp(url)
+		if m.HTTPProxy == manifest.ProxyDynamic {
+			// dynamic proxy 插件：启动长驻子进程，等插件在超时内 __plugin.httpProxy(url)
 			// 通知地址；通知不到 → degraded（走 retryDegradedNodeJS 的重试链路）。
-			if err := h.startServeHTTPServer(m, dir, bin); err != nil {
+			if err := h.startProxyServer(m, dir, bin); err != nil {
 				h.markFailure(name, dir, m)
-				return fmt.Errorf("serveHttp 插件启动失败: %w", err)
+				return fmt.Errorf("httpProxy 插件启动失败: %w", err)
 			}
 			return nil
 		}
@@ -302,19 +315,19 @@ func (h *Host) setSide(name string, rt *engine.Runtime, nr *node.Runner, snap *s
 	}
 }
 
-// startServeHTTPServer 为 serveHttp 插件拉起长驻 node 子进程，并等待插件在
-// ServeHTTPNotifyTimeout 内经 __plugin.serveHttp(url) 通知服务地址。
+// startProxyServer 为 dynamic proxy 插件拉起长驻 node 子进程，并等待插件在
+// HTTPProxyNotifyTimeout 内经 __plugin.httpProxy(url) 通知服务地址。
 // 超时未通知 → degraded（插件进程被停掉，走重试链路重新装载）。
-func (h *Host) startServeHTTPServer(m *manifest.Manifest, dir, bin string) error {
+func (h *Host) startProxyServer(m *manifest.Manifest, dir, bin string) error {
 	srv, err := node.StartServer(node.ServerConfig{
 		NodeBin:   bin,
 		Entry:     filepath.Join(dir, filepath.FromSlash(m.Entry)),
 		Dir:       dir,
-		Env:       h.cfg.ServeHTTPEnv,
+		Env:       h.cfg.HTTPProxyEnv,
 		StderrLog: slogWriter{h.log},
 		OnExit: func() {
 			// 子进程意外退出：落 degraded，路由立即 404，由重试循环恢复。
-			h.serveHTTPDied(m.Name)
+			h.proxyDied(m.Name)
 		},
 	})
 	if err != nil {
@@ -342,7 +355,7 @@ func (h *Host) startServeHTTPServer(m *manifest.Manifest, dir, bin string) error
 		return ok
 	})
 	// 通知等待：超时未通知即 degraded。
-	if err := srv.WaitEndpoint(h.cfg.ServeHTTPNotifyTimeout); err != nil {
+	if err := srv.WaitEndpoint(h.cfg.HTTPProxyNotifyTimeout); err != nil {
 		h.mu.Lock()
 		ss := h.servers[m.Name]
 		delete(h.servers, m.Name)
@@ -351,7 +364,7 @@ func (h *Host) startServeHTTPServer(m *manifest.Manifest, dir, bin string) error
 			ss.srv.Close()
 		}
 		h.reg.SetState(m.Name, registry.StateDegraded)
-		h.log.Warn("serveHttp 插件未在时限内通知服务地址，进入 degraded", "plugin", m.Name)
+		h.log.Warn("httpProxy 插件未在时限内通知服务地址，进入 degraded", "plugin", m.Name)
 		return err
 	}
 	h.reg.SetState(m.Name, registry.StateReady)
@@ -366,10 +379,15 @@ func (w slogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// serveHTTPDied 在 serveHttp 子进程退出时把插件落 degraded。
-func (h *Host) serveHTTPDied(name string) {
+// proxyDied 在 dynamic proxy 子进程退出时把插件落 degraded。
+func (h *Host) proxyDied(name string) {
 	h.mu.Lock()
 	ss, ok := h.servers[name]
+	if ok && ss.srv == nil {
+		// 静态 URL 模式没有子进程，不会「退出」；reap 也不该碰它。
+		h.mu.Unlock()
+		return
+	}
 	if ok {
 		delete(h.servers, name)
 	}
@@ -377,12 +395,13 @@ func (h *Host) serveHTTPDied(name string) {
 	if ok {
 		ss.srv.Close()
 		h.reg.SetState(name, registry.StateDegraded)
-		h.log.Warn("serveHttp 插件进程退出，进入 degraded", "plugin", name)
+		h.log.Warn("httpProxy 插件进程退出，进入 degraded", "plugin", name)
 	}
 }
 
-// reapIdleServers 周期回收空闲的 serveHttp 子进程：连续 ServeHTTPIdleTimeout
+// reapIdleServers 周期回收空闲的 dynamic proxy 子进程：连续 HTTPProxyIdleTimeout
 // 没有请求的插件停掉进程并落 degraded，下次请求按重试链路重新拉起。
+// 静态 URL 模式（无子进程）不受空闲回收影响。
 func (h *Host) reapIdleServers() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
@@ -394,14 +413,14 @@ func (h *Host) reapIdleServers() {
 			h.mu.Lock()
 			var dead []string
 			for name, ss := range h.servers {
-				if time.Since(ss.lastUsed) > h.cfg.ServeHTTPIdleTimeout {
+				if ss.srv != nil && time.Since(ss.lastUsed) > h.cfg.HTTPProxyIdleTimeout {
 					delete(h.servers, name)
 					dead = append(dead, name)
 				}
 			}
 			h.mu.Unlock()
 			for _, name := range dead {
-				h.serveHTTPDied(name)
+				h.proxyDied(name)
 			}
 		}
 	}
@@ -482,7 +501,7 @@ func (h *Host) Stop(name string) bool {
 	return true
 }
 
-// killSide 销毁插件的全套执行体（内嵌 runtime / node 执行器 / serveHttp 子进程）。
+// killSide 销毁插件的全套执行体（内嵌 runtime / node 执行器 / dynamic proxy 子进程）。
 func (h *Host) killSide(name string) {
 	h.mu.Lock()
 	rt := h.runtimes[name]
@@ -496,7 +515,7 @@ func (h *Host) killSide(name string) {
 	if rt != nil {
 		rt.Close()
 	}
-	if hasSS {
+	if hasSS && ss.srv != nil {
 		ss.srv.Close()
 	}
 }
@@ -515,7 +534,9 @@ func (h *Host) Close() {
 		rt.Close()
 	}
 	for _, ss := range servers {
-		ss.srv.Close()
+		if ss.srv != nil {
+			ss.srv.Close()
+		}
 	}
 }
 
@@ -548,8 +569,13 @@ func (h *Host) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if rec.ServeHTTP {
-		// serveHttp 插件：忽略 public/ 与 routes，整段反代。
+	// httpProxy 插件（manifest 静态 URL 或插件动态通知）：忽略 public/ 与 routes，
+	// 整段反代。注意用 servers 表（而非 registry 字段）裁决：dynamic 插件在通知
+	// 到达前这里没有条目，走 404。
+	h.mu.Lock()
+	_, hasProxy := h.servers[name]
+	h.mu.Unlock()
+	if rec.HTTPProxy != "" || hasProxy {
 		h.serveProxy(w, r, name, rest)
 		return
 	}
@@ -567,9 +593,11 @@ func (h *Host) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	h.serveRoute(w, r, rec, rest)
 }
 
-// serveProxy 把 /x/<name>/* 反代到插件自起的 HTTP 服务。
+// serveProxy 把 /x/<name>/* 反代到插件的目标地址（manifest 静态 URL 或
+// dynamic 插件经 __plugin.httpProxy(url) 通知的地址）。
 // 走到这里时宿主的登录与 CSRF 鉴权已经完成（Fuego 中间件链在前），插件收到的是
 // 已鉴权请求。目标未通知 / 进程不在 → 404（与未启用同一形状，不区分原因）。
+// https 目标经 ReverseProxy 原样转发（TLS 由目标端点终止或验证）。
 func (h *Host) serveProxy(w http.ResponseWriter, r *http.Request, name string, rest string) {
 	h.mu.Lock()
 	ss := h.servers[name]
@@ -582,7 +610,7 @@ func (h *Host) serveProxy(w http.ResponseWriter, r *http.Request, name string, r
 	proxyURL := ss.proxyURL
 	h.mu.Unlock()
 	target, perr := neturl.Parse(proxyURL)
-	if perr != nil || target == nil || target.Scheme != "http" {
+	if perr != nil || target == nil || (target.Scheme != "http" && target.Scheme != "https") {
 		writeErr(w, http.StatusBadGateway, "插件服务地址非法")
 		return
 	}

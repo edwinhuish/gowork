@@ -1,7 +1,7 @@
 // whatsapp 插件 · 骨架版（E3）
 //
-// 设计正本见 apps/server/docs/plugins.md（serveHttp 插件一节）。manifest 声明
-// `serveHttp: true`：本插件自起 HTTP 服务并在启动时限内经 __plugin.serveHttp(url)
+// 设计正本见 apps/server/docs/plugins.md（httpProxy 插件一节）。manifest 声明
+// `httpProxy: "dynamic"`：本插件自起 HTTP 服务并在启动时限内经 __plugin.httpProxy(url)
 // 把地址通知宿主；宿主把 /x/whatsapp/* 整段反代过来（已含宿主统一鉴权）。
 //
 // 对拍基准（/tmp/deploy-hoisted/src/routes/communication.ts，已登记的差异见
@@ -112,9 +112,9 @@ const server = http.createServer((req, res) => {
 const port = process.env.GOWORK_PLUGIN_PORT ? Number(process.env.GOWORK_PLUGIN_PORT) : 0;
 server.listen(port, '127.0.0.1', () => {
   const addr = server.address();
-  if (typeof __plugin === 'undefined' || typeof __plugin.serveHttp !== 'function') {
-    console.error('缺少 __plugin.serveHttp：本插件要由宿主经 serveHttp shim 启动');
+  if (typeof __plugin === 'undefined' || typeof __plugin.httpProxy !== 'function') {
+    console.error('缺少 __plugin.httpProxy：本插件要由宿主经 httpProxy shim 启动');
     process.exit(87);
   }
-  __plugin.serveHttp(`http://127.0.0.1:${addr.port}`);
+  __plugin.httpProxy(`http://127.0.0.1:${addr.port}`);
 });

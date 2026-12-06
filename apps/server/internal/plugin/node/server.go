@@ -1,12 +1,12 @@
-// Server 是 serveHttp 插件的长驻子进程模式：与 Runner 的一次性调用不同，
+// Server 是 httpProxy dynamic 插件的长驻子进程模式：与 Runner 的一次性调用不同，
 // 它把 node 进程拉起来之后不退出，插件在启动完成后经注入的
-// __plugin.serveHttp(url) 全局函数把自起 HTTP 服务的地址通知宿主。
+// __plugin.httpProxy(url) 全局函数把自起 HTTP 服务的地址通知宿主。
 //
-// 布线（plugins.md 8.3 节）：
-//   - 宿主经 SetHostAccept 注入裁决回调（宿主端即 __plugin.serveHttp 动作的
+// 布线（plugins.md 8.5 节）：
+//   - 宿主经 SetHostAccept 注入裁决回调（宿主端即 __plugin.httpProxy 动作的
 //     接收方，校验回环地址并登记 proxyURL）；
 //   - 插件进程意外退出由 OnExit 通知宿主（宿主落 degraded）；
-//   - 回环地址校验由宿主端做（host.serveHTTPEndpoint），这里不重复。
+//   - 回环地址校验由宿主端做，这里不重复。
 package node
 
 import (
@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-// ServerConfig 是长驻 serveHttp 子进程的配置。
+// ServerConfig 是长驻 dynamic proxy 子进程的配置。
 type ServerConfig struct {
 	NodeBin string
 	Entry   string
@@ -50,7 +50,7 @@ type Server struct {
 
 // StartServer 启动长驻子进程。失败（如 spawn 报错）直接返回 error。
 //
-// 全局函数 __plugin.serveHttp(url) 经 --require 的 shim 注入（shim 内容是包内
+// 全局函数 __plugin.httpProxy(url) 经 --require 的 shim 注入（shim 内容是包内
 // 常量，写到临时文件再 require）：它把地址以 "GOWORK_PLUGIN_ENDPOINT <url>"
 // 一行写到 stdout，宿主从这里解析出插件服务地址。
 func StartServer(cfg ServerConfig) (*Server, error) {
@@ -62,7 +62,7 @@ func StartServer(cfg ServerConfig) (*Server, error) {
 	cmd.Dir = cfg.Dir
 	env := []string{
 		"PATH=" + minimalPath(),
-		"GOWORK_PLUGIN_SERVE_HTTP=1",
+		"GOWORK_PLUGIN_HTTP_PROXY=1",
 		"HOME=" + os.TempDir(),
 	}
 	env = append(env, cfg.Env...)
@@ -75,7 +75,7 @@ func StartServer(cfg ServerConfig) (*Server, error) {
 	cmd.Stdout = &endpointWriter{srv: s}
 	cmd.Stderr = &stderrLogger{log: stderrLog}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("启动 serveHttp 插件子进程: %w", err)
+		return nil, fmt.Errorf("启动 httpProxy 插件子进程: %w", err)
 	}
 	// Wait 与 Close 的锁序：Wait 在后台 goroutine 里等待，不持 s.mu；
 	// Close 只 Kill 进程，不调 cmd.Wait（由上面的 goroutine 收尸），避免死锁。
@@ -99,9 +99,9 @@ func (s *Server) WaitEndpoint(timeout time.Duration) error {
 	case <-s.epCh:
 		return nil
 	case <-s.exited:
-		return fmt.Errorf("serveHttp 插件子进程在通知前退出")
+		return fmt.Errorf("httpProxy 插件子进程在通知前退出")
 	case <-t.C:
-		return fmt.Errorf("serveHttp 插件在 %s 内未通知服务地址", timeout)
+		return fmt.Errorf("httpProxy 插件在 %s 内未通知服务地址", timeout)
 	}
 }
 
@@ -176,12 +176,14 @@ func (s *Server) registerEndpoint(url string, accept func(string) bool) {
 
 // context 兜底引用已移除；shim 见 writeShim。
 
-const shimSource = `// 宿主注入：__plugin.serveHttp(url) 把插件自起 HTTP 服务的地址通知宿主。
+const shimSource = `// 宿主注入：__plugin.httpProxy(url) 把插件自起 HTTP 服务的地址通知宿主。
+// 只接受本机 http://127.0.0.1 或 http://localhost 地址；不支持退出 proxy 模式
+// （通知后地址固定，进程退出即 degraded）。
 'use strict';
 globalThis.__plugin = globalThis.__plugin || {};
-globalThis.__plugin.serveHttp = function serveHttp(url) {
+globalThis.__plugin.httpProxy = function httpProxy(url) {
   if (typeof url !== 'string' || !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(url)) {
-    throw new Error('__plugin.serveHttp 只接受本机 http://127.0.0.1 或 http://localhost 地址');
+    throw new Error('__plugin.httpProxy 只接受本机 http://127.0.0.1 或 http://localhost 地址');
   }
   process.stdout.write('GOWORK_PLUGIN_ENDPOINT ' + url + '\n');
 };
@@ -191,21 +193,21 @@ globalThis.__plugin.serveHttp = function serveHttp(url) {
 func writeShim() (string, error) {
 	f, err := os.CreateTemp("", "gowork-plugin-shim-*.cjs")
 	if err != nil {
-		return "", fmt.Errorf("写 serveHttp shim: %w", err)
+		return "", fmt.Errorf("写 httpProxy shim: %w", err)
 	}
 	if _, err := f.WriteString(shimSource); err != nil {
 		f.Close()
 		os.Remove(f.Name())
-		return "", fmt.Errorf("写 serveHttp shim: %w", err)
+		return "", fmt.Errorf("写 httpProxy shim: %w", err)
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(f.Name())
-		return "", fmt.Errorf("写 serveHttp shim: %w", err)
+		return "", fmt.Errorf("写 httpProxy shim: %w", err)
 	}
 	return filepath.Clean(f.Name()), nil
 }
 
-// endpointWriter 从 stdout 抓插件的通知行：约定 __plugin.serveHttp(url) 由插件
+// endpointWriter 从 stdout 抓插件的通知行：约定 __plugin.httpProxy(url) 由插件
 // 侧 shim 捕获后向 stdout 写一行 "GOWORK_PLUGIN_ENDPOINT <url>"。
 type endpointWriter struct {
 	srv *Server

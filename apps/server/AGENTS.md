@@ -49,7 +49,7 @@
 | 项 | 约定 |
 |---|---|
 | 前缀 | 业务接口直接挂在 `/api` 下（无版本段），如 `/api/auth/login`、`/api/customers` |
-| 插件路由 | `/x/<plugin>/...`；`x` 是保留段，核心资源不得占用。宿主在同一前缀下统一裁决：public/ 静态、manifest.routes 动作分派、`serveHttp: true` 的插件整段反代（见本端 `docs/plugins.md` 第 10 节）。未启用 / 未安装 / 已隔离 / 降级一律 404 |
+| 插件路由 | `/x/<plugin>/...`；`x` 是保留段，核心资源不得占用。宿主在同一前缀下统一裁决：public/ 静态、manifest.routes 动作分派、httpProxy 插件整段反代（见本端 `docs/plugins.md` 第 10 节）。未启用 / 未安装 / 已隔离 / 降级一律 404 |
 | 方法 | `GET` / `POST` / `PUT` / `PATCH` / `DELETE` |
 | 鉴权 | 令牌来源：`Authorization: Bearer <token>` 优先，`gj_session` cookie 兜底；缺失或失效返回 401 |
 | CSRF | 令牌来自 cookie 且方法非 `GET/HEAD/OPTIONS` 时，要求 `x-csrf-token` 头与 `gj_csrf` cookie 相等；失败返回 403，并重新下发 `gj_session` |
@@ -847,8 +847,8 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 **宿主已落地（E1）**：`internal/plugin/` 下 manifest / sandbox / registry / builder /
 engine（goja）/ bridge / static / node / host 八个子包，装配产物是 `bootstrap.App.PluginHost`
 （`App.Close` 里一并关闭），路由在 `internal/server/router.go` 挂 `/x/`。
-配置项是 `plugin.dir` / `plugin.enabled` / `plugin.serve_http_notify_timeout`（默认 15s）/
-`plugin.serve_http_idle_timeout`（默认 10m）（`internal/config/config.go` 的 `Plugin` 结构，
+配置项是 `plugin.dir` / `plugin.enabled` / `plugin.http_proxy_notify_timeout`（默认 15s）/
+`plugin.http_proxy_idle_timeout`（默认 10m）（`internal/config/config.go` 的 `Plugin` 结构，
 默认目录 `plugins`，名单为空 = 一个都不启用）。**测试覆盖（E2）**：plugins.md 第 14 节
 16 条用例全部落测（manifest / builder / static / sandbox / bridge / engine / host / registry
 各子包 `_test.go`）。当前欠账：宿主动作注册表为空（`bootstrap` 里 `bridge.New()` 之后没人
@@ -858,7 +858,7 @@ ZIP 上传与哈希登记链路未做（用例 1 的「坏哈希拒绝」只能�
 引擎补测）。
 
 **whatsapp 插件（E3）骨架已落地**：`plugins/whatsapp/`（`runtime: nodejs` +
-`serveHttp: true`），功能全在插件代码里，对外走 `/x/whatsapp/*` 反代，核心**不新增**
+`httpProxy: "dynamic"`），功能全在插件代码里，对外走 `/x/whatsapp/*` 反代，核心**不新增**
 whatsapp 业务服务。骨架已实现 health、binding-modes（manual 恒可用）与 18 条路由形状
 （对拍既有系统 `routes/communication.ts`），其余端点返回 501 + `{message, code}`。
 欠账：web-scan 通道（whatsapp-web.js / puppeteer）、twilio SDK 与 webhook 签名校验、
@@ -879,11 +879,12 @@ whatsapp 业务服务。骨架已实现 health、binding-modes（manual 恒可�
 - **`nodejs` 是显式豁免**：默认构建与部署都不需要 Node；portable 产物不含 Node，声明了
   `runtime: nodejs` 的插件在那里 `degraded`，核心与其他插件照常。见 `docs/plugins.md` 第 12 节。
 - 插件路由固定在 `/x/<plugin>/...`；`x` 保留，核心资源不得占用。宿主在同一前缀下统一
-  裁决：`public/` 静态由宿主直接返回；其余按 manifest.routes 分派动作；manifest 声明
-  `serveHttp: true` 的插件（仅 `runtime: nodejs`）自起 HTTP 服务并经 `__plugin.serveHttp(url)`
-  在启动超时内通知宿主地址，宿主统一完成鉴权后用反向代理把 `/x/<plugin>/*` 整段转过去
-  （cookie 不透传）；通知超时或进程退出 → degraded。声明 serveHttp 的插件忽略
-  public/routes 两种出口。
+  裁决：`public/` 静态由宿主直接返回；其余按 manifest.routes 分派动作；httpProxy 插件
+  整段反代——manifest 声明 `httpProxy: "<url>"` 时宿主直连该外部地址（插件无子进程），
+  声明 `httpProxy: "dynamic"`（仅 `runtime: nodejs`）时插件自起 HTTP 服务并经
+  `__plugin.httpProxy(url)` 在启动超时内通知宿主地址；宿主统一完成鉴权后用反向代理把
+  `/x/<plugin>/*` 整段转过去（cookie 不透传）；dynamic 通知超时或进程退出 → degraded。
+  进入 httpProxy 模式的插件忽略 public/routes 两种出口，且不支持运行期退出 proxy 模式。
 - **插件拿不到数据库**：它只能调用 `bootstrap` 里注册的动作。`internal/plugin` 不 import
   `service` / `repository` / `model`，`service` 也不 import `plugin`。
 - 插件不自己写 JSON、不挑状态码：返回业务数据，形状仍由 `envelope` / `errs` 统一生成。
