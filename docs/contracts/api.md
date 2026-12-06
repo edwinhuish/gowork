@@ -399,6 +399,19 @@
 | win-probability | 只读；404（不可见同）；五因子：阶段基准（询盘5/已联系15/已报价30/样品50/谈判75/成交100/丢单0，未知10）×0.35、客户历史成交率（同客户其它商机，排除自身）×0.20、近7天跟进次数×20 封顶100 ×0.20、金额与同币种已成交均价比（0.5-2→80/0.3-3→60/否则30，无均价→50）×0.10、当前阶段停留 100-5×天数 夹[10,100] ×0.15；总分 round 后夹 [1,99] |
 | win-probability 响应 | `{winProbability, factors[5]{name,score,description}, advice, isClosed}`；isClosed = 成交或丢单；advice 按 Node 顺序拼接（阶段建议 + 低频跟进 + 高/低成交率 + 停留超14天） |
 
+## 6b.5 商机归档 / 恢复 / 复制 / 关闭列表（已接真实实现）
+
+`POST /api/deals/{id}/archive`、`POST /api/deals/{id}/restore`、`POST /api/deals/{id}/duplicate`、`GET /api/deals/closed`
+
+| 项 | 约定 |
+|---|---|
+| archive | 404 → 400「只有成交商机可以归档」；只改 `archivedAt=now` 并记 `archived` 事件（content「成交商机已归档」）；响应 `{deal}` |
+| restore | 404 → 400「该商机不在归档状态」；只取消归档标记，**阶段不变（仍是成交/丢单）**，佣金/客户成交状态/报表一律不动；记 `restored` 事件「归档商机已恢复（仅取消归档，阶段与关联数据未变更）」；响应 `{deal}` |
+| duplicate | 404 → 400「已归档商机不能复制，请先在关闭商机列表恢复」→ 客户可写 404/409；明细重发新 `deal_item_` id、标题加「（副本）」按 rune 截 200、阶段回询盘、`amountType=estimate`、closedAt/wonReason/lostReason/revisitAt/archivedAt 清空、nextAction 缺省「跟进商机」/nextActionAt 缺省今天；记 `created` 事件「复制自商机「X」，从询盘重新开始；原商机的时间线与单据不随复制」；响应 `{deal}`（副本） |
+| closed 查询 | `page`(≥1)/`pageSize`(5..50)/`keyword`/`status`(all|成交|丢单|archived)/`stage`(all|成交|丢单)/`month`(YYYY-MM)；范围=可见且 stage∈{成交,丢单}；keyword 匹配标题+产品+客户公司+客户国家+丢单分类（小写包含）；month 匹配 `closedAt||archivedAt` 前 7 位 |
+| closed 排序分页 | 按 `closedAt||archivedAt` 倒序（RFC3339 字符串比较，对齐 Node localeCompare）；分页切片 |
+| closed 响应 | `{deals[], total, page, pageSize, counts{won,lost,revisit,archived}}`；counts 基于过滤后全集（revisit=丢单且有 revisitAt） |
+
 ## 6c. 待办列表（已接真实查询）
 
 `GET /api/todos`

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -715,6 +716,315 @@ func absInt(v int) int {
 		return -v
 	}
 	return v
+}
+
+// dealScoped 按可见性取一条商机（404 口径统一：不存在与不可见同文案）。
+func (s *dealService) dealScoped(ctx context.Context, actor *ctxs.Principal, id string) (*model.Deal, error) {
+	deal, err := s.deals.GetByID(ctx, id)
+	if err != nil {
+		return nil, errs.ErrNotFound.WithMsg(dealNotFoundMsg)
+	}
+	if !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+		return nil, errs.ErrNotFound.WithMsg(dealNotFoundMsg)
+	}
+	return deal, nil
+}
+
+// Archive 归档成交商机（Node deals.ts:486-509）：只有成交可以归档；
+// 只改 archivedAt 并记 archived 事件，阶段与关联数据不动。
+func (s *dealService) Archive(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealActionResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	var out *dto.DealActionResponse
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		deal, err := s.dealScoped(ctx, actor, id)
+		if err != nil {
+			return err
+		}
+		if deal.Stage != "成交" {
+			return errs.BadRequest("只有成交商机可以归档")
+		}
+		now := time.Now().UTC()
+		deal.ArchivedAt = &now
+		deal.UpdatedAt = now
+		if err := s.deals.Update(ctx, deal); err != nil {
+			return err
+		}
+		if err := s.deals.CreateEvent(ctx, &model.DealEvent{
+			ID:           fmt.Sprintf("de_%d_%s", now.UnixMilli(), randomSuffix6()),
+			DealID:       deal.ID,
+			Type:         "archived",
+			Content:      "成交商机已归档",
+			OperatorID:   actor.UserID,
+			FromStage:    ptrS(deal.Stage),
+			ToStage:      ptrS(deal.Stage),
+			NextAction:   ptrS(deal.NextAction),
+			NextActionAt: ptrS(deal.NextActionAt),
+			CreatedAt:    now,
+		}); err != nil {
+			return err
+		}
+		out = &dto.DealActionResponse{Deal: dealToResponse(deal)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Restore 恢复归档商机（Node deals.ts:513-539）：只取消归档标记，
+// 阶段保持不变（仍是成交/丢单），佣金/客户状态/报表口径一律不动。
+func (s *dealService) Restore(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealActionResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	var out *dto.DealActionResponse
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		deal, err := s.dealScoped(ctx, actor, id)
+		if err != nil {
+			return err
+		}
+		if deal.ArchivedAt == nil {
+			return errs.BadRequest("该商机不在归档状态")
+		}
+		now := time.Now().UTC()
+		deal.ArchivedAt = nil
+		deal.UpdatedAt = now
+		if err := s.deals.Update(ctx, deal); err != nil {
+			return err
+		}
+		if err := s.deals.CreateEvent(ctx, &model.DealEvent{
+			ID:           fmt.Sprintf("de_%d_%s", now.UnixMilli(), randomSuffix6()),
+			DealID:       deal.ID,
+			Type:         "restored",
+			Content:      "归档商机已恢复（仅取消归档，阶段与关联数据未变更）",
+			OperatorID:   actor.UserID,
+			FromStage:    ptrS(deal.Stage),
+			ToStage:      ptrS(deal.Stage),
+			NextAction:   ptrS(deal.NextAction),
+			NextActionAt: ptrS(deal.NextActionAt),
+			CreatedAt:    now,
+		}); err != nil {
+			return err
+		}
+		out = &dto.DealActionResponse{Deal: dealToResponse(deal)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Duplicate 复制商机（Node deals.ts:542-599）：明细重发新 id、标题加（副本）截 200、
+// 阶段回询盘、amountType=estimate、终态字段清空；归档商机不能复制。
+func (s *dealService) Duplicate(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealActionResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	var out *dto.DealActionResponse
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		deal, err := s.dealScoped(ctx, actor, id)
+		if err != nil {
+			return err
+		}
+		if deal.ArchivedAt != nil {
+			return errs.BadRequest("已归档商机不能复制，请先在关闭商机列表恢复")
+		}
+		if err := s.ensureDealCustomerWritable(ctx, actor, deal.CustomerID); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		// 明细：有 items 用 items；否则用主字段拼一条。id 全部重发（独立记录）。
+		var items []dto.DealItemInput
+		if err := json.Unmarshal([]byte(deal.ItemsJSON), &items); err != nil || len(items) == 0 {
+			items = []dto.DealItemInput{{
+				Product:   deal.Product,
+				Quantity:  float64(deal.Quantity),
+				UnitPrice: deal.UnitPrice,
+			}}
+		}
+		for i := range items {
+			items[i].ID = fmt.Sprintf("deal_item_%d_%d", now.UnixMilli(), i+1)
+		}
+
+		copyDeal := *deal
+		copyDeal.ID = fmt.Sprintf("d_%d_%s", now.UnixMilli(), randomSuffix6())
+		copyDeal.Title = truncateRunes(deal.Title+"（副本）", 200)
+		copyDeal.Stage = dealStageInquiry()
+		copyDeal.Product = dealProductSummary(items)
+		copyDeal.Quantity = dealQuantitySum(items)
+		copyDeal.UnitPrice = dealUnitPriceOf(items)
+		copyDeal.ItemsJSON = encodeDealItems(items)
+		copyDeal.AmountType = "estimate"
+		if copyDeal.NextAction == "" {
+			copyDeal.NextAction = "跟进商机"
+		}
+		if copyDeal.NextActionAt == "" {
+			copyDeal.NextActionAt = now.Format("2006-01-02")
+		}
+		copyDeal.StageChangedAt = &now
+		copyDeal.ClosedAt = nil
+		copyDeal.WonReason = ""
+		copyDeal.LostReason = ""
+		copyDeal.LostReasonCategory = ""
+		copyDeal.RevisitAt = ""
+		copyDeal.ArchivedAt = nil
+		copyDeal.UpdatedAt = now
+		if err := s.deals.Create(ctx, &copyDeal); err != nil {
+			return err
+		}
+		if err := s.deals.CreateEvent(ctx, &model.DealEvent{
+			ID:           fmt.Sprintf("de_%d_%s", now.UnixMilli(), randomSuffix6()),
+			DealID:       copyDeal.ID,
+			Type:         "created",
+			Content:      fmt.Sprintf("复制自商机「%s」，从询盘重新开始；原商机的时间线与单据不随复制", deal.Title),
+			OperatorID:   actor.UserID,
+			ToStage:      ptrS(dealStageInquiry()),
+			NextAction:   ptrS(copyDeal.NextAction),
+			NextActionAt: ptrS(copyDeal.NextActionAt),
+			CreatedAt:    now,
+		}); err != nil {
+			return err
+		}
+		out = &dto.DealActionResponse{Deal: dealToResponse(&copyDeal)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ClosedList 关闭商机列表（Node deals.ts:768-801）：成交+丢单，keyword/status/stage/month
+// 过滤、按 closedAt||archivedAt 倒序分页，counts 基于过滤后的全集。
+// keyword 匹配标题/产品/客户公司/客户国家/丢单分类（需客户信息，走团队客户列表）。
+func (s *dealService) ClosedList(ctx context.Context, actor *ctxs.Principal, q dto.DealClosedQuery) (*dto.DealClosedListResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	all, err := s.deals.ListByTeam(ctx, actor.TeamID())
+	if err != nil {
+		return nil, fmt.Errorf("读取商机列表: %w", err)
+	}
+	// keyword 需要客户公司/国家：一次取团队客户建索引。
+	customerIndex := map[string]model.Customer{}
+	if q.Keyword != "" {
+		team, err := s.dealTeamCustomers(ctx, actor)
+		if err != nil {
+			return nil, err
+		}
+		for i := range team {
+			customerIndex[team[i].ID] = team[i]
+		}
+	}
+
+	filtered := make([]model.Deal, 0, len(all))
+	won, lost, revisit, archived := 0, 0, 0, 0
+	for i := range all {
+		d := &all[i]
+		if !canSeeOwner(actor, d.OwnerID, d.TeamID) {
+			continue
+		}
+		if d.Stage != "成交" && d.Stage != "丢单" {
+			continue
+		}
+		if q.Status != "" && q.Status != "all" && d.Stage != q.Status &&
+			!(q.Status == "archived" && d.ArchivedAt != nil) {
+			continue
+		}
+		if q.Stage != "" && q.Stage != "all" && d.Stage != q.Stage {
+			continue
+		}
+		if q.Keyword != "" {
+			c := customerIndex[d.CustomerID]
+			text := strings.ToLower(d.Title + " " + d.Product + " " + c.Company + " " + c.Country + " " + d.LostReasonCategory)
+			if !strings.Contains(text, strings.ToLower(q.Keyword)) {
+				continue
+			}
+		}
+		monthKey := ""
+		if d.ClosedAt != nil {
+			monthKey = d.ClosedAt.Format("2006-01")
+		} else if d.ArchivedAt != nil {
+			monthKey = d.ArchivedAt.Format("2006-01")
+		}
+		if q.Month != "" && monthKey != q.Month {
+			continue
+		}
+		filtered = append(filtered, *d)
+		switch d.Stage {
+		case "成交":
+			won++
+		case "丢单":
+			lost++
+			if d.RevisitAt != "" {
+				revisit++
+			}
+		}
+		if d.ArchivedAt != nil {
+			archived++
+		}
+	}
+	// 倒序：closedAt || archivedAt。
+	sort.Slice(filtered, func(i, j int) bool {
+		return closedKeyOf(&filtered[i]) > closedKeyOf(&filtered[j])
+	})
+
+	page := q.Page
+	if page < 1 {
+		page = 1
+	}
+	pageSize := q.PageSize
+	if pageSize < 5 {
+		pageSize = 5
+	}
+	if pageSize > 50 {
+		pageSize = 50
+	}
+	start := (page - 1) * pageSize
+	end := start + pageSize
+	if start > len(filtered) {
+		start = len(filtered)
+	}
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+	items := make([]dto.DealResponse, 0, end-start)
+	for i := start; i < end; i++ {
+		items = append(items, dealToResponse(&filtered[i]))
+	}
+	return &dto.DealClosedListResponse{
+		Deals:    items,
+		Total:    len(filtered),
+		Page:     page,
+		PageSize: pageSize,
+		Counts: dto.DealClosedCounts{
+			Won: won, Lost: lost, Revisit: revisit, Archived: archived,
+		},
+	}, nil
+}
+
+// closedKeyOf 排序键：closedAt || archivedAt，RFC3339 字符串比较（对齐 Node localeCompare）。
+func closedKeyOf(d *model.Deal) string {
+	if d.ClosedAt != nil {
+		return d.ClosedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if d.ArchivedAt != nil {
+		return d.ArchivedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return ""
+}
+
+// truncateRunes 按 rune 截断（标题（副本）上限 200）。
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
 }
 
 // ---- 进展记录（POST /:id/events）与胜率（GET /:id/win-probability） ----

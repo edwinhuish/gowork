@@ -412,6 +412,23 @@ func registerRoutes(
 		slices.Concat(doc("dealWinProbability", "商机胜率评估", "deal"),
 			secured, errorResponses(http.StatusNotFound))...,
 	)
+	// 归档 / 恢复 / 复制 / 关闭列表（契约 6b.5）。
+	fuego.Post(s, "/api/deals/{id}/archive", h.Deal.Archive,
+		slices.Concat(doc("archiveDeal", "归档成交商机", "deal"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/deals/{id}/restore", h.Deal.Restore,
+		slices.Concat(doc("restoreDeal", "恢复归档商机", "deal"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/deals/{id}/duplicate", h.Deal.Duplicate,
+		slices.Concat(doc("duplicateDeal", "复制商机", "deal"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict))...,
+	)
+	fuego.Get(s, "/api/deals/closed", h.Deal.ClosedList,
+		slices.Concat(doc("listClosedDeals", "关闭商机列表", "deal"),
+			secured)...,
+	)
 
 	// 待办列表已接上真实查询：只返回本人待办（canSeePersonalData）。
 	fuego.Get(s, "/api/todos", h.Todo.List,

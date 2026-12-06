@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"strconv"
+
 	"github.com/go-fuego/fuego"
 
 	"example.com/app/internal/dto"
@@ -127,6 +129,65 @@ func (h *DealHandler) WinProbability(c fuego.ContextNoBody) (dto.DealWinProbabil
 	result, err := h.deals.WinProbability(c.Request().Context(), p, c.PathParam("id"))
 	if err != nil {
 		return dto.DealWinProbabilityResponse{}, err
+	}
+	return *result, nil
+}
+
+// Archive 处理 POST /api/deals/{id}/archive。
+func (h *DealHandler) Archive(c fuego.ContextNoBody) (dto.DealActionResponse, error) {
+	p, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.DealActionResponse{}, errs.ErrUnauthorized
+	}
+	result, err := h.deals.Archive(c.Request().Context(), p, c.PathParam("id"))
+	if err != nil {
+		return dto.DealActionResponse{}, err
+	}
+	return *result, nil
+}
+
+// Restore 处理 POST /api/deals/{id}/restore。
+func (h *DealHandler) Restore(c fuego.ContextNoBody) (dto.DealActionResponse, error) {
+	p, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.DealActionResponse{}, errs.ErrUnauthorized
+	}
+	result, err := h.deals.Restore(c.Request().Context(), p, c.PathParam("id"))
+	if err != nil {
+		return dto.DealActionResponse{}, err
+	}
+	return *result, nil
+}
+
+// Duplicate 处理 POST /api/deals/{id}/duplicate。
+func (h *DealHandler) Duplicate(c fuego.ContextNoBody) (dto.DealActionResponse, error) {
+	p, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.DealActionResponse{}, errs.ErrUnauthorized
+	}
+	result, err := h.deals.Duplicate(c.Request().Context(), p, c.PathParam("id"))
+	if err != nil {
+		return dto.DealActionResponse{}, err
+	}
+	return *result, nil
+}
+
+// ClosedList 处理 GET /api/deals/closed（关闭商机分页列表）。
+func (h *DealHandler) ClosedList(c fuego.ContextNoBody) (dto.DealClosedListResponse, error) {
+	p, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.DealClosedListResponse{}, errs.ErrUnauthorized
+	}
+	var q dto.DealClosedQuery
+	q.Keyword = c.QueryParam("keyword")
+	q.Status = c.QueryParam("status")
+	q.Stage = c.QueryParam("stage")
+	q.Month = c.QueryParam("month")
+	q.Page, _ = strconv.Atoi(c.QueryParam("page"))
+	q.PageSize, _ = strconv.Atoi(c.QueryParam("pageSize"))
+	result, err := h.deals.ClosedList(c.Request().Context(), p, q)
+	if err != nil {
+		return dto.DealClosedListResponse{}, err
 	}
 	return *result, nil
 }

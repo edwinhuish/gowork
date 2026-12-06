@@ -37,6 +37,14 @@ type DealService interface {
 	AddEvent(ctx context.Context, actor *ctxs.Principal, id string, req dto.DealEventCreateRequest) (*dto.DealEventCreateResponse, error)
 	// WinProbability 胜率评估（契约 6b.4）。
 	WinProbability(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealWinProbabilityResponse, error)
+	// Archive 归档成交商机（契约 6b.5）。
+	Archive(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealActionResponse, error)
+	// Restore 恢复归档商机（契约 6b.5）。
+	Restore(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealActionResponse, error)
+	// Duplicate 复制商机（契约 6b.5）。
+	Duplicate(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealActionResponse, error)
+	// ClosedList 关闭商机列表（契约 6b.5）。
+	ClosedList(ctx context.Context, actor *ctxs.Principal, q dto.DealClosedQuery) (*dto.DealClosedListResponse, error)
 }
 
 type dealService struct {

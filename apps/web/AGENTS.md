@@ -169,6 +169,15 @@
   - `GET /api/deals/{id}/win-probability` → `{ winProbability(1..99), factors[5]
     {name,score,description}, advice, isClosed }`。只读端点；`isClosed` 为 true 时
     （成交/丢单）展示终态提示即可，advice 为纯文本拼接的建议。
+  - `POST /api/deals/{id}/archive` / `POST /api/deals/{id}/restore` → `{ deal }`。
+    archive 仅成交可调（非成交 400「只有成交商机可以归档」）；restore 仅归档态可调
+    （400「该商机不在归档状态」），恢复后阶段保持成交/丢单不变。
+  - `POST /api/deals/{id}/duplicate` → `{ deal }`（副本）。归档商机 400；副本阶段回
+    「询盘」、标题带「（副本）」、明细重发独立 id、终态字段清空。
+  - `GET /api/deals/closed?page&pageSize&keyword&status&stage&month` →
+    `{ deals[], total, page, pageSize, counts{won,lost,revisit,archived} }`。
+    status ∈ all/成交/丢单/archived；month 格式 YYYY-MM（按 closedAt||archivedAt）；
+    pageSize 会被夹到 5..50；counts 基于过滤后的全集。
 - 待办列表：`GET /api/todos`，响应 `{ todos: Todo[] }`。`Todo` 逐字段对应 `src/modules/models.ts` 的 `Todo`。
   **只返回当前登录用户本人的待办**（与角色/团队无关）；排序 `done ASC, created_at DESC`；
   `status` 空兜底 `"pending"`；`dueAt` 是字符串（可为自然语言）。`impactAmount` 为 NULL、

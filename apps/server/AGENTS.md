@@ -212,6 +212,14 @@ win-probability：只读五因子加权（阶段×0.35、客户历史成交率×
 金额比已成交均价的档位分×0.10、阶段停留 100-5×天数×0.15），总分夹 [1,99]；
 响应 `{winProbability, factors[5], advice, isClosed}`（isClosed=成交/丢单）。
 
+**商机归档/恢复/复制/关闭列表已接真实实现**（契约 6b.5）：`POST /api/deals/:id/archive`
+（只有成交可归档，只改 archivedAt + archived 事件）、`POST /api/deals/:id/restore`
+（400「该商机不在归档状态」；只清标记，阶段不动）、`POST /api/deals/:id/duplicate`
+（归档 400；明细重发 id、标题「（副本）」截 200、阶段回询盘、终态字段清空）、
+`GET /api/deals/closed`（成交+丢单分页：keyword 匹配标题/产品/客户公司/国家/丢单分类，
+status/stage/month 过滤，closedAt||archivedAt 倒序，counts{won,lost,revisit,archived}
+基于过滤后全集，pageSize 夹 5..50）。
+
 **待办列表也已接真实查询**：`GET /api/todos` → `{todos:[...]}`。待办是**个人数据**，可见性用
 `canSeePersonalData`（`todo.ownerId == 当前用户 id`），**不看角色、不看团队**——管理员也只看自己的；
 平台身份返回空列表。排序 `done ASC, created_at DESC`。`status` 空兜底 `"pending"`；`dueAt` 是字符串

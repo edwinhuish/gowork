@@ -199,3 +199,35 @@ type DealWinProbabilityResponse struct {
 	Advice         string                     `json:"advice"`
 	IsClosed       bool                       `json:"isClosed"`
 }
+
+// DealActionResponse 是 archive/restore/duplicate 的响应体：{deal}。
+type DealActionResponse struct {
+	Deal DealResponse `json:"deal"`
+}
+
+// DealClosedQuery 是 GET /api/deals/closed 的查询参数（deals.ts:768-775）。
+type DealClosedQuery struct {
+	Page     int    `query:"page"`
+	PageSize int    `query:"pageSize"`
+	Keyword  string `query:"keyword"`
+	Status   string `query:"status"` // all|成交|丢单|archived
+	Stage    string `query:"stage"`  // all|成交|丢单
+	Month    string `query:"month"`  // YYYY-MM
+}
+
+// DealClosedCounts 是关闭列表的统计块。
+type DealClosedCounts struct {
+	Won      int `json:"won"`
+	Lost     int `json:"lost"`
+	Revisit  int `json:"revisit"`
+	Archived int `json:"archived"`
+}
+
+// DealClosedListResponse 是 GET /api/deals/closed 的响应体。
+type DealClosedListResponse struct {
+	Deals    []DealResponse   `json:"deals"`
+	Total    int              `json:"total"`
+	Page     int              `json:"page"`
+	PageSize int              `json:"pageSize"`
+	Counts   DealClosedCounts `json:"counts"`
+}
