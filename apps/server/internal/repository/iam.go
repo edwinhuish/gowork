@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
@@ -15,20 +16,35 @@ type PlatformIdentity struct {
 }
 
 // TenantMembership 是「租户成员身份」的查询结果。
+// Revision 对齐 Node 的 `${tenants.authz_revision}:${membership_auth_version}`。
 type TenantMembership struct {
 	TenantID     string
 	MembershipID string
-	Revision     int
+	Revision     string
 	RoleNames    []string
-	Permissions  map[string][]string
+}
+
+// IamCapabilitySnapshotView 是能力快照的仓储层载体，字段与前端 models.ts 的
+// IamCapabilitySnapshot 一一对应（handler 层转成 dto.IamCapabilitySnapshot 输出）。
+// permissions 是 permissionCode → scope 数组；roleNames 是角色展示名。
+type IamCapabilitySnapshotView struct {
+	SchemaVersion string
+	TenantID      string
+	MembershipID  string
+	Revision      string
+	Source        string
+	Permissions   map[string][]string
+	RoleNames     []string
+	GeneratedAt   string
 }
 
 // IamRepository 读取 IAM 相关数据，供能力快照组装。
 type IamRepository interface {
 	// FindPlatformIdentity 查平台运营身份；用户不是平台运营返回 (nil, nil)。
 	FindPlatformIdentity(ctx context.Context, userID string) (*PlatformIdentity, error)
-	// FindTenantMembership 查租户成员身份；用户不是任何租户成员返回 (nil, nil)。
-	FindTenantMembership(ctx context.Context, userID string) (*TenantMembership, error)
+	// FindTenantMembership 查租户成员身份；teamID 非空时限定该租户（Node 查询带
+	// tm.tenant_id = actor.teamId）。用户不是任何租户成员返回 (nil, nil)。
+	FindTenantMembership(ctx context.Context, userID, teamID string) (*TenantMembership, error)
 }
 
 type iamRepo struct {
@@ -42,104 +58,89 @@ func NewIamRepository(db *gorm.DB) IamRepository {
 }
 
 // FindPlatformIdentity 查 platform_operators → platform_operator_role_assignments →
-// platform_roles / platform_role_permissions。
-//
-// 表在部分部署里可能不存在（例如只跑租户版本），查询报错时交给上层决定降级，
-// 这里不吞错也不 panic。
+// platform_roles / platform_role_permissions。权限一律 tenant 全范围（Node 的
+// loadIamCapabilitySnapshot 平台分支就是 addScope(..., "tenant")），角色名取
+// platform_roles.name。表在部分部署里可能不存在（例如只跑租户版本），
+// 查询报错时交给上层决定降级，这里不吞错也不 panic。
 func (r *iamRepo) FindPlatformIdentity(ctx context.Context, userID string) (*PlatformIdentity, error) {
 	if r.db == nil {
 		return nil, nil
 	}
 
-	var op struct {
-		ID     string
-		Status string
+	type opRow struct {
+		ID         string
+		Status     string
+		Permission string
+		RoleName   string
 	}
+	var rows []opRow
 	err := r.db.WithContext(ctx).
-		Table("platform_operators").
-		Select("id, status").
-		Where("user_id = ?", userID).
-		Take(&op).Error
+		Table("platform_operators AS po").
+		Select("DISTINCT po.id AS id, po.status AS status, prp.permission_code AS permission, pr.name AS role_name").
+		Joins("JOIN platform_operator_role_assignments AS pora ON pora.operator_id = po.id AND pora.status = 'active'").
+		Joins("JOIN platform_roles AS pr ON pr.id = pora.role_id AND pr.status = 'active'").
+		Joins("JOIN platform_role_permissions AS prp ON prp.role_id = pr.id").
+		Where("po.user_id = ? AND po.status = 'active'", userID).
+		Scan(&rows).Error
 	if err != nil {
-		if err == gorm.ErrRecordNotFound || isMissingTable(err) {
+		if isMissingTable(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	if op.Status != "" && op.Status != "active" {
+	if len(rows) == 0 {
+		// 有 platform_operator 行但没有任何 active 角色/权限绑定：不进平台分支。
+		var op struct {
+			ID     string
+			Status string
+		}
+		if err := r.db.WithContext(ctx).
+			Table("platform_operators").
+			Select("id, status").
+			Where("user_id = ? AND status = 'active'", userID).
+			Take(&op).Error; err == nil && op.Status == "active" {
+			return &PlatformIdentity{OperatorID: op.ID}, nil
+		}
 		return nil, nil
 	}
 
-	roleNames, err := r.platformRoleNames(ctx, op.ID)
-	if err != nil {
-		return nil, err
-	}
-	perms, err := r.platformPermissions(ctx, op.ID)
-	if err != nil {
-		return nil, err
-	}
-	return &PlatformIdentity{
-		OperatorID:  op.ID,
-		RoleNames:   roleNames,
-		Permissions: perms,
-	}, nil
-}
-
-func (r *iamRepo) platformRoleNames(ctx context.Context, operatorID string) ([]string, error) {
-	var names []string
-	err := r.db.WithContext(ctx).
-		Table("platform_operator_role_assignments AS a").
-		Select("DISTINCT r.code").
-		Joins("JOIN platform_roles AS r ON r.id = a.role_id").
-		Where("a.operator_id = ?", operatorID).
-		Order("r.code").
-		Scan(&names).Error
-	return names, err
-}
-
-// platformPermissions 把「角色 → 权限」摊平成 permission → []scope。
-func (r *iamRepo) platformPermissions(ctx context.Context, operatorID string) (map[string][]string, error) {
-	type row struct {
-		PermissionCode string
-		ScopeMode      string
-	}
-	var rows []row
-	err := r.db.WithContext(ctx).
-		Table("platform_operator_role_assignments AS a").
-		Select("DISTINCT p.permission_code AS permission_code, p.scope_mode AS scope_mode").
-		Joins("JOIN platform_role_permissions AS p ON p.role_id = a.role_id").
-		Where("a.operator_id = ?", operatorID).
-		Scan(&rows).Error
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string][]string)
+	perms := make(map[string][]string)
+	roleNames := []string{}
+	seenRoles := map[string]bool{}
 	for _, it := range rows {
-		if it.PermissionCode == "" {
-			continue
+		if it.Permission != "" {
+			perms[it.Permission] = appendUnique(perms[it.Permission], "tenant")
 		}
-		out[it.PermissionCode] = appendUnique(out[it.PermissionCode], it.ScopeMode)
+		if it.RoleName != "" && !seenRoles[it.RoleName] {
+			seenRoles[it.RoleName] = true
+			roleNames = append(roleNames, it.RoleName)
+		}
 	}
-	return out, nil
+	return &PlatformIdentity{OperatorID: rows[0].ID, RoleNames: roleNames, Permissions: perms}, nil
 }
 
-// FindTenantMembership 查 tenant_memberships → member_role_assignments → roles /
-// role_permission_bindings，并合并 member_permission_grants 的直接授权。
-func (r *iamRepo) FindTenantMembership(ctx context.Context, userID string) (*TenantMembership, error) {
+// FindTenantMembership 查 active 的 tenant_memberships（租户须 trial/active），返回
+// membership 与租户授权版本；角色名与权限聚合由上层走求值正本（ResolvePermissionScopes）。
+func (r *iamRepo) FindTenantMembership(ctx context.Context, userID, teamID string) (*TenantMembership, error) {
 	if r.db == nil {
 		return nil, nil
 	}
 
 	var m struct {
-		ID       string
-		TenantID string
-		Revision int
+		ID                    string
+		TenantID              string
+		AuthzRevision         int
+		MembershipAuthVersion int
 	}
-	err := r.db.WithContext(ctx).
-		Table("tenant_memberships").
-		Select("id, tenant_id, revision").
-		Where("user_id = ?", userID).
-		Take(&m).Error
+	q := r.db.WithContext(ctx).
+		Table("tenant_memberships AS tm").
+		Select("tm.id, tm.tenant_id, t.authz_revision, tm.membership_auth_version").
+		Joins("JOIN tenants AS t ON t.id = tm.tenant_id AND t.status IN ('trial','active')").
+		Where("tm.user_id = ? AND tm.status = 'active'", userID)
+	if teamID != "" {
+		q = q.Where("tm.tenant_id = ?", teamID)
+	}
+	err := q.Limit(1).Take(&m).Error
 	if err != nil {
 		if err == gorm.ErrRecordNotFound || isMissingTable(err) {
 			return nil, nil
@@ -151,19 +152,11 @@ func (r *iamRepo) FindTenantMembership(ctx context.Context, userID string) (*Ten
 	if err != nil {
 		return nil, err
 	}
-	perms, err := r.memberPermissions(ctx, m.ID)
-	if err != nil {
-		return nil, err
-	}
-	if err := r.applyMemberGrants(ctx, m.ID, perms); err != nil {
-		return nil, err
-	}
 	return &TenantMembership{
 		TenantID:     m.TenantID,
 		MembershipID: m.ID,
-		Revision:     m.Revision,
+		Revision:     fmt.Sprintf("%d:%d", m.AuthzRevision, m.MembershipAuthVersion),
 		RoleNames:    roleNames,
-		Permissions:  perms,
 	}, nil
 }
 
@@ -171,61 +164,11 @@ func (r *iamRepo) memberRoleNames(ctx context.Context, membershipID string) ([]s
 	var names []string
 	err := r.db.WithContext(ctx).
 		Table("member_role_assignments AS a").
-		Select("DISTINCT r.code").
-		Joins("JOIN roles AS r ON r.id = a.role_id").
+		Select("DISTINCT r.name").
+		Joins("JOIN roles AS r ON r.tenant_id = a.tenant_id AND r.id = a.role_id AND r.status = 'active'").
 		Where("a.membership_id = ?", membershipID).
-		Order("r.code").
 		Scan(&names).Error
 	return names, err
-}
-
-func (r *iamRepo) memberPermissions(ctx context.Context, membershipID string) (map[string][]string, error) {
-	type row struct {
-		PermissionCode string
-		ScopeMode      string
-	}
-	var rows []row
-	err := r.db.WithContext(ctx).
-		Table("member_role_assignments AS a").
-		Select("DISTINCT b.permission_code AS permission_code, b.scope_mode AS scope_mode").
-		Joins("JOIN role_permission_bindings AS b ON b.role_id = a.role_id").
-		Where("a.membership_id = ?", membershipID).
-		Scan(&rows).Error
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string][]string)
-	for _, it := range rows {
-		if it.PermissionCode == "" {
-			continue
-		}
-		out[it.PermissionCode] = appendUnique(out[it.PermissionCode], it.ScopeMode)
-	}
-	return out, nil
-}
-
-// applyMemberGrants 把成员直接授权（member_permission_grants）合并进权限集合。
-func (r *iamRepo) applyMemberGrants(ctx context.Context, membershipID string, perms map[string][]string) error {
-	type row struct {
-		PermissionCode string
-		ScopeMode      string
-	}
-	var rows []row
-	err := r.db.WithContext(ctx).
-		Table("member_permission_grants").
-		Select("permission_code, scope_mode").
-		Where("membership_id = ? AND revoked_at IS NULL", membershipID).
-		Scan(&rows).Error
-	if err != nil {
-		return err
-	}
-	for _, it := range rows {
-		if it.PermissionCode == "" {
-			continue
-		}
-		perms[it.PermissionCode] = appendUnique(perms[it.PermissionCode], it.ScopeMode)
-	}
-	return nil
 }
 
 // isMissingTable 识别「表不存在」这类驱动错误（SQLite / MySQL / PostgreSQL 措辞不同）。

@@ -8,77 +8,28 @@ import (
 	"example.com/app/internal/repository"
 )
 
-// IamService 产出能力快照（GET /api/iam/capabilities 与登录 / 校验时给 user 填权限字段）。
+// IamService 是 auth/login 路径用的能力快照门面：把 user（含 role / teamId /
+// authVersion）映射成三态快照（platform / iam / legacy_compatibility）。真正的
+// 三分支判定与降级在 iam_snapshot.go；实现内部把「表缺失」这类错误吃掉，
+// 永远返回一个快照（最多是 legacy 分支），调用方不需要再兜底 5xx。
 type IamService interface {
-	Snapshot(ctx context.Context, userID, legacyRole string) (*dto.IamCapabilitySnapshot, error)
+	// Snapshot 按 user 计算能力快照。
+	Snapshot(ctx context.Context, user *dto.UserResponse) repository.IamCapabilitySnapshotView
 }
 
 type iamService struct {
-	iam repository.IamRepository
+	loader IamSnapshotLoader
 }
 
-// NewIamService 构造 IAM 服务。
-func NewIamService(iam repository.IamRepository) IamService {
-	return &iamService{iam: iam}
+// NewIamService 构造快照门面。loader 为 nil 时（bootstrap 组装顺序里
+// iamMgmtSvc 尚未建好）回 legacy 分支，之后由 bootstrap 用真实 loader 覆盖。
+func NewIamService(loader IamSnapshotLoader) IamService {
+	return &iamService{loader: loader}
 }
 
-// Snapshot 组装能力快照，优先数据库角色绑定，缺数据时回退到 legacy 角色规则。
-//
-// 分支顺序与 GoodJob getIamCapabilitySnapshot 一致：
-//  1. 用户在 platform_operators 且有角色 → source=platform，权限取平台权限集；
-//  2. 用户在 tenant_memberships 且有角色绑定 → source=iam；
-//  3. 否则 → source=legacy_compatibility，按 users.role 推导。
-//
-// 任一查询出错都返回 error，由调用方决定降级策略（Verify 降级留空，capabilities 端点回 503）。
-func (s *iamService) Snapshot(ctx context.Context, userID, legacyRole string) (*dto.IamCapabilitySnapshot, error) {
-	now := time.Now().UTC()
-
-	// 1. 平台运营身份。
-	platform, err := s.iam.FindPlatformIdentity(ctx, userID)
-	if err != nil {
-		return nil, err
+func (s *iamService) Snapshot(ctx context.Context, user *dto.UserResponse) repository.IamCapabilitySnapshotView {
+	if s.loader == nil {
+		return buildLegacySnapshot(user.Role, user.TeamID, user.ID, user.AuthVersion, time.Now().UTC())
 	}
-	if platform != nil && len(platform.RoleNames) > 0 {
-		return &dto.IamCapabilitySnapshot{
-			SchemaVersion: 1,
-			TenantID:      "",
-			MembershipID:  platform.OperatorID,
-			Revision:      1,
-			Source:        dto.IamSourcePlatform,
-			Permissions:   platform.Permissions,
-			RoleNames:     platform.RoleNames,
-			GeneratedAt:   now.Format(time.RFC3339),
-		}, nil
-	}
-
-	// 2. 租户成员身份。
-	member, err := s.iam.FindTenantMembership(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	if member != nil && len(member.RoleNames) > 0 {
-		perms := member.Permissions
-		if perms == nil {
-			perms = map[string][]string{}
-		}
-		return &dto.IamCapabilitySnapshot{
-			SchemaVersion: 1,
-			TenantID:      member.TenantID,
-			MembershipID:  member.MembershipID,
-			Revision:      member.Revision,
-			Source:        dto.IamSourceIam,
-			Permissions:   perms,
-			RoleNames:     member.RoleNames,
-			GeneratedAt:   now.Format(time.RFC3339),
-		}, nil
-	}
-
-	// 3. legacy 兼容：按 users.role 推导。
-	return &dto.IamCapabilitySnapshot{
-		SchemaVersion: 1,
-		Source:        dto.IamSourceLegacyCompatibility,
-		Permissions:   buildLegacyPermissions(legacyRole),
-		RoleNames:     []string{legacyRole},
-		GeneratedAt:   now.Format(time.RFC3339),
-	}, nil
+	return s.loader.LoadIamCapabilitySnapshot(ctx, user)
 }

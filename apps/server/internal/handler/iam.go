@@ -5,6 +5,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/pkg/errs"
+	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
 	"example.com/app/internal/service"
 )
@@ -22,17 +23,34 @@ func NewIamHandler(iam service.IamService) *IamHandler {
 // Capabilities 处理 GET /api/iam/capabilities。
 //
 // 前端启动时先拉这份快照，据 source 决定进平台运营分支还是租户分支。
-// 前端对失败会 catch 并把 iamCapabilities 置 null（退回普通分支），
-// 所以这里出错回 503 而不是 500——它是「暂时算不出来」，不是业务错误。
+// 快照三态判定与降级在 service 层完成（表缺失 fallback legacy，不报错），
+// 这里永远回 200 + 一个快照。
 func (h *IamHandler) Capabilities(c fuego.ContextNoBody) (dto.IamCapabilitiesResult, error) {
 	p, ok := ctxs.ActorFrom(c.Request().Context())
 	if !ok {
 		return dto.IamCapabilitiesResult{}, errs.ErrUnauthorized
 	}
-
-	snapshot, err := h.iam.Snapshot(c.Request().Context(), p.UserID, p.Role)
-	if err != nil {
-		return dto.IamCapabilitiesResult{}, errs.New(503, "权限快照暂时不可用，请稍后重试")
+	if p.User == nil {
+		p.User = &dto.UserResponse{ID: p.UserID, Role: p.Role}
 	}
-	return dto.IamCapabilitiesResult{Snapshot: snapshot}, nil
+
+	snapshot := h.iam.Snapshot(c.Request().Context(), p.User)
+	return dto.IamCapabilitiesResult{Snapshot: toSnapshotDto(&snapshot)}, nil
+}
+
+// toSnapshotDto 把仓储层快照视图转成对外 DTO（字段一一对应）。
+func toSnapshotDto(v *repository.IamCapabilitySnapshotView) *dto.IamCapabilitySnapshot {
+	if v == nil {
+		return nil
+	}
+	return &dto.IamCapabilitySnapshot{
+		SchemaVersion: v.SchemaVersion,
+		TenantID:      v.TenantID,
+		MembershipID:  v.MembershipID,
+		Revision:      v.Revision,
+		Source:        v.Source,
+		Permissions:   v.Permissions,
+		RoleNames:     v.RoleNames,
+		GeneratedAt:   v.GeneratedAt,
+	}
 }

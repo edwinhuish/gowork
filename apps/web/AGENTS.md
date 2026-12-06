@@ -439,6 +439,11 @@
   与 `/reject`（回 `{instance, tasks, actions}`；任务状态已变化 409「审批任务状态已变化，
   请刷新后重试」）、`/transfer`、`/add-approver`、`/comment`（回 `{ok}`）。
   无有效成员身份 403「当前账号没有有效公司成员身份」。
+- IAM 快照：`GET /api/iam/capabilities` 永远 200，三态 loader 生成——
+  `source` ∈ `platform`（平台运维/super_admin，全 tenant 范围）/`iam`（有有效 membership，
+  角色绑定+临时授权聚合）/`legacy_compatibility`（无 membership，按 legacy 角色展开）。
+  形状 `{schemaVersion: "iam-foundation-v1", tenantId, membershipId, revision, source,
+  permissions: {code: scope[]}, roleNames[], generatedAt}`；相关表缺失自动降级，不 5xx。
 - 账号目录：`GET /api/accounts` 返回 `{ accounts: user[] }`；当前账号资料是 `GET /api/profile`
   返回 `{ user }`（比 `me` 多账号状态字段）。
 - 未实现端点（访问对应页面才会调用，不属于首屏）：`/api/accounts/*` 写操作、

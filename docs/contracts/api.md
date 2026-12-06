@@ -1386,6 +1386,26 @@ validUntil 额外接受无时区 ISO 串按 UTC 解释；写端点沿用角色�
 **实现入口**：`apps/server/internal/service/iam_grants.go`（求值正本 + 业务）、
 `handler/iam_mgmt.go`、`repository/iam_mgmt.go`、`server/iam_grants_test.go`。
 
+### IAM 快照三态一致性（C5）
+
+`GET /api/iam/capabilities` 返回的快照统一由三态 loader 生成
+（`service/iam_snapshot.go` + `repository/iam.go`），形状：
+`{schemaVersion: "iam-foundation-v1", tenantId, membershipId, revision, source, permissions: {code: scope[]}, roleNames[], generatedAt}`。
+
+| source | 判定 | 权限口径 |
+|---|---|---|
+| `platform` | platform_operators 有行，或（无快照且 role=super_admin） | 平台权限全 `tenant` 范围；表缺失时用静态平台权限码兜底 |
+| `iam` | 有 active tenant_memberships | 复用 `ResolvePermissionScopes` 求值正本（角色绑定 + 未过期临时授权），revision=`<authz_revision>:<membership_auth_version>` |
+| `legacy_compatibility` | 无有效 membership | 按 `legacyPermissionScope(role, code)` 逐条展开目录，membershipId=`legacy:<userID>` |
+
+**表缺失仍降级**：platform_operators / 角色 / 绑定 / 授权任一表查询失败时逐级回退
+（iam→legacy_compatibility，super_admin→静态平台权限），端点永远 200 + 快照，不 5xx；
+鉴权中间件挂载快照失败的「留空」路径已移除。
+登记偏差：无 membership 时回 legacy（Node 是 inactive 空 iam 快照）；
+iam 分支聚合复用求值正本（Node 是快照内两条 SQL）。
+实现入口：`service/iam_snapshot.go`、`repository/iam.go`、`service/iam.go`（门面）、
+`server/iam_snapshot_test.go`（三分支 + DROP TABLE 降级 + 401）。
+
 ## 6v. 审批流（已接真实写入）
 
 18 条端点，前缀 `/api/v1`，全部需登录。可见性约定：workflow 定义端点无 admin 门禁；
@@ -1495,6 +1515,7 @@ approved 落 outbox 事件。关键失败文案（逐字对拍 Node）：任务�
 | 角色与权限端点实现 | 同上文件（C2 追加）+ `service/iam_catalog.go`、`server/iam_roles_test.go` |
 | 临时授权与审计实现 | 同上文件（C3 追加）+ `service/iam_grants.go`（求值正本）、`server/iam_grants_test.go` |
 | 审批流实现 | `apps/server/internal/service/approval.go`、`service/approval_graph.go`、`repository/approval.go`、`handler/approval.go`、`model/approval.go`、`dto/approval.go`、`server/approval_test.go` |
+| IAM 快照三态实现 | `apps/server/internal/service/iam_snapshot.go`、`repository/iam.go`、`service/iam.go`、`server/iam_snapshot_test.go` |
 
 前端消费点（只读参考，不修改）：`apps/web/src/modules/ui.ts`（`api()`）、
 `apps/web/src/modules/dashboard.ts`（`refreshAll`）、`apps/web/src/modules/auth.ts`、

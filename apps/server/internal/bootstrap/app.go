@@ -184,10 +184,12 @@ func New(cfg *config.Config, version string) (*App, error) {
 
 	userSvc := service.NewUserService(userRepo)
 
-	// IAM 快照：查平台身份 / 租户角色，查不到就退回按 users.role 推导的 legacy 兼容分支。
-	// repository 对缺表、缺数据都容错（返回 nil），所以不依赖既有库里一定有 IAM 表。
+	// IAM 快照（TODO C5 三态一致性）：platform_operators 有行 → platform；
+	// tenant_memberships 有 active 行 → iam（权限聚合走 iamMgmtSvc.ResolvePermissionScopes
+	// 求值正本）；都没有 → legacy_compatibility（按 users.role 展开）。表缺失 / 查询报错
+	// 逐级降级，最终 fallback legacy，不报错。iamMgmtSvc 在下方构造，此处先用占位再补。
 	iamRepo := repository.NewIamRepository(db)
-	iamSvc := service.NewIamService(iamRepo)
+	iamSvc := service.NewIamService(nil)
 
 	// 客户列表与写端点：客户仓储 + 账号仓储拼出可见性与派生字段（ownerName / operatorName 要查 users），
 	// 写端点用 txs 包事务。
@@ -300,6 +302,9 @@ func New(cfg *config.Config, version string) (*App, error) {
 	}
 	iamMgmtSvc := service.NewIamMgmtService(iamMgmtRepo, txs, authSvc)
 	iamMgmtHandler := handler.NewIamMgmtHandler(iamMgmtSvc)
+
+	// IAM 快照服务补上求值正本依赖（iam 分支的 permissions 聚合用 ResolvePermissionScopes）。
+	iamSvc = service.NewIamService(service.NewIamSnapshotLoader(iamRepo, iamMgmtSvc))
 
 	// 审批域（TODO C4）：流程/实例/任务读写，与 IAM 共用 txs。
 	approvalRepo := repository.NewApprovalRepository(db)

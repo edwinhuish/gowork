@@ -276,17 +276,14 @@ func (s *authService) Verify(ctx context.Context, token string) (*ctxs.Principal
 	return principal, nil
 }
 
-// attachIam 在 UserResponse 上填 IAM 三字段。拉快照失败只降级（字段留空 + 记日志），
-// 不阻断登录 —— 前端 loadIamCapabilities 本身也有失败兜底。
+// attachIam 在 UserResponse 上填 IAM 三字段。快照加载内部已经把「表缺失」等错误
+// 吃掉并降级（最终 fallback legacy_compatibility），不会阻断登录；
+// 这里只对 loader 本身 nil 的意外情况留兜底。
 func (s *authService) attachIam(ctx context.Context, u *dto.UserResponse) {
 	if s.iam == nil || u == nil {
 		return
 	}
-	snap, err := s.iam.Snapshot(ctx, u.ID, u.Role)
-	if err != nil {
-		s.log.Warn("加载 IAM 能力快照失败，用户权限字段留空", "userId", u.ID, "err", err)
-		return
-	}
+	snap := s.iam.Snapshot(ctx, u)
 	u.IamRoleNames = snap.RoleNames
 	u.IamSource = snap.Source
 	u.IamPermissions = snap.Permissions

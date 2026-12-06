@@ -646,6 +646,19 @@ tenant_memberships 解析（缺失 403「当前账号没有有效公司成员身
 乐观锁 version 显式传入且不匹配才冲突。测试 `server/approval_test.go`
 （主链路/拒绝/撤回/转交/加签/评论/催办/越权/重复发起与发布）。
 
+### IAM 快照三态（capabilities）
+
+`GET /api/iam/capabilities` 由三态 loader 生成（`service/iam_snapshot.go` 门面 +
+`repository/iam.go` 查询）：`platform`（platform_operators 有行或 super_admin，全 tenant
+范围，表缺失用静态平台权限码兜底）、`iam`（有 active membership，复用
+`ResolvePermissionScopes` 求值正本）、`legacy_compatibility`（无 membership，按
+`legacyPermissionScope` 逐条展开）。快照形状 `{schemaVersion: "iam-foundation-v1", ...,
+permissions: {code: scope[]}, revision: "<authz_revision>:<membership_auth_version>"}`。
+**表缺失仍降级、绝不 5xx**：任一查询失败逐级回退（iam→legacy，super_admin→静态平台权限），
+端点永远 200+快照；鉴权挂载「快照失败留空」路径已移除。登记偏差：无 membership 回 legacy
+（Node 是 inactive 空 iam 快照）。测试 `server/iam_snapshot_test.go`（三分支 + DROP TABLE
+降级 + 401）。
+
 ### 登录锁定、写端点幂等与兼容层
 
 - **登录失败锁定**：同一邮箱连续失败达到 5 次后，下一次尝试返回 `429`，期间不再比对密码；
