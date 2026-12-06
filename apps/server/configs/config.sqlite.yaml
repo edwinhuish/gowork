@@ -19,6 +19,8 @@ http:
     - http://localhost:5173
     - http://127.0.0.1:5173
   shutdown_timeout: 10
+  # 写端点幂等结果保留时长（小时）；0 关闭该功能。
+  idempotency_ttl: 24
 
 database:
   driver: sqlite

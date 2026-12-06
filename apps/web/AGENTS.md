@@ -40,6 +40,10 @@
   `LEAD_DUPLICATE`（409，线索创建查重，原样展示 `message`）。
   另有兜底规则：数据库唯一键冲突统一回 409（无专属机器码，直接展示 `message`）、
   外键失败统一回 400「关联数据不存在或已被引用…」——这两类都不会折成 500。
+- **写端点幂等重放（Go 后端独有，前端当前未启用）**：写请求可带 `Idempotency-Key` 头
+  （客户端生成、同一次操作内不变的 UUID），TTL 内带同键重放会拿到首次响应且不再执行；
+  同键请求处理中回 409「相同幂等键的请求正在处理中，请稍后重试」，键超长 400。不带键的
+  请求行为完全不变。对接自动重试逻辑时可利用它做到「重试不重复创建」。
 - 登录：`POST /api/auth/login`，入参 `{ email, password }`，响应 `{ token, csrfToken, user }`；
   `mfaRequired` 缺省即视为 false，直接 `completeLogin(user)`。后端同时下发 `gj_session`
   （HttpOnly）与 `gj_csrf`（可读）两枚 cookie，前端只读 `gj_csrf`。

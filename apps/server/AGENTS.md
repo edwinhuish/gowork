@@ -578,11 +578,16 @@ Node `publicAiConfig` 兜底（`protocol` 空回 `openai-compatible`、`temperat
 `operator_id` 只用于可见性、不出现在响应里，`created_at` 是字符串原样返回（Node 写的是「刚刚」这类文案）。
 入口同为 `handler/dashboard.go` → `service/import_export.go` → `repository/import_export.go`。
 
-### 登录锁定与兼容层
+### 登录锁定、写端点幂等与兼容层
 
 - **登录失败锁定**：同一邮箱连续失败达到 5 次后，下一次尝试返回 `429`，期间不再比对密码；
   登录成功清零。语义是「已记满 N 次之后的下一次拦截」，所以前 5 次如实返回 401，第 6 次才 429。
   清零失败（缓存删除报错）不把登录翻成 500——令牌已经签出——但会重试一次并打一条 warn。
+- **写端点幂等重放**：所有需登录的写端点支持 `Idempotency-Key` 头。键按「用户 + 方法 +
+  路径 + 客户端键」判重，TTL（`http.idempotency_ttl`，默认 24h，0 = 整个功能关闭）内重放
+  回放首次响应且不执行；并发重放 409「相同幂等键的请求正在处理中，请稍后重试」，键超长 400。
+  实现在 `internal/server/middleware/idempotency.go`，挂在 Auth 之后，缓存故障 fail-open。
+  与端点业务幂等（待办 `triggerKey`）相互独立：头里的键语义永远是「同一次 HTTP 操作」。
 - **首屏 `refreshAll` 必须全 200**：前端以无 `catch` 的 `Promise.all` 拉一批端点，任一失败
   整页断掉。兼容端点都需登录（未登录 401 让前端回登录页），登录后返回合法空结构。
 
@@ -855,6 +860,7 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 |---|---|---|
 | `http.addr` | `:8080` | 监听地址；消费方连的就是这个端口 |
 | `http.cors_origins` | 本地 `5173` 两个来源 | 跨域白名单；**生产必须非空**，空名单的语义是允许任意来源，`Validate` 会拒绝启动 |
+| `http.idempotency_ttl` | `24`（小时） | 写端点幂等结果的保留时长；`0` 关闭幂等中间件（带键也照常执行）。见第 1 节「写端点幂等重放」 |
 | `database.auto_migrate` | `true` | 启动即同步表结构；连接既有库必须为 false（结构由既有系统维护） |
 | `database.driver` | `sqlite` | 也可 `postgres` / `mysql`，字段名一致 |
 | `cache.driver` | `memory`（落盘 `data/cache.snapshot`） | 也可 `redis`；`fallback_to_memory` 生产应为 false |

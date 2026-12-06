@@ -83,6 +83,10 @@ type HTTP struct {
 	CORSOrigins []string `yaml:"cors_origins"`
 	// ShutdownTimeout 是优雅退出的等待秒数。
 	ShutdownTimeout int `yaml:"shutdown_timeout"`
+	// IdempotencyTTL 是幂等结果的保留时长（小时），默认 24。
+	// 带幂等键的写请求在 TTL 内重放会拿到第一次的响应；0 表示关闭幂等
+	// 中间件（带键也照常执行，不校验键格式）。
+	IdempotencyTTL int `yaml:"idempotency_ttl"`
 }
 
 // Database 描述数据库连接。
@@ -238,6 +242,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.HTTP.ShutdownTimeout == 0 {
 		c.HTTP.ShutdownTimeout = 10
+	}
+	if c.HTTP.IdempotencyTTL == 0 {
+		c.HTTP.IdempotencyTTL = 24
 	}
 	c.HTTP.CORSOrigins = normalizeList(c.HTTP.CORSOrigins)
 

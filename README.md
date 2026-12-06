@@ -182,6 +182,7 @@ task -d apps/server run
 `apps/server/.env`（不存在则跳过，它也不覆盖进程里已有的变量），再由 viper 读配置文件，
 环境变量逐项覆盖。变量名由 yaml 路径推导（不需要登记）：层级与键名统一换下划线、全大写、
 无前缀，`app` 段自然带出 `APP_`——`http.addr` → `HTTP_ADDR`、`database.dsn` → `DATABASE_DSN`、
+`http.idempotency_ttl` → `HTTP_IDEMPOTENCY_TTL`、
 `cache.memory.save_interval` → `CACHE_MEMORY_SAVE_INTERVAL`、`app.env` → `APP_ENV`。
 
 配置结构体里的每个叶子字段都能覆盖，不必先在 yaml 里写出来；列表用逗号分隔，空值视为未设置，

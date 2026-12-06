@@ -267,9 +267,10 @@ func New(cfg *config.Config, version string) (*App, error) {
 	websiteOpportunitySvc := service.NewWebsiteOpportunityService(websiteOpportunityRepo)
 
 	// ---- HTTP 层 ----
-	// 缓存同时交给 HTTP 层做限流计数：登录接口按 IP 分桶，计数与会话共享同一套存储，
+	// 缓存同时交给 HTTP 层做限流计数与幂等重放缓存：登录接口按 IP 分桶、
+	// 带幂等键的写请求按用户隔离，计数与会话共享同一套存储，
 	// 切 redis 之后多实例也共用一份。
-	httpServer := server.New(cfg, log, authSvc, c, server.Handlers{
+	httpServer := server.New(cfg, log, authSvc, c, c, server.Handlers{
 		Auth:               handler.NewAuthHandler(authSvc, userSvc, cfg),
 		User:               handler.NewUserHandler(userSvc),
 		Iam:                handler.NewIamHandler(iamSvc),

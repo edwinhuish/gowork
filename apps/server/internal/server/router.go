@@ -18,6 +18,7 @@ import (
 
 	"example.com/app/internal/config"
 	"example.com/app/internal/handler"
+	"example.com/app/internal/infra/cache"
 	"example.com/app/internal/pkg/response"
 	"example.com/app/internal/server/middleware"
 	"example.com/app/internal/service"
@@ -97,11 +98,11 @@ func (s *Server) Handler() http.Handler { return s.handler }
 // version 只用于文档里的版本号，与二进制自己的 -version 同源。
 func New(
 	cfg *config.Config, log *slog.Logger, auth service.AuthService,
-	limiter middleware.Limiter, h Handlers, version string,
+	limiter middleware.Limiter, cache cache.Cache, h Handlers, version string,
 ) *Server {
 	fg := newFuegoServer(cfg, log, version)
 
-	registerRoutes(fg, log, h, auth, limiter)
+	registerRoutes(fg, log, h, auth, limiter, cache, cfg)
 
 	// 文档路由最后注册：它自己也是两条路由，先注册会让它们排在业务路由之前，
 	// 出问题时不容易判断「文档是不是把业务路由盖住了」。
@@ -218,7 +219,7 @@ func docsEnabled(cfg *config.Config) bool {
 // 两者都靠这一处集中表达，而不是散在 handler 里。
 func registerRoutes(
 	s *fuego.Server, log *slog.Logger, h Handlers, auth service.AuthService,
-	limiter middleware.Limiter,
+	limiter middleware.Limiter, cache cache.Cache, cfg *config.Config,
 ) {
 	// 需要登录的路由统一带：鉴权中间件、文档里的 security、以及最常见的失败码。
 	// 加同类接口时复用 secured，别自己拼 OptionMiddleware —— 漏挂不会报错。
@@ -229,6 +230,18 @@ func registerRoutes(
 		},
 		errorResponses(http.StatusBadRequest, http.StatusUnauthorized,
 			http.StatusInternalServerError, http.StatusGatewayTimeout),
+	)
+
+	// 幂等重放保护（TODO B6）：挂在 Auth 之后——幂等键按用户隔离，没有身份
+	// 就没有隔离。客户端带 Idempotency-Key 的写请求在 TTL 内重放时拿到
+	// 第一次的响应，不再重复执行；不带键的请求原样穿过，行为不变。
+	// 409 是并发重放（同键请求还在处理中），400 是键本身超长。
+	secured = slices.Concat(secured,
+		[]fuego.RouteOption{
+			fuego.OptionMiddleware(middleware.Idempotency(log, cache,
+				time.Duration(cfg.HTTP.IdempotencyTTL)*time.Hour)),
+		},
+		errorResponses(http.StatusConflict),
 	)
 
 	fuego.Get(s, "/healthz", handler.Health,
