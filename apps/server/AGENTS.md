@@ -190,6 +190,20 @@ quantity=Σitems、unitPrice=单条时取该条单价否则 0、amount 有 items
 customerId/amount/currency/nextAction/nextActionAt，有变化才建 `type=updated` 事件（三段文案 join「；」）；
 响应 `{deal}`。写路径包事务；入口 `handler/deal.go` → `service/deal.go`（写方法）→ `repository/deal.go`。
 
+**商机阶段流转与丢单已接真实写入**：`PATCH /api/deals/:id/stage` 与 `POST /api/deals/:id/lost`。
+stage：校验顺序 404→客户可写→400 已归档→目标为丢单 400→distance==0 400「请选择不同的目标阶段」→
+distance>1 且（无 override 权限或缺 transitionReason）400「默认只能相邻推进…」→ 回退且缺 reason 400 →
+index≥2 缺 expectedCloseAt 400 → 成交缺 wonReason 400「确认成交必须填写客户确认依据」。
+距离口径：活跃序 `询盘,已联系,已报价,样品,谈判,成交`，**样品→成交隔一档（先过谈判）**；
+override：IAM 快照 scope 含 `org_subtree|tenant` → 有；无快照 → admin/manager 有；其余无。
+更新：stage/stageChangedAt/nextAction(+At)、expectedCloseAt 仅非空覆盖、index≥2 → amountType=quoted、
+成交 → amountType=won/closedAt=now/wonReason；**成交副作用（反馈回写/自动订单）拆批次 F，本提交完成客户
+lifecycle=won/wonAt/wonByDealId 同步**。响应 `{deal, customer}`——不论是否成交都带完整派生视图 customer。
+事件 type 按阶段映射 quote/sample/negotiation/won/stage，content=result+变更原因+成交依据。
+lost：404 → 400 已归档 → 400 已成交；**已丢单可重复丢单**；不校验客户可写。更新 stage=丢单/
+stageChangedAt/closedAt/lostReasonCategory/lostReason/revisitAt（空→不动）、nextAction 按 revisitAt 二选一、
+nextActionAt=revisitAt；事件 `type=lost`、`content=分类：原因[；计划 X 复访]`；响应 `{deal}`。
+
 **待办列表也已接真实查询**：`GET /api/todos` → `{todos:[...]}`。待办是**个人数据**，可见性用
 `canSeePersonalData`（`todo.ownerId == 当前用户 id`），**不看角色、不看团队**——管理员也只看自己的；
 平台身份返回空列表。排序 `done ASC, created_at DESC`。`status` 空兜底 `"pending"`；`dueAt` 是字符串

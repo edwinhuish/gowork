@@ -394,6 +394,15 @@ func registerRoutes(
 		slices.Concat(doc("updateDeal", "编辑商机", "deal"),
 			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
 	)
+	// 阶段流转与丢单（契约 6b.3）。
+	fuego.Patch(s, "/api/deals/{id}/stage", h.Deal.Stage,
+		slices.Concat(doc("advanceDealStage", "推进商机阶段", "deal"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/deals/{id}/lost", h.Deal.Lost,
+		slices.Concat(doc("loseDeal", "标记丢单", "deal"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
 
 	// 待办列表已接上真实查询：只返回本人待办（canSeePersonalData）。
 	fuego.Get(s, "/api/todos", h.Todo.List,

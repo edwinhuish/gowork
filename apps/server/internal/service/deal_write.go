@@ -13,6 +13,7 @@ import (
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
 	"example.com/app/internal/pkg/errs"
+	"example.com/app/internal/pkg/role"
 	"example.com/app/internal/server/ctxs"
 )
 
@@ -410,4 +411,308 @@ func dealUpdateChanges(deal *model.Deal, customerCompany string,
 // Go 的 strconv.FormatFloat(f, 'g', -1, 64) 与之同形。
 func formatMoney(v float64) string {
 	return strconv.FormatFloat(v, 'g', -1, 64)
+}
+
+// ---- 阶段流转（PATCH /:id/stage）与丢单（POST /:id/lost） ----
+
+// dealActiveStages 是前 6 个活跃阶段（Node 的 dealStages.slice(0, 6)）；
+// 「成交」「丢单」是终态，不在推进序列里。
+var dealActiveStages = [6]string{"询盘", "已联系", "已报价", "样品", "谈判", "成交"}
+
+// dealStageIndex 返回活跃阶段下标，不在前 6 个里返回 -1。
+func dealStageIndex(stage string) int {
+	for i, s := range dealActiveStages {
+		if s == stage {
+			return i
+		}
+	}
+	return -1
+}
+
+// dealEventTypeForStage 对齐 Node deals.ts:83-89 的阶段事件类型。
+func dealEventTypeForStage(stage string) string {
+	switch stage {
+	case "已报价":
+		return "quote"
+	case "样品":
+		return "sample"
+	case "谈判":
+		return "negotiation"
+	case "成交":
+		return "won"
+	default:
+		return "stage"
+	}
+}
+
+// dealHasStageOverride 复刻 hasIamScope(user, "deal.stage.override", ["org_subtree","tenant"])
+// （auth.ts:256-267 + iam-foundation.ts）：
+//   - 带 IAM 快照：看快照里该权限的 scope 是否含 org_subtree/tenant；
+//   - 带了快照但没有该权限、或 super_admin 无快照 → false（收紧）；
+//   - legacy：admin 全放行；manager 因 deal.stage.override 在 managerExtraPermissions
+//     里（scopeModes=[org_subtree,tenant]）得到 org_subtree → 放行；sales 不在两个集合里 → 拒绝。
+func dealHasStageOverride(actor *ctxs.Principal) bool {
+	if actor == nil || actor.User == nil {
+		return false
+	}
+	if actor.HasIamPermissions() {
+		scopes := actor.User.IamPermissions["deal.stage.override"]
+		for _, s := range scopes {
+			if s == "org_subtree" || s == "tenant" {
+				return true
+			}
+		}
+		return false
+	}
+	switch actor.Role {
+	case role.Admin:
+		return true
+	case role.Manager:
+		return true
+	default:
+		return false
+	}
+}
+
+// Stage 推进商机阶段（Node deals.ts:345-448）。校验顺序：
+// 404 → 客户可写 → 400 已归档 → 400 终态/丢单 → 400 同阶段 →
+// 跨阶段需 override+原因 → 回退需原因 → 报价起需预计成交日期 → 成交需依据。
+// 成交时同步客户（lifecycle/wonAt/wonByDealId）并落 won 事件。
+// Node 的 recordAcquisitionOutcomeFeedback / ensureOrderForWonDeal 拆 F 不实现。
+func (s *dealService) Stage(ctx context.Context, actor *ctxs.Principal, id string, req dto.DealStageRequest) (*dto.DealStageResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+
+	var out *dto.DealStageResponse
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		deal, err := s.deals.GetByID(ctx, id)
+		if err != nil {
+			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
+		}
+		if !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
+		}
+		if err := s.ensureDealCustomerWritable(ctx, actor, deal.CustomerID); err != nil {
+			return err
+		}
+		if deal.ArchivedAt != nil {
+			return errs.BadRequest("已归档商机不能推进阶段")
+		}
+		if deal.Stage == "成交" || deal.Stage == "丢单" || req.Stage == "丢单" {
+			return errs.BadRequest("关闭商机不能继续推进；丢单请使用丢单复盘")
+		}
+
+		fromIndex := dealStageIndex(deal.Stage)
+		toIndex := dealStageIndex(req.Stage)
+		distance := toIndex - fromIndex
+		canOverride := dealHasStageOverride(actor)
+		if distance == 0 {
+			return errs.BadRequest("请选择不同的目标阶段")
+		}
+		if absInt(distance) > 1 && (!canOverride || strings.TrimSpace(req.TransitionReason) == "") {
+			return errs.BadRequest("默认只能相邻推进；具备跨阶段权限的人员跳阶段必须填写原因")
+		}
+		if distance < 0 && strings.TrimSpace(req.TransitionReason) == "" {
+			return errs.BadRequest("阶段回退必须填写原因")
+		}
+		if toIndex >= 2 && strings.TrimSpace(req.ExpectedCloseAt) == "" {
+			return errs.BadRequest("进入已报价及后续阶段必须填写预计成交日期")
+		}
+		if req.Stage == "成交" && strings.TrimSpace(req.WonReason) == "" {
+			return errs.BadRequest("确认成交必须填写客户确认依据")
+		}
+
+		fromStage := deal.Stage
+		now := time.Now().UTC()
+		deal.Stage = req.Stage
+		deal.StageChangedAt = &now
+		deal.NextAction = req.NextAction
+		deal.NextActionAt = req.NextActionAt
+		if strings.TrimSpace(req.ExpectedCloseAt) != "" {
+			deal.ExpectedCloseAt = req.ExpectedCloseAt
+		}
+		if toIndex >= 2 {
+			deal.AmountType = "quoted"
+		}
+		isWon := req.Stage == "成交"
+		if isWon {
+			deal.AmountType = "won"
+			deal.ClosedAt = &now
+			deal.WonReason = req.WonReason
+		}
+		if err := s.deals.Update(ctx, deal); err != nil {
+			return err
+		}
+
+		content := req.Result
+		if reason := strings.TrimSpace(req.TransitionReason); reason != "" {
+			content += fmt.Sprintf("；变更原因：%s", reason)
+		}
+		if won := strings.TrimSpace(req.WonReason); won != "" {
+			content += fmt.Sprintf("；成交依据：%s", won)
+		}
+		if err := s.deals.CreateEvent(ctx, &model.DealEvent{
+			ID:           fmt.Sprintf("de_%d_%s", now.UnixMilli(), randomSuffix6()),
+			DealID:       deal.ID,
+			Type:         dealEventTypeForStage(req.Stage),
+			Content:      content,
+			OperatorID:   actor.UserID,
+			FromStage:    ptrS(fromStage),
+			ToStage:      ptrS(req.Stage),
+			NextAction:   ptrS(deal.NextAction),
+			NextActionAt: ptrS(deal.NextActionAt),
+			CreatedAt:    now,
+		}); err != nil {
+			return err
+		}
+
+		// 成交同步客户：lifecycle=won、wonAt/wonByDealId 只在为空时补（Node ||=）。
+		// Node 缺客户时静默跳过（if customer），这里同样不报错。
+		var customerView *dto.CustomerResponse
+		if customer, err := s.dealCustomerByTeam(ctx, deal.CustomerID, deal.TeamID); err == nil && customer != nil {
+			if isWon {
+				customer.Lifecycle = "won"
+				if customer.WonAt == nil {
+					customer.WonAt = &now
+				}
+				if customer.WonByDealID == "" {
+					customer.WonByDealID = deal.ID
+				}
+				if err := s.customers.Update(ctx, customer); err != nil {
+					return err
+				}
+			}
+		}
+		// 响应里的 customer 是完整派生视图（Node customerWithPipeline），缺客户时为 null。
+		if customer, err := s.dealCustomerByTeam(ctx, deal.CustomerID, deal.TeamID); err == nil && customer != nil {
+			view, err := s.buildCustomerView(ctx, customer)
+			if err != nil {
+				return err
+			}
+			customerView = view
+		}
+
+		out = &dto.DealStageResponse{Deal: dealToResponse(deal), Customer: customerView}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Lost 标记丢单（Node deals.ts:630-681）。丢单不需要 override，也不动客户。
+// recordAcquisitionOutcomeFeedback 拆 F 不实现。
+func (s *dealService) Lost(ctx context.Context, actor *ctxs.Principal, id string, req dto.DealLostRequest) (*dto.DealLostResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+
+	var out *dto.DealLostResponse
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		deal, err := s.deals.GetByID(ctx, id)
+		if err != nil {
+			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
+		}
+		if !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
+		}
+		if deal.ArchivedAt != nil {
+			return errs.BadRequest("已归档商机不能重复丢单")
+		}
+		if deal.Stage == "成交" {
+			return errs.BadRequest("成交商机请归档，不能标记丢单")
+		}
+
+		fromStage := deal.Stage
+		now := time.Now().UTC()
+		revisit := strings.TrimSpace(req.RevisitAt)
+		deal.Stage = "丢单"
+		deal.StageChangedAt = &now
+		deal.ClosedAt = &now
+		deal.LostReasonCategory = req.Category
+		deal.LostReason = req.Reason
+		deal.RevisitAt = revisit
+		if revisit != "" {
+			deal.NextAction = "按复访日期重新评估需求"
+			deal.NextActionAt = revisit
+		} else {
+			deal.NextAction = "完成丢单复盘"
+			deal.NextActionAt = ""
+		}
+		if err := s.deals.Update(ctx, deal); err != nil {
+			return err
+		}
+
+		content := fmt.Sprintf("%s：%s", req.Category, req.Reason)
+		if revisit != "" {
+			content += fmt.Sprintf("；计划 %s 复访", revisit)
+		}
+		if err := s.deals.CreateEvent(ctx, &model.DealEvent{
+			ID:           fmt.Sprintf("de_%d_%s", now.UnixMilli(), randomSuffix6()),
+			DealID:       deal.ID,
+			Type:         "lost",
+			Content:      content,
+			OperatorID:   actor.UserID,
+			FromStage:    ptrS(fromStage),
+			ToStage:      ptrS("丢单"),
+			NextAction:   ptrS(deal.NextAction),
+			NextActionAt: ptrS(deal.NextActionAt),
+			CreatedAt:    now,
+		}); err != nil {
+			return err
+		}
+
+		out = &dto.DealLostResponse{Deal: dealToResponse(deal)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// dealCustomerByTeam 按 id+team 双条件取客户（对齐 Node 的 find 条件），查不到返回 nil。
+func (s *dealService) dealCustomerByTeam(ctx context.Context, id, teamID string) (*model.Customer, error) {
+	customer, err := s.customers.GetByID(ctx, id)
+	if err != nil || customer.TeamID != teamID {
+		return nil, fmt.Errorf("客户不存在")
+	}
+	return customer, nil
+}
+
+// buildCustomerView 组装单个客户的完整派生视图（Node customerWithPipeline 的等价物）。
+func (s *dealService) buildCustomerView(ctx context.Context, customer *model.Customer) (*dto.CustomerResponse, error) {
+	activities, err := s.customers.ActivitiesByCustomer(ctx, []string{customer.ID})
+	if err != nil {
+		return nil, err
+	}
+	deals, err := s.customers.DealsByCustomer(ctx, []string{customer.ID})
+	if err != nil {
+		return nil, err
+	}
+	bindings, err := s.customers.WhatsAppBindingsByCustomer(ctx, []string{customer.ID})
+	if err != nil {
+		return nil, err
+	}
+	suggestions, err := s.customers.PendingSuggestionsByCustomer(ctx, []string{customer.ID})
+	if err != nil {
+		return nil, err
+	}
+	users, err := s.users.ListByIDs(ctx, ownerIDsOf([]model.Customer{*customer}, activities))
+	if err != nil {
+		return nil, fmt.Errorf("查询相关账号: %w", err)
+	}
+	rel := NewCustomerRelations(users, activities, deals, bindings, suggestions)
+	views := BuildCustomerViews([]model.Customer{*customer}, rel)
+	return ptr(customerResponse(&views[0])), nil
+}
+
+// absInt 小工具：阶段距离取绝对值。
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }

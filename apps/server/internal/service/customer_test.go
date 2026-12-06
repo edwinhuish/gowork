@@ -64,6 +64,14 @@ func (f *fakeCustomerRepo) ListByOwner(_ context.Context, _, _ string) ([]model.
 func (f *fakeCustomerRepo) Update(_ context.Context, c *model.Customer) error {
 	cp := *c
 	f.updated = &cp
+	// 同步回 byTeam，让后续 GetByID / 视图组装读到最新状态（对齐真实仓储语义）。
+	for team := range f.byTeam {
+		for i := range f.byTeam[team] {
+			if f.byTeam[team][i].ID == c.ID {
+				f.byTeam[team][i] = cp
+			}
+		}
+	}
 	return nil
 }
 

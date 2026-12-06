@@ -418,3 +418,230 @@ func TestDealUpdateNoChangeNoEvent(t *testing.T) {
 		t.Errorf("无变化也建了事件：事件数 = %d, want %d", len(deals.events), eventsBefore)
 	}
 }
+
+// ---- 阶段流转与丢单（批次②）----
+
+func dealStageReq(stage string) dto.DealStageRequest {
+	return dto.DealStageRequest{
+		Stage:           stage,
+		Result:          "客户确认了方案",
+		NextAction:      "寄样品",
+		NextActionAt:    "2026-12-10",
+		ExpectedCloseAt: "2027-01-15",
+	}
+}
+
+// TestDealStageHappy：相邻推进 + 事件 from/to stage。
+func TestDealStageHappy(t *testing.T) {
+	svc, deals, _, _ := newDealWriteFixture()
+	out, _ := svc.Create(context.Background(), dealActor("team-a"), dealCreateReq())
+	id := out.Deal.ID
+
+	got, err := svc.Stage(context.Background(), dealActor("team-a"), id, dealStageReq("已联系"))
+	if err != nil {
+		t.Fatalf("Stage: %v", err)
+	}
+	if got.Deal.Stage != "已联系" || got.Deal.AmountType != "estimate" {
+		t.Errorf("stage/amountType = %s/%s", got.Deal.Stage, got.Deal.AmountType)
+	}
+	if got.Customer == nil || got.Customer.ID != "c-mine" {
+		t.Errorf("stage 成功响应应带 customer 视图（Node 总是返回），got %+v", got.Customer)
+	}
+	ev := deals.events[len(deals.events)-1]
+	if ev.Type != "stage" || ev.FromStage == nil || *ev.FromStage != "询盘" ||
+		ev.ToStage == nil || *ev.ToStage != "已联系" {
+		t.Errorf("stage 事件 = %+v", ev)
+	}
+}
+
+// TestDealStageValidation：各 400 分支。
+func TestDealStageValidation(t *testing.T) {
+	svc, _, _, _ := newDealWriteFixture()
+	out, _ := svc.Create(context.Background(), dealActor("team-a"), dealCreateReq())
+	id := out.Deal.ID
+
+	cases := []struct {
+		name string
+		req  dto.DealStageRequest
+		msg  string
+	}{
+		{"同阶段", dealStageReq("询盘"), "请选择不同的目标阶段"},
+		{"丢单走stage", dealStageReq("丢单"), "丢单请使用丢单复盘"},
+		{"跨阶段无权限", dealStageReq("谈判"), "具备跨阶段权限"},
+	}
+	for _, tc := range cases {
+		_, err := svc.Stage(context.Background(), dealActor("team-a"), id, tc.req)
+		var badReq *errs.Error
+		if !errors.As(err, &badReq) || badReq.Status != 400 || !strings.Contains(badReq.Msg, tc.msg) {
+			t.Errorf("%s: err = %v, want 400 %s", tc.name, err, tc.msg)
+		}
+	}
+
+	// 先推进到已联系，再测「已报价缺日期」（询盘→已报价是跨阶段，会先撞跨阶段校验）。
+	if _, err := svc.Stage(context.Background(), dealActor("team-a"), id, dealStageReq("已联系")); err != nil {
+		t.Fatalf("Stage 已联系: %v", err)
+	}
+	req := dealStageReq("已报价")
+	req.ExpectedCloseAt = ""
+	_, err := svc.Stage(context.Background(), dealActor("team-a"), id, req)
+	var badReq *errs.Error
+	if !errors.As(err, &badReq) || !strings.Contains(badReq.Msg, "预计成交日期") {
+		t.Errorf("已报价缺日期: err = %v", err)
+	}
+
+	// 成交缺依据 → 400（先补日期推到已报价、样品、谈判——成交与样品隔一档，必须相邻）。
+	req = dealStageReq("已报价")
+	if _, err := svc.Stage(context.Background(), dealActor("team-a"), id, req); err != nil {
+		t.Fatalf("Stage 已报价: %v", err)
+	}
+	req = dealStageReq("样品")
+	if _, err := svc.Stage(context.Background(), dealActor("team-a"), id, req); err != nil {
+		t.Fatalf("Stage 样品: %v", err)
+	}
+	req = dealStageReq("谈判")
+	if _, err := svc.Stage(context.Background(), dealActor("team-a"), id, req); err != nil {
+		t.Fatalf("Stage 谈判: %v", err)
+	}
+	req = dealStageReq("成交")
+	req.WonReason = ""
+	_, err = svc.Stage(context.Background(), dealActor("team-a"), id, req)
+	if !errors.As(err, &badReq) || !strings.Contains(badReq.Msg, "客户确认依据") {
+		t.Errorf("成交缺依据: err = %v", err)
+	}
+
+	// 跨阶段带权限+原因 → 通过（manager 有 override）。另起一条：询盘→样品（距离 2）。
+	// 此刻 deal 已到谈判，没有更远的活动阶段可跳，所以 override 用第二条验证。
+	out2, err := svc.Create(context.Background(), dealActor("team-a"), dealCreateReq())
+	if err != nil {
+		t.Fatalf("Create 第二条: %v", err)
+	}
+	mgr := dealActor("team-a")
+	mgr.Role = "manager"
+	mgr.User.Role = "manager"
+	jump := dealStageReq("样品")
+	jump.TransitionReason = "客户直接给了年单意向"
+	got, err := svc.Stage(context.Background(), mgr, out2.Deal.ID, jump)
+	if err != nil {
+		t.Fatalf("manager 跨阶段: %v", err)
+	}
+	if got.Deal.Stage != "样品" || got.Deal.AmountType != "quoted" {
+		t.Errorf("stage/amountType = %s/%s", got.Deal.Stage, got.Deal.AmountType)
+	}
+}
+
+// TestDealStageWon：成交分支——amountType/closedAt/wonReason、事件 won、客户同步 + customer 视图。
+func TestDealStageWon(t *testing.T) {
+	svc, deals, customers, _ := newDealWriteFixture()
+	out, _ := svc.Create(context.Background(), dealActor("team-a"), dealCreateReq())
+	id := out.Deal.ID
+	actor := dealActor("team-a")
+
+	req := dealStageReq("已联系")
+	if _, err := svc.Stage(context.Background(), actor, id, req); err != nil {
+		t.Fatalf("Stage 已联系: %v", err)
+	}
+	req = dealStageReq("已报价") // 相邻（1 步），补预计成交日期
+	if _, err := svc.Stage(context.Background(), actor, id, req); err != nil {
+		t.Fatalf("Stage 报价: %v", err)
+	}
+	req = dealStageReq("样品")
+	if _, err := svc.Stage(context.Background(), actor, id, req); err != nil {
+		t.Fatalf("Stage 样品: %v", err)
+	}
+	req = dealStageReq("谈判") // 样品(3)→成交(5) 隔一档，Node 也要求相邻，先过谈判。
+	if _, err := svc.Stage(context.Background(), actor, id, req); err != nil {
+		t.Fatalf("Stage 谈判: %v", err)
+	}
+	req = dealStageReq("成交")
+	req.WonReason = "客户微信确认"
+	got, err := svc.Stage(context.Background(), actor, id, req)
+	if err != nil {
+		t.Fatalf("Stage 成交: %v", err)
+	}
+	if got.Deal.AmountType != "won" || got.Deal.ClosedAt == nil || got.Deal.WonReason == nil ||
+		*got.Deal.WonReason != "客户微信确认" {
+		t.Errorf("成交 deal = %+v", got.Deal)
+	}
+	if got.Customer == nil || got.Customer.LifecycleStatus != "won" || got.Customer.WonByDealID != id {
+		t.Errorf("成交 customer = %+v", got.Customer)
+	}
+	ev := deals.events[len(deals.events)-1]
+	if ev.Type != "won" || !strings.Contains(ev.Content, "成交依据：客户微信确认") {
+		t.Errorf("won 事件 = %+v", ev)
+	}
+	// 客户落库同步：updated.customer 被改过。
+	if customers.updated == nil || customers.updated.Lifecycle != "won" ||
+		customers.updated.WonAt == nil || customers.updated.WonByDealID != id {
+		t.Errorf("客户落库 = %+v", customers.updated)
+	}
+	// 成交后再推进 → 400。
+	_, err = svc.Stage(context.Background(), dealActor("team-a"), id, dealStageReq("谈判"))
+	var badReq *errs.Error
+	if !errors.As(err, &badReq) || !strings.Contains(badReq.Msg, "丢单复盘") {
+		t.Errorf("成交后再推进: err = %v", err)
+	}
+}
+
+// TestDealLost：丢单全流程。
+func TestDealLost(t *testing.T) {
+	svc, deals, _, _ := newDealWriteFixture()
+	out, _ := svc.Create(context.Background(), dealActor("team-a"), dealCreateReq())
+	id := out.Deal.ID
+
+	got, err := svc.Lost(context.Background(), dealActor("team-a"), id, dto.DealLostRequest{
+		Category:  "价格不符",
+		Reason:    "客户选择了低价竞品",
+		RevisitAt: "2027-02-01",
+	})
+	if err != nil {
+		t.Fatalf("Lost: %v", err)
+	}
+	d := got.Deal
+	if d.Stage != "丢单" || d.AmountType != "estimate" || d.ClosedAt == nil {
+		t.Errorf("丢单 deal = %+v", d)
+	}
+	if d.LostReasonCategory == nil || *d.LostReasonCategory != "价格不符" ||
+		d.LostReason == nil || *d.LostReason != "客户选择了低价竞品" ||
+		d.RevisitAt == nil || *d.RevisitAt != "2027-02-01" {
+		t.Errorf("丢单字段 = %+v", d)
+	}
+	if d.NextAction != "按复访日期重新评估需求" || d.NextActionAt != "2027-02-01" {
+		t.Errorf("下一动作 = %s/%s", d.NextAction, d.NextActionAt)
+	}
+	ev := deals.events[len(deals.events)-1]
+	if ev.Type != "lost" || !strings.Contains(ev.Content, "价格不符：客户选择了低价竞品") ||
+		!strings.Contains(ev.Content, "计划 2027-02-01 复访") {
+		t.Errorf("lost 事件 = %+v", ev)
+	}
+
+	// 已丢单可重复丢单（Node 不拦），文案按新输入覆盖。
+	got2, err := svc.Lost(context.Background(), dealActor("team-a"), id, dto.DealLostRequest{
+		Category: "需求消失",
+		Reason:   "客户项目取消",
+	})
+	if err != nil {
+		t.Fatalf("重复丢单: %v", err)
+	}
+	if got2.Deal.LostReasonCategory == nil || *got2.Deal.LostReasonCategory != "需求消失" {
+		t.Errorf("重复丢单字段 = %+v", got2.Deal)
+	}
+	if got2.Deal.NextAction != "完成丢单复盘" || got2.Deal.NextActionAt != "" {
+		t.Errorf("无复访日期的下一动作 = %s/%s", got2.Deal.NextAction, got2.Deal.NextActionAt)
+	}
+}
+
+// TestDealLostGuards：404 与已归档 400。
+func TestDealLostGuards(t *testing.T) {
+	svc, _, _, _ := newDealWriteFixture()
+
+	_, err := svc.Lost(context.Background(), dealActor("team-a"), "d-none", dto.DealLostRequest{Category: "x", Reason: "y"})
+	var nf *errs.Error
+	if !errors.As(err, &nf) || nf.Status != 404 || nf.Msg != "商机不存在" {
+		t.Fatalf("err = %v, want 404", err)
+	}
+	_, err = svc.Lost(context.Background(), dealActor("team-a"), "d-archived", dto.DealLostRequest{Category: "x", Reason: "y"})
+	var badReq *errs.Error
+	if !errors.As(err, &badReq) || badReq.Status != 400 || !strings.Contains(badReq.Msg, "已归档商机不能重复丢单") {
+		t.Fatalf("err = %v, want 400", err)
+	}
+}

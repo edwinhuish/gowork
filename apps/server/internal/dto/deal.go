@@ -136,3 +136,34 @@ type DealCreateResponse struct {
 type DealUpdateResponse struct {
 	Deal DealResponse `json:"deal"`
 }
+
+// DealStageRequest 是 PATCH /api/deals/{id}/stage 的入参，对齐 Node（deals.ts:346-354）：
+// result/nextAction/nextActionAt 必填；expectedCloseAt/transitionReason/wonReason 缺省 ""。
+type DealStageRequest struct {
+	Stage            string `json:"stage" binding:"required,min=1"`
+	Result           string `json:"result" binding:"required,min=1,max=2000"`
+	NextAction       string `json:"nextAction" binding:"required,min=1,max=200"`
+	NextActionAt     string `json:"nextActionAt" binding:"required,min=1"`
+	ExpectedCloseAt  string `json:"expectedCloseAt"`
+	TransitionReason string `json:"transitionReason"`
+	WonReason        string `json:"wonReason"`
+}
+
+// DealStageResponse 是 PATCH /api/deals/{id}/stage 的响应体：{deal, customer}。
+// customer 是成交后带 pipeline 派生字段的客户视图；未取到（客户已被删）时为 null。
+type DealStageResponse struct {
+	Deal     DealResponse      `json:"deal"`
+	Customer *CustomerResponse `json:"customer"`
+}
+
+// DealLostRequest 是 POST /api/deals/{id}/lost 的入参（deals.ts:631-635）。
+type DealLostRequest struct {
+	Category  string `json:"category" binding:"required,min=1,max=80"`
+	Reason    string `json:"reason" binding:"required,min=1,max=2000"`
+	RevisitAt string `json:"revisitAt"`
+}
+
+// DealLostResponse 是 POST /api/deals/{id}/lost 的响应体。
+type DealLostResponse struct {
+	Deal DealResponse `json:"deal"`
+}

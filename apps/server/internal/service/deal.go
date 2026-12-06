@@ -29,6 +29,10 @@ type DealService interface {
 	Create(ctx context.Context, actor *ctxs.Principal, req dto.DealCreateRequest) (*dto.DealCreateResponse, error)
 	// Update 编辑商机（契约 6b.2）。
 	Update(ctx context.Context, actor *ctxs.Principal, id string, req dto.DealUpdateRequest) (*dto.DealUpdateResponse, error)
+	// Stage 推进商机阶段（契约 6b.3）。
+	Stage(ctx context.Context, actor *ctxs.Principal, id string, req dto.DealStageRequest) (*dto.DealStageResponse, error)
+	// Lost 标记丢单（契约 6b.3）。
+	Lost(ctx context.Context, actor *ctxs.Principal, id string, req dto.DealLostRequest) (*dto.DealLostResponse, error)
 }
 
 type dealService struct {

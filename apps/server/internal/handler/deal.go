@@ -66,3 +66,37 @@ func (h *DealHandler) Update(c fuego.ContextWithBody[dto.DealUpdateRequest]) (dt
 	}
 	return *result, nil
 }
+
+// Stage 处理 PATCH /api/deals/{id}/stage，返回 {deal, customer}。
+func (h *DealHandler) Stage(c fuego.ContextWithBody[dto.DealStageRequest]) (dto.DealStageResponse, error) {
+	p, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.DealStageResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.DealStageResponse{}, err
+	}
+	result, err := h.deals.Stage(c.Request().Context(), p, c.PathParam("id"), body)
+	if err != nil {
+		return dto.DealStageResponse{}, err
+	}
+	return *result, nil
+}
+
+// Lost 处理 POST /api/deals/{id}/lost，返回 {deal}。
+func (h *DealHandler) Lost(c fuego.ContextWithBody[dto.DealLostRequest]) (dto.DealLostResponse, error) {
+	p, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.DealLostResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.DealLostResponse{}, err
+	}
+	result, err := h.deals.Lost(c.Request().Context(), p, c.PathParam("id"), body)
+	if err != nil {
+		return dto.DealLostResponse{}, err
+	}
+	return *result, nil
+}
