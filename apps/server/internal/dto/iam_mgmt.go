@@ -126,3 +126,76 @@ type IamOrgUpdateRequest struct {
 	Status   *string `json:"status" binding:"omitempty,oneof=active disabled"`
 	Reason   *string `json:"reason" binding:"omitempty,max=500"`
 }
+
+// ---- 角色与权限（TODO C2） ----
+
+// RoleOverviewItem 是 GET /api/v1/roles 里 data 数组的元素。
+type RoleOverviewItem struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Code            string `json:"code"`
+	Description     string `json:"description"`
+	Source          string `json:"source"`
+	Status          string `json:"status"`
+	IsProtected     bool   `json:"isProtected"`
+	VersionNo       int64  `json:"versionNo"`
+	MemberCount     int64  `json:"memberCount"`
+	PermissionCount int64  `json:"permissionCount"`
+	ModuleCount     int64  `json:"moduleCount"`
+}
+
+// RolePermissionItem 是 GET /api/v1/roles 里 permissions 数组的元素。
+// grants / protectedScopes 的 key 是 roleId，value 是最高 scope 或 "none"。
+type RolePermissionItem struct {
+	Code              string            `json:"code"`
+	Module            string            `json:"module"`
+	Name              string            `json:"name"`
+	RiskLevel         string            `json:"riskLevel"`
+	ScopeModes        []string          `json:"scopeModes"`
+	IntroducedVersion string            `json:"introducedVersion"`
+	Grants            map[string]string `json:"grants"`
+	ProtectedScopes   map[string]string `json:"protectedScopes"`
+}
+
+// IamRoleOverviewResponse 是 GET /api/v1/roles 的响应体。
+type IamRoleOverviewResponse struct {
+	Data        []RoleOverviewItem   `json:"data"`
+	Permissions []RolePermissionItem `json:"permissions"`
+}
+
+// IamRoleCreateRequest 是 POST /api/v1/roles 的入参：name 必填，code 可选。
+type IamRoleCreateRequest struct {
+	Name        string  `json:"name" binding:"required,min=1,max=120"`
+	Code        *string `json:"code" binding:"omitempty,max=80"`
+	Description string  `json:"description" binding:"omitempty,max=500"`
+	Reason      string  `json:"reason" binding:"omitempty,max=500"`
+}
+
+// IamRoleUpdateRequest 是 PATCH /api/v1/roles/{id} 的入参：字段全部可选。
+type IamRoleUpdateRequest struct {
+	Name        *string `json:"name" binding:"omitempty,min=1,max=120"`
+	Description *string `json:"description" binding:"omitempty,max=500"`
+	Status      *string `json:"status" binding:"omitempty,oneof=draft active"`
+}
+
+// IamRoleCloneRequest 是 POST /api/v1/roles/{id}/clone 的入参。
+type IamRoleCloneRequest struct {
+	Name string  `json:"name" binding:"omitempty,min=1,max=120"`
+	Code *string `json:"code" binding:"omitempty,max=80"`
+}
+
+// IamRolePermissionEntry 是 PUT /api/v1/roles/{id}/permissions 里 bindings 数组的元素。
+type IamRolePermissionEntry struct {
+	PermissionCode string `json:"permissionCode" binding:"required,min=3,max=120"`
+	ScopeMode      string `json:"scopeMode" binding:"required,oneof=self org_unit org_subtree tenant public_pool"`
+}
+
+// IamRolePermissionsRequest 是 PUT /api/v1/roles/{id}/permissions 的入参。
+type IamRolePermissionsRequest struct {
+	Bindings []IamRolePermissionEntry `json:"bindings" binding:"omitempty,max=200,dive"`
+}
+
+// IamMemberRolesRequest 是 PUT /api/v1/members/{id}/role-assignments 的入参。
+type IamMemberRolesRequest struct {
+	RoleIDs []string `json:"roleIds" binding:"required,min=1,max=20,dive,min=1,max=64"`
+}

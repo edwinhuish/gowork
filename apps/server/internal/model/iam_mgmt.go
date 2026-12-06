@@ -55,28 +55,71 @@ type OrganizationMembership struct {
 func (OrganizationMembership) TableName() string { return "organization_memberships" }
 
 // Role 映射 roles 表：租户内角色。
+// is_protected 是系统预设角色（legacy_admin 等），不能停用、改权限要做基线校验。
 type Role struct {
-	ID        string    `gorm:"column:id;primaryKey" json:"id"`
-	TenantID  string    `gorm:"column:tenant_id;index" json:"tenantId"`
-	Code      string    `gorm:"column:code" json:"code"`
-	Name      string    `gorm:"column:name" json:"name"`
-	Status    string    `gorm:"column:status" json:"status"`
-	CreatedAt time.Time `gorm:"column:created_at" json:"createdAt"`
-	UpdatedAt time.Time `gorm:"column:updated_at" json:"updatedAt"`
+	ID          string    `gorm:"column:id;primaryKey" json:"id"`
+	TenantID    string    `gorm:"column:tenant_id;index" json:"tenantId"`
+	Code        string    `gorm:"column:code" json:"code"`
+	Name        string    `gorm:"column:name" json:"name"`
+	Description string    `gorm:"column:description" json:"description"`
+	Source      string    `gorm:"column:source" json:"source"`
+	Status      string    `gorm:"column:status" json:"status"`
+	IsProtected bool      `gorm:"column:is_protected" json:"isProtected"`
+	VersionNo   int64     `gorm:"column:version_no" json:"versionNo"`
+	CreatedBy   string    `gorm:"column:created_by" json:"createdBy"`
+	UpdatedBy   string    `gorm:"column:updated_by" json:"updatedBy"`
+	CreatedAt   time.Time `gorm:"column:created_at" json:"createdAt"`
+	UpdatedAt   time.Time `gorm:"column:updated_at" json:"updatedAt"`
 }
 
 func (Role) TableName() string { return "roles" }
 
+// Permission 映射 permissions 表：租户无关的权限目录（种子来自 iam-foundation.ts 的
+// IAM_PERMISSION_CATALOG，见 service 包的 iamPermissionSeedCatalog 与 bootstrap 的播种）。
+type Permission struct {
+	Code              string    `gorm:"column:code;primaryKey" json:"code"`
+	DomainName        string    `gorm:"column:domain_name" json:"domainName"`
+	ModuleName        string    `gorm:"column:module_name" json:"module"`
+	ResourceName      string    `gorm:"column:resource_name" json:"resourceName"`
+	ActionName        string    `gorm:"column:action_name" json:"actionName"`
+	Name              string    `gorm:"column:name" json:"name"`
+	Description       string    `gorm:"column:description" json:"description"`
+	RiskLevel         string    `gorm:"column:risk_level" json:"riskLevel"`
+	ScopeModesJSON    string    `gorm:"column:scope_modes_json" json:"scopeModes"`
+	Status            string    `gorm:"column:status" json:"status"`
+	IntroducedVersion string    `gorm:"column:introduced_version" json:"introducedVersion"`
+	UpdatedAt         time.Time `gorm:"column:updated_at" json:"updatedAt"`
+}
+
+func (Permission) TableName() string { return "permissions" }
+
+// RolePermissionBinding 映射 role_permission_bindings 表：角色 ↔ 权限码 + 作用域。
+// uk(tenant_id, role_id, permission_code, scope_mode) 与 Node 原库一致。
+type RolePermissionBinding struct {
+	ID              string    `gorm:"column:id;primaryKey" json:"id"`
+	TenantID        string    `gorm:"column:tenant_id;uniqueIndex:uk_rpb;index" json:"tenantId"`
+	RoleID          string    `gorm:"column:role_id;uniqueIndex:uk_rpb" json:"roleId"`
+	PermissionCode  string    `gorm:"column:permission_code;uniqueIndex:uk_rpb;index" json:"permissionCode"`
+	ScopeMode       string    `gorm:"column:scope_mode;uniqueIndex:uk_rpb" json:"scopeMode"`
+	ScopeConfigJSON *string   `gorm:"column:scope_config_json" json:"scopeConfigJson"`
+	CreatedBy       string    `gorm:"column:created_by" json:"createdBy"`
+	CreatedAt       time.Time `gorm:"column:created_at" json:"createdAt"`
+}
+
+func (RolePermissionBinding) TableName() string { return "role_permission_bindings" }
+
 // MemberRoleAssignment 映射 member_role_assignments 表：成员的角色分配。
+// uk(tenant_id, membership_id, role_id) 支撑 member.roles.replace 的 upsert 语义。
 type MemberRoleAssignment struct {
 	ID           string     `gorm:"column:id;primaryKey" json:"id"`
-	TenantID     string     `gorm:"column:tenant_id;index" json:"tenantId"`
-	MembershipID string     `gorm:"column:membership_id;index" json:"membershipId"`
-	RoleID       string     `gorm:"column:role_id" json:"roleId"`
+	TenantID     string     `gorm:"column:tenant_id;uniqueIndex:uk_mra;index" json:"tenantId"`
+	MembershipID string     `gorm:"column:membership_id;uniqueIndex:uk_mra;index" json:"membershipId"`
+	RoleID       string     `gorm:"column:role_id;uniqueIndex:uk_mra" json:"roleId"`
 	Status       string     `gorm:"column:status" json:"status"`
 	Reason       string     `gorm:"column:reason" json:"reason"`
 	GrantedBy    string     `gorm:"column:granted_by" json:"grantedBy"`
 	GrantedAt    time.Time  `gorm:"column:granted_at" json:"grantedAt"`
+	RevokedBy    string     `gorm:"column:revoked_by" json:"revokedBy"`
 	RevokedAt    *time.Time `gorm:"column:revoked_at" json:"revokedAt"`
 }
 

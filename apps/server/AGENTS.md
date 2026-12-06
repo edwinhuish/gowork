@@ -602,6 +602,23 @@ Node `publicAiConfig` 兜底（`protocol` 空回 `openai-compatible`、`temperat
 测试 `server/iam_mgmt_test.go`。与 Node 的登记差异：密码摘要 scrypt、权限门禁按角色简化、
 id 32 位 hex。
 
+### 角色与权限（IAM 管理端点）
+
+7 条端点与成员组织同域同门禁（admin/super_admin、tenantId 口径、mutation 通用响应）：
+`GET /api/v1/roles`（`{data, permissions}`，角色含 memberCount/permissionCount/moduleCount，
+permissions 来自 `permissions` 表含 grants/protectedScopes）、
+`POST /api/v1/roles`（code 缺省 slug+时间戳）、`PATCH /api/v1/roles/{id}`（draft|active，version_no+1）、
+`POST /api/v1/roles/{id}/clone`（复制权限绑定，404「源角色不存在」）、
+`POST /api/v1/roles/{id}/disable`（保护角色 400、有成员 409）、
+`PUT /api/v1/roles/{id}/permissions`（全量替换 ≤200 条；保护角色按 admin/manager/sales 模板基线校验，
+缺漏 400 文案含「不能取消或缩小」）、`PUT /api/v1/members/{id}/role-assignments`
+（roleIds 1–20 全量替换，旧绑定置 revoked 后 upsert active）。
+范围偏序在 `service/iam_mgmt.go`：`self < org_unit < org_subtree < tenant`，public_pool 只等自身；
+scopeRank 用于 grants 取最高范围。权限目录（108 条，含中文显示名/模块/风险级/范围 JSON）
+由 `service/iam_catalog.go` 的 `SeedIamPermissions` 在 AutoMigrate 后幂等播种，
+基线校验的文案权限名取自该目录。登记差异：assertDelegableBindings 委托校验简化
+（不做逐条快照求值的 403 分支）。测试 `server/iam_roles_test.go`。
+
 ### 登录锁定、写端点幂等与兼容层
 
 - **登录失败锁定**：同一邮箱连续失败达到 5 次后，下一次尝试返回 `429`，期间不再比对密码；

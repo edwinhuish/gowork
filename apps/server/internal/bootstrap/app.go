@@ -113,6 +113,8 @@ var models = []any{
 	&model.OrganizationMembership{},
 	&model.Role{},
 	&model.MemberRoleAssignment{},
+	&model.Permission{},
+	&model.RolePermissionBinding{},
 	&model.AuthorizationRevision{},
 	&model.AuthorizationAuditEvent{},
 	&model.PlatformOperator{},
@@ -279,6 +281,14 @@ func New(cfg *config.Config, version string) (*App, error) {
 
 	// 成员与组织（TODO C1）：成员/组织读写 + 授权版本 bump 与审计；密码摘要复用 authSvc。
 	iamMgmtRepo := repository.NewIamMgmtRepository(db)
+	// 权限目录播种（TODO C2）：AutoMigrate 库上补种子；既有库已有目录则跳过。
+	if cfg.Database.AutoMigrate {
+		if err := service.SeedIamPermissions(db); err != nil {
+			_ = database.Close(db)
+			_ = c.Close()
+			return nil, fmt.Errorf("播种权限目录: %w", err)
+		}
+	}
 	iamMgmtSvc := service.NewIamMgmtService(iamMgmtRepo, txs, authSvc)
 	iamMgmtHandler := handler.NewIamMgmtHandler(iamMgmtSvc)
 

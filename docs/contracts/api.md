@@ -1338,6 +1338,36 @@ shipped → delivered → completed`，各段（除 completed 外）均可转 `c
 `repository/iam_mgmt.go`、`model/iam_mgmt.go`、`dto/iam_mgmt.go`、
 `server/iam_mgmt_test.go`。
 
+## 6t. 角色与权限（IAM 管理端点，已接真实写入）
+
+前端「访问控制」页角色模块依赖的 7 条端点，门禁、tenantId 口径、mutation 通用响应
+（`{ok, data, auditId, authorizationRevision, requestId}` + bumpRevision + 审计事件）
+与第 6s 节完全一致。角色形状（GET 响应 `data[]`）：
+`{id, name, code, description, source, status, isProtected, versionNo, memberCount, permissionCount, moduleCount}`，
+`ORDER BY is_protected DESC, name`。GET 响应的 `permissions[]` 来自 `permissions` 表
+（status=active，`ORDER BY module_name, code`）：
+`{code, module, name, riskLevel, scopeModes[], introducedVersion, grants: {roleId: 最高范围|"none"}, protectedScopes: {roleId: 保护角色基线范围}}`。
+
+| 端点 | 语义 | 关键失败 |
+|---|---|---|
+| `GET /api/v1/roles` | `{data: Role[], permissions}` | 非 admin 403 |
+| `POST /api/v1/roles` | 创建（name 必填，code 缺省 `slug(name)-{时间戳}`） | — |
+| `PATCH /api/v1/roles/{id}` | 改名 / 描述 / status（draft\|active），version_no+1 | `404 {"message":"角色不存在"}` |
+| `POST /api/v1/roles/{id}/clone` | 克隆源角色与全部权限绑定，name 缺省「{源名} 副本」 | 源角色不存在 404「源角色不存在」 |
+| `POST /api/v1/roles/{id}/disable` | 停用 | 保护角色 400「系统保护角色不能停用」；仍有 active 成员 409「该角色仍有成员，请先完成成员角色转移」 |
+| `PUT /api/v1/roles/{id}/permissions` | 全量替换权限绑定（bindings ≤200）；保护角色按模板基线校验（admin/manager/sales 最低范围，缺漏 400 文案含「不能取消或缩小」） | 无效权限/范围 400 `权限范围无效：{code}` |
+| `PUT /api/v1/members/{id}/role-assignments` | 全量替换成员角色（roleIds 1–20，须 active 且属本租户），旧绑定置 revoked、重插 upsert active | 空列表 400「至少保留一个角色」；角色不属本租户 400「存在不属于当前公司的角色」；成员 404 |
+
+范围偏序（scopeCovers）：`self < org_unit < org_subtree < tenant`，`public_pool` 只等自身。
+与 Node 的登记差异同 6s 节（scrypt / 角色门禁简化 / 绑定 id 由 Go 侧 sha256 生成）；
+另登记：**assertDelegableBindings 委托校验简化**——三条替换端点不做「不能授予超出当前
+账号范围的权限」逐条快照求值（403 分支），沿用 admin/super_admin 门禁。
+
+**实现入口**：`apps/server/internal/handler/iam_mgmt.go`、`service/iam_mgmt.go`
+（scopeCovers/scopeRank/protectedRoleTemplate/基线校验）、`repository/iam_mgmt.go`、
+`service/iam_catalog.go`（108 条权限目录种子 + `SeedIamPermissions` 幂等播种）、
+`server/iam_roles_test.go`。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -1415,6 +1445,7 @@ shipped → delivered → completed`，各段（除 completed 外）均可转 `c
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |
 | 成员与组织端点实现 | `apps/server/internal/handler/iam_mgmt.go`、`service/iam_mgmt.go`、`repository/iam_mgmt.go`、`model/iam_mgmt.go`、`dto/iam_mgmt.go`、`server/iam_mgmt_test.go` |
+| 角色与权限端点实现 | 同上文件（C2 追加）+ `service/iam_catalog.go`、`server/iam_roles_test.go` |
 
 前端消费点（只读参考，不修改）：`apps/web/src/modules/ui.ts`（`api()`）、
 `apps/web/src/modules/dashboard.ts`（`refreshAll`）、`apps/web/src/modules/auth.ts`、

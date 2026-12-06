@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,6 +61,14 @@ type IamMgmtService interface {
 	OrgList(ctx context.Context, actor *ctxs.Principal, tenantID string) (*dto.IamOrgUnitListResponse, error)
 	OrgCreate(ctx context.Context, actor *ctxs.Principal, req dto.IamOrgCreateRequest) (*dto.IamMutationResponse, error)
 	OrgUpdate(ctx context.Context, actor *ctxs.Principal, id string, req dto.IamOrgUpdateRequest) (*dto.IamMutationResponse, error)
+	// 角色与权限（TODO C2）
+	RoleOverview(ctx context.Context, actor *ctxs.Principal, tenantID string) (*dto.IamRoleOverviewResponse, error)
+	RoleCreate(ctx context.Context, actor *ctxs.Principal, req dto.IamRoleCreateRequest) (*dto.IamMutationResponse, error)
+	RoleUpdate(ctx context.Context, actor *ctxs.Principal, id string, req dto.IamRoleUpdateRequest) (*dto.IamMutationResponse, error)
+	RoleClone(ctx context.Context, actor *ctxs.Principal, id string, req dto.IamRoleCloneRequest) (*dto.IamMutationResponse, error)
+	RoleDisable(ctx context.Context, actor *ctxs.Principal, id string) (*dto.IamMutationResponse, error)
+	RolePermissionsReplace(ctx context.Context, actor *ctxs.Principal, id string, req dto.IamRolePermissionsRequest) (*dto.IamMutationResponse, error)
+	MemberRolesReplace(ctx context.Context, actor *ctxs.Principal, id string, req dto.IamMemberRolesRequest) (*dto.IamMutationResponse, error)
 }
 
 type iamMgmtService struct {
@@ -229,6 +238,34 @@ func (s *iamMgmtService) MemberOverview(ctx context.Context, actor *ctxs.Princip
 		rels, err := s.repo.ListOrgRelations(ctx, team, m.ID)
 		if err != nil {
 			return nil, err
+		}
+		// member.roles.replace 之后以 member_role_assignments 为准回填角色字段；
+		// 没有任何分配时退回 legacy_role（C1 的行为）。
+		assigned, err := s.repo.ListActiveAssignmentsForMembership(ctx, team, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(assigned) > 0 {
+			roleIDs := make([]string, 0, len(assigned))
+			roleCodes := make([]string, 0, len(assigned))
+			roleNames := make([]string, 0, len(assigned))
+			for _, a := range assigned {
+				r, err := s.repo.FindRoleAnyStatus(ctx, team, a.RoleID)
+				if err != nil {
+					return nil, err
+				}
+				if r == nil {
+					continue
+				}
+				roleIDs = append(roleIDs, r.ID)
+				roleCodes = append(roleCodes, r.Code)
+				roleNames = append(roleNames, r.Name)
+			}
+			if len(roleIDs) > 0 {
+				item.RoleIDs = roleIDs
+				item.RoleCode = roleCodes[0]
+				item.RoleName = strings.Join(roleNames, "、")
+			}
 		}
 		for _, rel := range rels {
 			item.OrganizationUnitIDs = append(item.OrganizationUnitIDs, rel.OrgUnitID)
@@ -892,6 +929,612 @@ func (s *iamMgmtService) OrgUpdate(ctx context.Context, actor *ctxs.Principal, i
 		return nil, iamMapWriteErr(err)
 	}
 	return out, nil
+}
+
+// ---- 角色与权限（TODO C2） ----
+
+// iamScopeRank 对齐 Node scopeRank（role.permissions.replace 与总览 grants 取最高范围用）。
+var iamScopeRank = map[string]int{
+	"none": 0, "self": 1, "org_unit": 2, "org_subtree": 3,
+	"tenant": 4, "public_pool": 5, "assigned_set": 2,
+}
+
+// iamScopeCovers 对齐 Node scopeCovers：granted 是否覆盖 requested 的偏序。
+// tenant 覆盖除 public_pool 外的一切；public_pool 只等自身。
+func iamScopeCovers(granted, requested string) bool {
+	if granted == requested || granted == "tenant" {
+		return true
+	}
+	if requested == "public_pool" {
+		return granted == "public_pool"
+	}
+	if granted == "org_subtree" {
+		return requested == "self" || requested == "org_unit" || requested == "org_subtree"
+	}
+	if granted == "org_unit" {
+		return requested == "self" || requested == "org_unit"
+	}
+	return false
+}
+
+// iamProtectedRoleTemplate 对齐 Node protectedRoleTemplate：保护角色 code → 模板名。
+func iamProtectedRoleTemplate(code string) string {
+	switch code {
+	case "legacy_admin", "company_admin":
+		return "admin"
+	case "legacy_manager", "sales_manager":
+		return "manager"
+	case "legacy_sales", "sales_rep":
+		return "sales"
+	}
+	return ""
+}
+
+// protectedRoleBaseline 对齐 Node assertProtectedRoleBaseline：保护角色必须保留
+// 模板的最低权限范围。返回缺失项（权限名 + 范围标签），为空表示通过。
+func protectedRoleBaseline(roleCode string, entries []dto.IamRolePermissionEntry) []iamBaselineMissing {
+	template := iamProtectedRoleTemplate(roleCode)
+	if template == "" {
+		return nil
+	}
+	var missing []iamBaselineMissing
+	for _, def := range iamPermissionCatalog {
+		baseline := legacyPermissionScope(template, def.Code)
+		if baseline == "" {
+			continue
+		}
+		ok := false
+		for _, e := range entries {
+			if e.PermissionCode == def.Code && iamScopeCovers(e.ScopeMode, baseline) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			missing = append(missing, iamBaselineMissing{Name: iamPermissionName(def.Code), Scope: iamScopeModeLabel(baseline)})
+		}
+	}
+	return missing
+}
+
+// iamBaselineMissing 是基线校验缺失项：权限显示名 + 最低范围标签。
+type iamBaselineMissing struct {
+	Name  string
+	Scope string
+}
+
+// iamScopeModeLabels 对齐 Node iam-foundation.ts 的范围标签文案。
+var iamScopeModeLabels = map[string]string{
+	"self": "本人", "org_unit": "本组织", "org_subtree": "本组织及下级",
+	"tenant": "当前公司", "public_pool": "客户公池",
+}
+
+func iamScopeModeLabel(scope string) string {
+	if v, ok := iamScopeModeLabels[scope]; ok {
+		return v
+	}
+	return scope
+}
+
+// iamProtectedRoleTemplateLabels 对齐 Node protectedRoleTemplateLabels。
+var iamProtectedRoleTemplateLabels = map[string]string{
+	"admin": "公司管理员", "manager": "销售主管", "sales": "业务员",
+}
+
+// iamPermissionName 查权限目录的显示名（基线文案用）；目录没有存显示名，用权限码兜底，
+// 与 Node 的 fallback（code 本身）一致。
+func iamPermissionName(code string) string {
+	return code
+}
+
+// RoleOverview 移植 Node queryOverview 的 roles + permissions 部分。
+func (s *iamMgmtService) RoleOverview(ctx context.Context, actor *ctxs.Principal, tenantID string) (*dto.IamRoleOverviewResponse, error) {
+	team, err := s.resolveTenant(actor, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	roles, err := s.repo.ListRolesOrdered(ctx, team)
+	if err != nil {
+		return nil, err
+	}
+	perms, err := s.repo.ListActivePermissions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	bindings, err := s.repo.ListRoleBindings(ctx, team)
+	if err != nil {
+		return nil, err
+	}
+	assignments, err := s.repo.ListActiveAssignments(ctx, team)
+	if err != nil {
+		return nil, err
+	}
+
+	memberCountByRole := map[string]int64{}
+	for _, a := range assignments {
+		memberCountByRole[a.RoleID]++
+	}
+	bindingCountByRole := map[string]int64{}
+	for _, b := range bindings {
+		bindingCountByRole[b.RoleID]++
+	}
+
+	// 先拼 permissions（moduleCount 与 grants 都依赖它）。
+	permissionItems := make([]dto.RolePermissionItem, 0, len(perms))
+	for _, p := range perms {
+		scopes := []string{}
+		_ = json.Unmarshal([]byte(p.ScopeModesJSON), &scopes)
+		grants := map[string]string{}
+		protectedScopes := map[string]string{}
+		for i := range roles {
+			r := &roles[i]
+			best := "none"
+			bestRank := 0
+			for _, b := range bindings {
+				if b.RoleID != r.ID || b.PermissionCode != p.Code {
+					continue
+				}
+				if rank := iamScopeRank[b.ScopeMode]; rank > bestRank {
+					bestRank = rank
+					best = b.ScopeMode
+				}
+			}
+			grants[r.ID] = best
+			if r.IsProtected {
+				if baseline := legacyPermissionScope(iamProtectedRoleTemplate(r.Code), p.Code); baseline != "" {
+					protectedScopes[r.ID] = baseline
+				}
+			}
+		}
+		permissionItems = append(permissionItems, dto.RolePermissionItem{
+			Code:              p.Code,
+			Module:            p.ModuleName,
+			Name:              p.Name,
+			RiskLevel:         p.RiskLevel,
+			ScopeModes:        scopes,
+			IntroducedVersion: p.IntroducedVersion,
+			Grants:            grants,
+			ProtectedScopes:   protectedScopes,
+		})
+	}
+
+	// moduleCount：该角色 grants 非 none 的权限去重 module 数。
+	moduleCountByRole := map[string]int64{}
+	for i := range roles {
+		r := &roles[i]
+		set := map[string]struct{}{}
+		for _, p := range permissionItems {
+			if p.Grants[r.ID] != "none" {
+				set[p.Module] = struct{}{}
+			}
+		}
+		moduleCountByRole[r.ID] = int64(len(set))
+	}
+
+	items := make([]dto.RoleOverviewItem, 0, len(roles))
+	for i := range roles {
+		r := &roles[i]
+		items = append(items, dto.RoleOverviewItem{
+			ID:              r.ID,
+			Name:            r.Name,
+			Code:            r.Code,
+			Description:     r.Description,
+			Source:          r.Source,
+			Status:          r.Status,
+			IsProtected:     r.IsProtected,
+			VersionNo:       r.VersionNo,
+			MemberCount:     memberCountByRole[r.ID],
+			PermissionCount: bindingCountByRole[r.ID],
+			ModuleCount:     moduleCountByRole[r.ID],
+		})
+	}
+	return &dto.IamRoleOverviewResponse{Data: items, Permissions: permissionItems}, nil
+}
+
+// iamRoleCode 对齐 Node：code 缺省 = name 规范化（小写、非法字符换 -）+ "-" + 毫秒时间戳。
+func iamRoleCode(name string, now time.Time) string {
+	slug := strings.ToLower(name)
+	slug = regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(slug, "-")
+	return slug + "-" + strconv.FormatInt(now.UnixMilli(), 10)
+}
+
+// RoleCreate 移植 Node role.create / role.clone（clone 见 RoleClone）。
+func (s *iamMgmtService) RoleCreate(ctx context.Context, actor *ctxs.Principal, req dto.IamRoleCreateRequest) (*dto.IamMutationResponse, error) {
+	team, err := s.resolveTenant(actor, "")
+	if err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return nil, errs.BadRequest("角色名称不能为空")
+	}
+	now := time.Now().UTC()
+	code := firstNonEmpty(strings.TrimSpace(derefStr(req.Code)), iamRoleCode(name, now))
+	if len(code) > 80 {
+		code = code[:80]
+	}
+	roleID := "role_" + iamShortID()
+	description := strings.TrimSpace(req.Description)
+
+	var out *dto.IamMutationResponse
+	err = s.txs.Transaction(ctx, func(ctx context.Context) error {
+		if err := s.repo.CreateRole(ctx, &model.Role{
+			ID:          roleID,
+			TenantID:    team,
+			Code:        code,
+			Name:        name,
+			Description: description,
+			Source:      "custom",
+			Status:      "active",
+			VersionNo:   1,
+			CreatedBy:   actor.UserID,
+			UpdatedBy:   actor.UserID,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}); err != nil {
+			return err
+		}
+		after := map[string]any{"id": roleID, "name": name, "code": code}
+		var finErr error
+		out, finErr = s.finish(ctx, actor, team, "role", roleID, "role.create", after,
+			fmt.Sprintf("新增角色 %s 已生效", name))
+		return finErr
+	})
+	if err != nil {
+		return nil, iamMapWriteErr(err)
+	}
+	return out, nil
+}
+
+// RoleUpdate 移植 Node role.update。
+func (s *iamMgmtService) RoleUpdate(ctx context.Context, actor *ctxs.Principal, id string, req dto.IamRoleUpdateRequest) (*dto.IamMutationResponse, error) {
+	team, err := s.resolveTenant(actor, "")
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	var out *dto.IamMutationResponse
+	err = s.txs.Transaction(ctx, func(ctx context.Context) error {
+		roleRow, err := s.repo.FindRoleAnyStatus(ctx, team, id)
+		if err != nil {
+			return err
+		}
+		if roleRow == nil {
+			return errs.ErrNotFound.WithMsg("角色不存在")
+		}
+		name := roleRow.Name
+		if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+			name = strings.TrimSpace(*req.Name)
+		}
+		description := roleRow.Description
+		if req.Description != nil {
+			description = *req.Description
+		}
+		status := "active"
+		if req.Status != nil && *req.Status == "draft" {
+			status = "draft"
+		}
+		if _, err := s.repo.UpdateRole(ctx, id, team, map[string]any{
+			"name": name, "description": description, "status": status,
+			"version_no": gorm.Expr("version_no + 1"), "updated_by": actor.UserID,
+			"updated_at": now,
+		}); err != nil {
+			return err
+		}
+		after := map[string]any{"id": id, "name": name, "status": status}
+		var finErr error
+		out, finErr = s.finish(ctx, actor, team, "role", id, "role.update", after,
+			fmt.Sprintf("角色 %s 更新已生效", name))
+		return finErr
+	})
+	if err != nil {
+		return nil, iamMapWriteErr(err)
+	}
+	return out, nil
+}
+
+// RoleClone 移植 Node role.clone：复制源角色与它的权限绑定。
+// 与 Node 的偏差：不做 assertDelegableBindings 逐条快照求值（沿用 C1 的简化门禁）。
+func (s *iamMgmtService) RoleClone(ctx context.Context, actor *ctxs.Principal, id string, req dto.IamRoleCloneRequest) (*dto.IamMutationResponse, error) {
+	team, err := s.resolveTenant(actor, "")
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	roleID := "role_" + iamShortID()
+	var out *dto.IamMutationResponse
+	err = s.txs.Transaction(ctx, func(ctx context.Context) error {
+		source, err := s.repo.FindRoleAnyStatus(ctx, team, id)
+		if err != nil {
+			return err
+		}
+		if source == nil {
+			return errs.ErrNotFound.WithMsg("源角色不存在")
+		}
+		name := firstNonEmpty(strings.TrimSpace(req.Name), source.Name+" 副本")
+		code := firstNonEmpty(strings.TrimSpace(derefStr(req.Code)), iamRoleCode(name, now))
+		if len(code) > 80 {
+			code = code[:80]
+		}
+		if err := s.repo.CreateRole(ctx, &model.Role{
+			ID:          roleID,
+			TenantID:    team,
+			Code:        code,
+			Name:        name,
+			Description: source.Description,
+			Source:      "custom",
+			Status:      "active",
+			VersionNo:   1,
+			CreatedBy:   actor.UserID,
+			UpdatedBy:   actor.UserID,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}); err != nil {
+			return err
+		}
+		if _, err := s.repo.CopyRoleBindings(ctx, team, source.ID, roleID, actor.UserID, now); err != nil {
+			return err
+		}
+		after := map[string]any{"id": roleID, "name": name, "code": code, "clonedFrom": source.ID}
+		var finErr error
+		out, finErr = s.finish(ctx, actor, team, "role", roleID, "role.clone", after,
+			fmt.Sprintf("克隆角色 %s 已生效", name))
+		return finErr
+	})
+	if err != nil {
+		return nil, iamMapWriteErr(err)
+	}
+	return out, nil
+}
+
+// RoleDisable 移植 Node role.disable。
+func (s *iamMgmtService) RoleDisable(ctx context.Context, actor *ctxs.Principal, id string) (*dto.IamMutationResponse, error) {
+	team, err := s.resolveTenant(actor, "")
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	var out *dto.IamMutationResponse
+	err = s.txs.Transaction(ctx, func(ctx context.Context) error {
+		roleRow, err := s.repo.FindRoleAnyStatus(ctx, team, id)
+		if err != nil {
+			return err
+		}
+		if roleRow == nil {
+			return errs.ErrNotFound.WithMsg("角色不存在")
+		}
+		if roleRow.IsProtected {
+			return errs.BadRequest("系统保护角色不能停用")
+		}
+		if n, err := s.repo.CountActiveAssignmentsByRole(ctx, team, id); err != nil {
+			return err
+		} else if n > 0 {
+			return errs.ErrConflict.WithMsg("该角色仍有成员，请先完成成员角色转移")
+		}
+		if _, err := s.repo.UpdateRole(ctx, id, team, map[string]any{
+			"status": "disabled", "version_no": gorm.Expr("version_no + 1"),
+			"updated_by": actor.UserID, "updated_at": now,
+		}); err != nil {
+			return err
+		}
+		after := map[string]any{"id": id, "status": "disabled"}
+		var finErr error
+		out, finErr = s.finish(ctx, actor, team, "role", id, "role.disable", after,
+			"角色停用已生效")
+		return finErr
+	})
+	if err != nil {
+		return nil, iamMapWriteErr(err)
+	}
+	return out, nil
+}
+
+// RolePermissionsReplace 移植 Node role.permissions.replace。
+// 与 Node 的偏差：不做 assertDelegableBindings 逐条快照求值（沿用 C1 的简化门禁）。
+func (s *iamMgmtService) RolePermissionsReplace(ctx context.Context, actor *ctxs.Principal, id string, req dto.IamRolePermissionsRequest) (*dto.IamMutationResponse, error) {
+	team, err := s.resolveTenant(actor, "")
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	var out *dto.IamMutationResponse
+	err = s.txs.Transaction(ctx, func(ctx context.Context) error {
+		roleRow, err := s.repo.FindRoleAnyStatus(ctx, team, id)
+		if err != nil {
+			return err
+		}
+		if roleRow == nil {
+			return errs.ErrNotFound.WithMsg("角色不存在")
+		}
+		for _, e := range req.Bindings {
+			def, ok := iamCatalogIndex[e.PermissionCode]
+			if !ok || !contains(def.ScopeModes, e.ScopeMode) {
+				return errs.BadRequest(fmt.Sprintf("权限范围无效：%s", e.PermissionCode))
+			}
+		}
+		if roleRow.IsProtected {
+			if missing := protectedRoleBaseline(roleRow.Code, req.Bindings); len(missing) > 0 {
+				return errs.BadRequest(iamBaselineMessage(roleRow.Code, missing))
+			}
+		}
+		entries := make([]model.RolePermissionBinding, 0, len(req.Bindings))
+		for _, e := range req.Bindings {
+			entries = append(entries, model.RolePermissionBinding{
+				ID:             "rpb_" + iamShortID(),
+				TenantID:       team,
+				RoleID:         id,
+				PermissionCode: e.PermissionCode,
+				ScopeMode:      e.ScopeMode,
+				CreatedBy:      actor.UserID,
+				CreatedAt:      now,
+			})
+		}
+		if err := s.repo.ReplaceRoleBindings(ctx, team, id, actor.UserID, now, entries); err != nil {
+			return err
+		}
+		assigned, err := s.repo.ListActiveRoleAssignmentsForRole(ctx, team, id)
+		if err != nil {
+			return err
+		}
+		affected := make([]string, 0, len(assigned))
+		for _, a := range assigned {
+			affected = append(affected, a.MembershipID)
+		}
+		after := map[string]any{"bindingCount": len(entries)}
+		var finErr error
+		out, finErr = s.finishRole(ctx, actor, team, id, "role.permissions.replace", after,
+			affected, "角色权限替换已生效")
+		return finErr
+	})
+	if err != nil {
+		return nil, iamMapWriteErr(err)
+	}
+	return out, nil
+}
+
+// iamBaselineMessage 组装保护角色基线校验的 400 文案（对齐 Node assertProtectedRoleBaseline）。
+func iamBaselineMessage(roleCode string, missing []iamBaselineMissing) string {
+	template := iamProtectedRoleTemplate(roleCode)
+	label := iamProtectedRoleTemplateLabels[template]
+	details := ""
+	for i, m := range missing {
+		if i >= 4 {
+			break
+		}
+		if i > 0 {
+			details += "、"
+		}
+		details += fmt.Sprintf("“%s”（最低范围：%s）", m.Name, m.Scope)
+	}
+	more := ""
+	if len(missing) > 4 {
+		more = fmt.Sprintf("等 %d 项基础权限", len(missing))
+	}
+	return fmt.Sprintf(
+		"无法发布“%s”：这是系统预设角色，%s%s不能取消或缩小。请恢复这些权限；如需更精简的角色，请复制该角色后修改副本。",
+		label, details, more)
+}
+
+// MemberRolesReplace 移植 Node member.roles.replace。
+// 与 Node 的偏差：不做 assertDelegableBindings 逐条快照求值（沿用 C1 的简化门禁）。
+func (s *iamMgmtService) MemberRolesReplace(ctx context.Context, actor *ctxs.Principal, id string, req dto.IamMemberRolesRequest) (*dto.IamMutationResponse, error) {
+	team, err := s.resolveTenant(actor, "")
+	if err != nil {
+		return nil, err
+	}
+	if len(req.RoleIDs) == 0 {
+		return nil, errs.BadRequest("至少保留一个角色")
+	}
+	now := time.Now().UTC()
+	var out *dto.IamMutationResponse
+	err = s.txs.Transaction(ctx, func(ctx context.Context) error {
+		m, err := s.findMembershipByAnyID(ctx, team, id)
+		if err != nil {
+			return err
+		}
+		if m == nil {
+			return errs.ErrNotFound.WithMsg("成员不存在")
+		}
+		// 角色必须 active 且属于本租户；数量按去重后比对（Node 用 Set(roleIds).size）。
+		uniq := map[string]struct{}{}
+		roleIDs := make([]string, 0, len(req.RoleIDs))
+		for _, rid := range req.RoleIDs {
+			if rid == "" {
+				continue
+			}
+			if _, ok := uniq[rid]; ok {
+				continue
+			}
+			uniq[rid] = struct{}{}
+			roleIDs = append(roleIDs, rid)
+		}
+		if len(roleIDs) == 0 {
+			return errs.BadRequest("至少保留一个角色")
+		}
+		for _, rid := range roleIDs {
+			r, err := s.repo.FindRole(ctx, team, rid)
+			if err != nil {
+				return err
+			}
+			if r == nil {
+				return errs.BadRequest("存在不属于当前公司的角色")
+			}
+		}
+		if _, err := s.repo.RevokeActiveAssignments(ctx, team, m.ID, actor.UserID, now); err != nil {
+			return err
+		}
+		for _, rid := range roleIDs {
+			if err := s.repo.UpsertRoleAssignment(ctx, &model.MemberRoleAssignment{
+				ID:           "mra_" + iamShortID(),
+				TenantID:     team,
+				MembershipID: m.ID,
+				RoleID:       rid,
+				Status:       "active",
+				Reason:       firstNonEmpty("", "权限配置"),
+				GrantedBy:    actor.UserID,
+				GrantedAt:    now,
+			}); err != nil {
+				return err
+			}
+		}
+		after := map[string]any{"roleIds": roleIDs}
+		var finErr error
+		out, finErr = s.finishRole(ctx, actor, team, m.ID, "member.roles.replace", after,
+			[]string{m.ID}, "成员角色调整已生效")
+		return finErr
+	})
+	if err != nil {
+		return nil, iamMapWriteErr(err)
+	}
+	return out, nil
+}
+
+// finishRole 是角色类 mutation 的公共尾部：bumpRevision（含受影响成员）+ 审计 + 信封。
+func (s *iamMgmtService) finishRole(ctx context.Context, actor *ctxs.Principal, tenantID,
+	targetID, action string, after map[string]any, affectedMemberships []string, impact string,
+) (*dto.IamMutationResponse, error) {
+	now := time.Now().UTC()
+	rev, err := s.repo.BumpTenantRevision(ctx, tenantID, now)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]struct{}{}
+	for _, mid := range affectedMemberships {
+		if mid == "" {
+			continue
+		}
+		if _, ok := seen[mid]; ok {
+			continue
+		}
+		seen[mid] = struct{}{}
+		if _, err := s.repo.BumpMemberRevision(ctx, tenantID, mid, 1, now); err != nil {
+			return nil, err
+		}
+	}
+	auditID := "audit_" + uuid.NewString()
+	if err := s.repo.CreateAuditEvent(ctx, &model.AuthorizationAuditEvent{
+		ID:           auditID,
+		TenantID:     tenantID,
+		ActorID:      actor.UserID,
+		TargetType:   "role",
+		TargetID:     targetID,
+		Action:       action,
+		ResultStatus: "success",
+		Impact:       impact,
+		SessionHash:  sha256String(actor.TokenID),
+		IpHash:       sha256String(ctxs.RequestID(ctx)),
+		After:        mustJSON(after),
+		CreatedAt:    now,
+	}); err != nil {
+		return nil, err
+	}
+	return &dto.IamMutationResponse{
+		OK:                    true,
+		Data:                  after,
+		AuditID:               auditID,
+		AuthorizationRevision: rev,
+		RequestID:             ctxs.RequestID(ctx),
+	}, nil
 }
 
 // ---- 工具 ----

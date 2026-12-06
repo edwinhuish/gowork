@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"time"
 
 	"gorm.io/gorm"
@@ -18,6 +20,7 @@ type IamMgmtRepository interface {
 	// ---- 查询 ----
 	FindTenant(ctx context.Context, tenantID string) (*model.Tenant, error)
 	ListRoles(ctx context.Context, tenantID string) ([]model.Role, error)
+	ListRolesOrdered(ctx context.Context, tenantID string) ([]model.Role, error)
 	FindRole(ctx context.Context, tenantID, roleID string) (*model.Role, error)
 	ListMemberships(ctx context.Context, tenantID string) ([]model.TenantMembership, error)
 	// FindMembership 按租户 + 用户主键取成员身份（Node 的 JOIN users 过滤）。
@@ -74,6 +77,33 @@ type IamMgmtRepository interface {
 	DeleteMemberAuthData(ctx context.Context, tenantID, membershipID string) error
 	// DeleteMemberGrants 删除 member_permission_grants（无模型，原生 SQL；缺表忽略）。
 	DeleteMemberGrants(ctx context.Context, membershipID string) error
+
+	// ---- 角色与权限（TODO C2） ----
+	// ListActivePermissions 取 active 权限目录（module_name, code 排序）。
+	ListActivePermissions(ctx context.Context) ([]model.Permission, error)
+	// ListRoleBindings 取租户下全部角色权限绑定。
+	ListRoleBindings(ctx context.Context, tenantID string) ([]model.RolePermissionBinding, error)
+	// ListActiveAssignments 取租户下 active 的成员角色分配。
+	ListActiveAssignments(ctx context.Context, tenantID string) ([]model.MemberRoleAssignment, error)
+	ListActiveAssignmentsForMembership(ctx context.Context, tenantID, membershipID string) ([]model.MemberRoleAssignment, error)
+	// CreateRole 写入新角色行。
+	CreateRole(ctx context.Context, r *model.Role) error
+	// UpdateRole 按租户 + 角色 id 更新列。
+	UpdateRole(ctx context.Context, roleID, tenantID string, cols map[string]any) (int64, error)
+	// FindRoleAnyStatus 按租户 + 角色 id 取角色（不限状态）。
+	FindRoleAnyStatus(ctx context.Context, tenantID, roleID string) (*model.Role, error)
+	// CopyRoleBindings 把源角色的绑定复制到目标角色（新 id，保留 scope_config_json）。
+	CopyRoleBindings(ctx context.Context, tenantID, sourceRoleID, targetRoleID, createdBy string, now time.Time) (int64, error)
+	// ReplaceRoleBindings 删除角色的全部绑定后重插，返回绑定数。
+	ReplaceRoleBindings(ctx context.Context, tenantID, roleID, createdBy string, now time.Time, entries []model.RolePermissionBinding) error
+	// ListActiveRoleAssignmentsForRole 取挂在某角色下的 active 成员分配。
+	ListActiveRoleAssignmentsForRole(ctx context.Context, tenantID, roleID string) ([]model.MemberRoleAssignment, error)
+	// RevokeActiveAssignments 把成员的全部 active 角色分配置 revoked。
+	RevokeActiveAssignments(ctx context.Context, tenantID, membershipID, revokedBy string, now time.Time) (int64, error)
+	// UpsertRoleAssignment 按 uk(tenant_id, membership_id, role_id) 重建 active 分配。
+	UpsertRoleAssignment(ctx context.Context, a *model.MemberRoleAssignment) error
+	// CountActiveAssignmentsByRole 统计角色下 active 分配数（disable 校验用）。
+	CountActiveAssignmentsByRole(ctx context.Context, tenantID, roleID string) (int64, error)
 }
 
 type iamMgmtRepository struct {
@@ -104,6 +134,16 @@ func (r *iamMgmtRepository) FindTenant(ctx context.Context, tenantID string) (*m
 func (r *iamMgmtRepository) ListRoles(ctx context.Context, tenantID string) ([]model.Role, error) {
 	var list []model.Role
 	err := r.conn(ctx).Where("tenant_id = ?", tenantID).Order("created_at").Find(&list).Error
+	return list, err
+}
+
+// ListRolesOrdered 对齐 Node queryOverview：is_protected DESC, name ASC。
+func (r *iamMgmtRepository) ListRolesOrdered(ctx context.Context, tenantID string) ([]model.Role, error) {
+	var list []model.Role
+	err := r.conn(ctx).
+		Where("tenant_id = ?", tenantID).
+		Order("is_protected DESC, name").
+		Find(&list).Error
 	return list, err
 }
 
@@ -477,4 +517,155 @@ func (r *iamMgmtRepository) DeleteMemberGrants(ctx context.Context, membershipID
 		return err
 	}
 	return nil
+}
+
+// ---- 角色与权限（TODO C2） ----
+
+func (r *iamMgmtRepository) ListActivePermissions(ctx context.Context) ([]model.Permission, error) {
+	var list []model.Permission
+	err := r.conn(ctx).
+		Where("status = ?", "active").
+		Order("module_name, code").
+		Find(&list).Error
+	return list, err
+}
+
+func (r *iamMgmtRepository) ListRoleBindings(ctx context.Context, tenantID string) ([]model.RolePermissionBinding, error) {
+	var list []model.RolePermissionBinding
+	err := r.conn(ctx).
+		Where("tenant_id = ?", tenantID).
+		Find(&list).Error
+	return list, err
+}
+
+func (r *iamMgmtRepository) ListActiveAssignments(ctx context.Context, tenantID string) ([]model.MemberRoleAssignment, error) {
+	var list []model.MemberRoleAssignment
+	err := r.conn(ctx).
+		Where("tenant_id = ? AND status = ?", tenantID, "active").
+		Find(&list).Error
+	return list, err
+}
+
+// ListActiveAssignmentsForMembership 取单个成员的 active 角色分配。
+func (r *iamMgmtRepository) ListActiveAssignmentsForMembership(ctx context.Context, tenantID, membershipID string) ([]model.MemberRoleAssignment, error) {
+	var list []model.MemberRoleAssignment
+	err := r.conn(ctx).
+		Where("tenant_id = ? AND membership_id = ? AND status = ?", tenantID, membershipID, "active").
+		Order("granted_at").
+		Find(&list).Error
+	return list, err
+}
+
+func (r *iamMgmtRepository) CreateRole(ctx context.Context, role *model.Role) error {
+	return r.conn(ctx).Create(role).Error
+}
+
+func (r *iamMgmtRepository) UpdateRole(ctx context.Context, roleID, tenantID string, cols map[string]any) (int64, error) {
+	res := r.conn(ctx).Model(&model.Role{}).
+		Where("id = ? AND tenant_id = ?", roleID, tenantID).
+		Updates(cols)
+	return res.RowsAffected, res.Error
+}
+
+func (r *iamMgmtRepository) FindRoleAnyStatus(ctx context.Context, tenantID, roleID string) (*model.Role, error) {
+	var role model.Role
+	err := r.conn(ctx).
+		Where("tenant_id = ? AND id = ?", tenantID, roleID).
+		Take(&role).Error
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &role, nil
+}
+
+// CopyRoleBindings 复制源角色的绑定到目标角色：绑定 id 用「rpb_ + sha256(目标角色
+// id + 权限码 + scope) 前 40 hex」，与 Node 的生成口径一致（sqlite 没有 sha256
+// 内置函数，复制在 Go 侧逐行计算）。
+func (r *iamMgmtRepository) CopyRoleBindings(ctx context.Context, tenantID, sourceRoleID, targetRoleID, createdBy string, now time.Time) (int64, error) {
+	var source []model.RolePermissionBinding
+	if err := r.conn(ctx).
+		Where("tenant_id = ? AND role_id = ?", tenantID, sourceRoleID).
+		Find(&source).Error; err != nil {
+		return 0, err
+	}
+	if len(source) == 0 {
+		return 0, nil
+	}
+	rows := make([]model.RolePermissionBinding, 0, len(source))
+	for _, b := range source {
+		sum := sha256.Sum256([]byte(targetRoleID + b.PermissionCode + b.ScopeMode))
+		rows = append(rows, model.RolePermissionBinding{
+			ID:              "rpb_" + hex.EncodeToString(sum[:])[:40],
+			TenantID:        tenantID,
+			RoleID:          targetRoleID,
+			PermissionCode:  b.PermissionCode,
+			ScopeMode:       b.ScopeMode,
+			ScopeConfigJSON: b.ScopeConfigJSON,
+			CreatedBy:       createdBy,
+			CreatedAt:       now,
+		})
+	}
+	if err := r.conn(ctx).Create(&rows).Error; err != nil {
+		return 0, err
+	}
+	return int64(len(rows)), nil
+}
+
+// ReplaceRoleBindings 全删角色绑定后按 entries 重插（Node 的 delete + 逐条 insert）。
+func (r *iamMgmtRepository) ReplaceRoleBindings(ctx context.Context, tenantID, roleID, createdBy string, now time.Time, entries []model.RolePermissionBinding) error {
+	if err := r.conn(ctx).
+		Where("tenant_id = ? AND role_id = ?", tenantID, roleID).
+		Delete(&model.RolePermissionBinding{}).Error; err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	return r.conn(ctx).Create(&entries).Error
+}
+
+func (r *iamMgmtRepository) ListActiveRoleAssignmentsForRole(ctx context.Context, tenantID, roleID string) ([]model.MemberRoleAssignment, error) {
+	var list []model.MemberRoleAssignment
+	err := r.conn(ctx).
+		Where("tenant_id = ? AND role_id = ? AND status = ?", tenantID, roleID, "active").
+		Find(&list).Error
+	return list, err
+}
+
+func (r *iamMgmtRepository) RevokeActiveAssignments(ctx context.Context, tenantID, membershipID, revokedBy string, now time.Time) (int64, error) {
+	res := r.conn(ctx).Model(&model.MemberRoleAssignment{}).
+		Where("tenant_id = ? AND membership_id = ? AND status = ?", tenantID, membershipID, "active").
+		Updates(map[string]any{
+			"status":     "revoked",
+			"revoked_by": revokedBy,
+			"revoked_at": now,
+		})
+	return res.RowsAffected, res.Error
+}
+
+// UpsertRoleAssignment 按 uk(tenant_id, membership_id, role_id) 重置为 active。
+// 该唯一索引需要 MemberRoleAssignment 的 gorm tag 提供三列 uniqueIndex。
+func (r *iamMgmtRepository) UpsertRoleAssignment(ctx context.Context, a *model.MemberRoleAssignment) error {
+	return r.conn(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "tenant_id"}, {Name: "membership_id"}, {Name: "role_id"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"status":     "active",
+			"reason":     a.Reason,
+			"granted_by": a.GrantedBy,
+			"granted_at": a.GrantedAt,
+			"revoked_by": nil,
+			"revoked_at": nil,
+		}),
+	}).Create(a).Error
+}
+
+func (r *iamMgmtRepository) CountActiveAssignmentsByRole(ctx context.Context, tenantID, roleID string) (int64, error) {
+	var n int64
+	err := r.conn(ctx).Model(&model.MemberRoleAssignment{}).
+		Where("tenant_id = ? AND role_id = ? AND status = ?", tenantID, roleID, "active").
+		Count(&n).Error
+	return n, err
 }

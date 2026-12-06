@@ -321,6 +321,29 @@ func registerRoutes(
 		slices.Concat(doc("updateOrganizationUnit", "更新组织节点", "iam"), iamMutation)...,
 	)
 
+	// 角色与权限（TODO C2）：角色总览与角色写端点。
+	fuego.Get(s, "/api/v1/roles", h.IamMgmt.RoleOverview,
+		slices.Concat(doc("listRoles", "角色总览", "iam"), secured, iamWrite)...,
+	)
+	fuego.Post(s, "/api/v1/roles", h.IamMgmt.RoleCreate,
+		slices.Concat(doc("createRole", "新增角色", "iam"), iamMutation)...,
+	)
+	fuego.Patch(s, "/api/v1/roles/{id}", h.IamMgmt.RoleUpdate,
+		slices.Concat(doc("updateRole", "更新角色", "iam"), iamMutation)...,
+	)
+	fuego.Post(s, "/api/v1/roles/{id}/clone", h.IamMgmt.RoleClone,
+		slices.Concat(doc("cloneRole", "克隆角色", "iam"), iamMutation)...,
+	)
+	fuego.Post(s, "/api/v1/roles/{id}/disable", h.IamMgmt.RoleDisable,
+		slices.Concat(doc("disableRole", "停用角色", "iam"), iamMutation)...,
+	)
+	fuego.Put(s, "/api/v1/roles/{id}/permissions", h.IamMgmt.RolePermissionsReplace,
+		slices.Concat(doc("replaceRolePermissions", "替换角色权限", "iam"), iamMutation)...,
+	)
+	fuego.Put(s, "/api/v1/members/{id}/role-assignments", h.IamMgmt.MemberRolesReplace,
+		slices.Concat(doc("replaceMemberRoles", "调整成员角色", "iam"), iamMutation)...,
+	)
+
 	// 客户列表已经接上真实查询：?scope=mine|public|team，非法值回 400。
 	// 它不再是兼容层的空数据端点，因此挂 customer 标签而不是 compat。
 	fuego.Get(s, "/api/customers", h.Customer.List,

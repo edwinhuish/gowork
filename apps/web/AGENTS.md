@@ -410,11 +410,21 @@
   （停用被占用 409）、`PUT /api/v1/members/{id}/organization-memberships`
   （`organizationUnitId` + `secondaryOrganizationUnitIds` 最多 20 个）。
   写方法同样支持 `Idempotency-Key` 幂等重放。
+- 角色与权限（IAM 管理端点，已接真实读写；门禁/响应包装与上一条一致）。`GET /api/v1/roles` →
+  `{data: Role[], permissions}`（Role 含 `isProtected`/`versionNo`/`memberCount`/
+  `permissionCount`/`moduleCount`；permissions 元素含 `grants: {roleId: 最高范围|"none"}` 与
+  `protectedScopes`）。写端点：`POST /api/v1/roles`、`PATCH /api/v1/roles/{id}`
+  （status ∈ draft/active）、`POST /api/v1/roles/{id}/clone`（404「源角色不存在」）、
+  `POST /api/v1/roles/{id}/disable`（保护角色 400、有成员 409）、
+  `PUT /api/v1/roles/{id}/permissions`（bindings ≤200，`permissionCode`+`scopeMode`
+  ∈ self/org_unit/org_subtree/tenant/public_pool；无效 400「权限范围无效：{code}」；
+  保护角色缺基线 400 含「不能取消或缩小」）、`PUT /api/v1/members/{id}/role-assignments`
+  （`roleIds` 1–20 全量替换；空 400「至少保留一个角色」）。
 - 账号目录：`GET /api/accounts` 返回 `{ accounts: user[] }`；当前账号资料是 `GET /api/profile`
   返回 `{ user }`（比 `me` 多账号状态字段）。
 - 未实现端点（访问对应页面才会调用，不属于首屏）：`/api/accounts/*` 写操作、
-  `/api/profile/*`（改密 / 主题 / 邮箱绑定）、`/api/v1/roles`、`/api/v1/approval-*` 与
-  `temporary-grants` 等（角色 / 审批 / 临时授权，见 `docs/TODO.md` C2–C4）、
+  `/api/profile/*`（改密 / 主题 / 邮箱绑定）、`/api/v1/approval-*` 与 `temporary-grants` 等
+  （审批 / 临时授权，见 `docs/TODO.md` C3–C4）、
   `/api/platform/v1/*`（平台运营台）。后端当前对这些返回 404，页面按自身错误提示兜底；
   它们属于后续逐模块补齐的范围。
 

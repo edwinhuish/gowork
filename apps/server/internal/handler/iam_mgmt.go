@@ -128,3 +128,88 @@ func (h *IamMgmtHandler) OrgUpdate(c fuego.ContextWithBody[dto.IamOrgUpdateReque
 	}
 	return h.svc.OrgUpdate(c.Request().Context(), p, c.PathParam("id"), req)
 }
+
+// ---- 角色与权限（TODO C2） ----
+
+// RoleOverview GET /api/v1/roles
+func (h *IamMgmtHandler) RoleOverview(c fuego.ContextNoBody) (*dto.IamRoleOverviewResponse, error) {
+	p, err := actor(c.Request().Context())
+	if err != nil {
+		return nil, err
+	}
+	return h.svc.RoleOverview(c.Request().Context(), p, c.QueryParam("tenantId"))
+}
+
+// RoleCreate POST /api/v1/roles
+func (h *IamMgmtHandler) RoleCreate(c fuego.ContextWithBody[dto.IamRoleCreateRequest]) (*dto.IamMutationResponse, error) {
+	p, err := actor(c.Request().Context())
+	if err != nil {
+		return nil, err
+	}
+	req, err := c.Body()
+	if err != nil {
+		return nil, err
+	}
+	return h.svc.RoleCreate(c.Request().Context(), p, req)
+}
+
+// RoleUpdate PATCH /api/v1/roles/{id}
+func (h *IamMgmtHandler) RoleUpdate(c fuego.ContextWithBody[dto.IamRoleUpdateRequest]) (*dto.IamMutationResponse, error) {
+	p, err := actor(c.Request().Context())
+	if err != nil {
+		return nil, err
+	}
+	req, err := c.Body()
+	if err != nil {
+		return nil, err
+	}
+	return h.svc.RoleUpdate(c.Request().Context(), p, c.PathParam("id"), req)
+}
+
+// RoleClone POST /api/v1/roles/{id}/clone
+func (h *IamMgmtHandler) RoleClone(c fuego.ContextWithBody[dto.IamRoleCloneRequest]) (*dto.IamMutationResponse, error) {
+	p, err := actor(c.Request().Context())
+	if err != nil {
+		return nil, err
+	}
+	req, err := c.Body()
+	if err != nil {
+		return nil, err
+	}
+	return h.svc.RoleClone(c.Request().Context(), p, c.PathParam("id"), req)
+}
+
+// RoleDisable POST /api/v1/roles/{id}/disable
+func (h *IamMgmtHandler) RoleDisable(c fuego.ContextNoBody) (*dto.IamMutationResponse, error) {
+	p, err := actor(c.Request().Context())
+	if err != nil {
+		return nil, err
+	}
+	return h.svc.RoleDisable(c.Request().Context(), p, c.PathParam("id"))
+}
+
+// RolePermissionsReplace PUT /api/v1/roles/{id}/permissions
+func (h *IamMgmtHandler) RolePermissionsReplace(c fuego.ContextWithBody[dto.IamRolePermissionsRequest]) (*dto.IamMutationResponse, error) {
+	p, err := actor(c.Request().Context())
+	if err != nil {
+		return nil, err
+	}
+	req, err := c.Body()
+	if err != nil {
+		return nil, err
+	}
+	return h.svc.RolePermissionsReplace(c.Request().Context(), p, c.PathParam("id"), req)
+}
+
+// MemberRolesReplace PUT /api/v1/members/{id}/role-assignments
+func (h *IamMgmtHandler) MemberRolesReplace(c fuego.ContextWithBody[dto.IamMemberRolesRequest]) (*dto.IamMutationResponse, error) {
+	p, err := actor(c.Request().Context())
+	if err != nil {
+		return nil, err
+	}
+	req, err := c.Body()
+	if err != nil {
+		return nil, err
+	}
+	return h.svc.MemberRolesReplace(c.Request().Context(), p, c.PathParam("id"), req)
+}
