@@ -98,6 +98,10 @@ func (f *fakeDealRepo) TradeDocumentsByDeal(_ context.Context, _ string) ([]mode
 	return nil, nil
 }
 
+func (f *fakeDealRepo) GetPackagingPlan(_ context.Context, _, _ string) (string, error) {
+	return "", errs.New(503, "包装方案库不可用")
+}
+
 func newDealWriteFixture() (*dealService, *fakeDealRepo, *fakeCustomerRepo, *fakeTxManager) {
 	customers := &fakeCustomerRepo{
 		byTeam: map[string][]model.Customer{
@@ -986,6 +990,64 @@ func TestDealDelete(t *testing.T) {
 	if before >= len(deals.events) {
 		// fake 不真的删 events，只验证删除路径不报错；级联计数在仓储层测试覆盖。
 		t.Log("fake repo 不实现事件级联删除")
+	}
+}
+
+// TestDealSetPackagingPlan：本库无方案库 → 503；值不变不记事件。
+func TestDealSetPackagingPlan(t *testing.T) {
+	svc, deals, _, _ := newDealWriteFixture()
+	out, _ := svc.Create(context.Background(), dealActor("team-a"), dealCreateReq())
+	id := out.Deal.ID
+
+	// 有关联请求 → 方案库不可用 503。
+	var e *errs.Error
+	_, err := svc.SetPackagingPlan(context.Background(), dealActor("team-a"), id, dto.DealPackagingPlanRequest{PlanID: "plan-1"})
+	if !errors.As(err, &e) || e.Status != 503 || !strings.Contains(e.Msg, "包装方案库不可用") {
+		t.Fatalf("方案库不可用: err = %v", err)
+	}
+
+	// 解除（空串）：本来就没关联 → 值不变，不记事件。
+	before := len(deals.events)
+	if _, err := svc.SetPackagingPlan(context.Background(), dealActor("team-a"), id, dto.DealPackagingPlanRequest{}); err != nil {
+		t.Fatalf("解除: %v", err)
+	}
+	if len(deals.events) != before {
+		t.Errorf("值不变不应记事件: %d → %d", before, len(deals.events))
+	}
+
+	// 归档拦截（用归档夹具）。
+	_, err = svc.SetPackagingPlan(context.Background(), dealActor("team-a"), "d-archived", dto.DealPackagingPlanRequest{})
+	if !errors.As(err, &e) || !strings.Contains(e.Msg, "已归档商机不能编辑") {
+		t.Errorf("归档拦截: err = %v", err)
+	}
+}
+
+// TestDealGenerateCustoms：PI/CI 优先级选择与无单据回退。
+func TestDealGenerateCustoms(t *testing.T) {
+	svc, _, _, _ := newDealWriteFixture()
+	out, _ := svc.Create(context.Background(), dealActor("team-a"), dealCreateReq())
+	id := out.Deal.ID
+
+	got, err := svc.GenerateCustoms(context.Background(), dealActor("team-a"), id)
+	if err != nil {
+		t.Fatalf("GenerateCustoms: %v", err)
+	}
+	if got.Source.Type != "deal" || !strings.Contains(got.Source.Label, "未找到关联 PI/CI") {
+		t.Errorf("无单据来源 = %+v", got.Source)
+	}
+	if got.Customer == nil || got.Customer.Company != "A 公司" {
+		t.Errorf("customer = %+v", got.Customer)
+	}
+	if got.CustomsDocument["dealTitle"] != out.Deal.Title {
+		t.Errorf("customsDocument.dealTitle = %v", got.CustomsDocument["dealTitle"])
+	}
+
+	// 不可见 → 404。
+	other := &ctxs.Principal{UserID: "u-nobody", Role: "sales", User: &dto.UserResponse{TeamID: "team-a", Role: "sales"}}
+	_, err = svc.GenerateCustoms(context.Background(), other, id)
+	var nf *errs.Error
+	if !errors.As(err, &nf) || nf.Status != 404 {
+		t.Errorf("不可见: err = %v", err)
 	}
 }
 

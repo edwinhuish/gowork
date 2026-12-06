@@ -422,6 +422,19 @@
 | 级联 | 删除商机本体 + 事件流 + 挂在该商机上的待办，同一事务 |
 | 响应 | `{ok: true, removed: {events, todos, quoteHistory}}`；quoteHistory 本库无对应表恒为 0（登记差异），events 计数当前恒 0（前端事件流随商机消失，计数展示可忽略） |
 
+## 6b.7 商机包装方案关联与报关资料预生成（已接真实实现）
+
+`PATCH /api/deals/{id}/packaging-plan`、`POST /api/deals/{id}/generate-customs`
+
+| 项 | 约定 |
+|---|---|
+| packaging-plan 请求体 | `{planId}`（trim 后 max 80；空串=解除关联） |
+| packaging-plan 校验 | 404「商机不存在」→ 400 已归档 → 客户可写 404/409 → planId 非空时查方案库：**本库无包装方案库，恒 503「包装方案库不可用」**（与 Node 仓储缺失同口径）；方案存在性 404 分支待方案库落地后启用 |
+| packaging-plan 事件 | 关联值变化才记 `updated` 事件：关联=「关联包装方案「名称」」、解除=「解除包装方案关联」 |
+| packaging-plan 响应 | `{deal}` |
+| generate-customs | 只读预生成；404「商机不存在」→ 客户缺失 404「请先关联客户」；单据源=关联 PI/CI 里 approved/exported 优先、再按 updatedAt 倒序取第一份，无则回退 `{type:"deal", label:"商机资料（未找到关联 PI/CI）"}` |
+| generate-customs 响应 | `{customsDocument, customer, deal, source}`；customsDocument 为报关要素摘要（客户公司/国家、商机标题/产品/数量/金额/币种、来源标注、生成时间）；完整报关单据生成属单据域，端点只提供商机侧取数骨架（登记差异） |
+
 ## 6c. 待办列表（已接真实查询）
 
 `GET /api/todos`

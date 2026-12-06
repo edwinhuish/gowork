@@ -47,6 +47,10 @@ type DealService interface {
 	ClosedList(ctx context.Context, actor *ctxs.Principal, q dto.DealClosedQuery) (*dto.DealClosedListResponse, error)
 	// Delete 删除商机（契约 6b.6）；有关联单据 400，级联清事件与待办。
 	Delete(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealDeleteResponse, error)
+	// SetPackagingPlan 关联/解除包装方案（契约 6b.7）。
+	SetPackagingPlan(ctx context.Context, actor *ctxs.Principal, id string, req dto.DealPackagingPlanRequest) (*dto.DealActionResponse, error)
+	// GenerateCustoms 报关资料预生成（契约 6b.7，只读）。
+	GenerateCustoms(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealCustomsResponse, error)
 }
 
 type dealService struct {

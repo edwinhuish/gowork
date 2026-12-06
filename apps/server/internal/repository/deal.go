@@ -7,6 +7,7 @@ import (
 	"gorm.io/gorm"
 
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/errs"
 )
 
 // DealRepository 是商机的数据访问接口。
@@ -44,8 +45,12 @@ type DealRepository interface {
 	// DeleteTodosByDeal 删除挂在商机上的待办，返回删除行数（对齐 Node 响应里的 removed.todos）。
 	DeleteTodosByDeal(ctx context.Context, dealID string) (int64, error)
 
-	// TradeDocumentsByDeal 取商机关联的单据（删除前置校验：有关联单据先 400）。
+	// TradeDocumentsByDeal 取商机关联的单据（删除前置校验；generate-customs 取最新 PI/CI）。
 	TradeDocumentsByDeal(ctx context.Context, dealID string) ([]model.TradeDocument, error)
+
+	// GetPackagingPlan 取团队下的包装方案（packaging-plan 关联端点校验用）；
+	// 本库无 packaging_plans 表，当前恒返回 notfound 标记，由 service 决定 503/404。
+	GetPackagingPlan(ctx context.Context, teamID, planID string) (string, error)
 }
 
 type dealRepository struct {
@@ -136,4 +141,10 @@ func (r *dealRepository) TradeDocumentsByDeal(ctx context.Context, dealID string
 		return nil, fmt.Errorf("查询商机关联单据 %s: %w", dealID, err)
 	}
 	return list, nil
+}
+
+// GetPackagingPlan 本库无包装方案库（Node 的 getPackagingPlanRepository 缺失场景），
+// 与 Node 一致返回不可用，service 层映射 503「包装方案库不可用」。
+func (r *dealRepository) GetPackagingPlan(context.Context, string, string) (string, error) {
+	return "", errs.New(503, "包装方案库不可用")
 }

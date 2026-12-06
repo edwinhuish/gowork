@@ -224,6 +224,11 @@ status/stage/month 过滤，closedAt||archivedAt 倒序，counts{won,lost,revisi
 400（列前 3 份 type+编号）→ 同事务级联删除商机/事件流/挂商机待办；响应
 `{ok, removed{events,todos,quoteHistory}}`（quoteHistory 恒 0，本库无对应表；events 计数恒 0）。
 
+**商机包装方案与报关预生成已接真实实现**（契约 6b.7）：`PATCH /api/deals/:id/packaging-plan`
+（空串解除；planId 非空恒 503「包装方案库不可用」，本库无方案库；值变化才记 updated 事件）、
+`POST /api/deals/:id/generate-customs`（只读；PI/CI 里 approved/exported 优先 + updatedAt 倒序
+取第一份，无单据回退商机资料；customsDocument 为要素摘要，完整报关单据生成属单据域）。
+
 **待办列表也已接真实查询**：`GET /api/todos` → `{todos:[...]}`。待办是**个人数据**，可见性用
 `canSeePersonalData`（`todo.ownerId == 当前用户 id`），**不看角色、不看团队**——管理员也只看自己的；
 平台身份返回空列表。排序 `done ASC, created_at DESC`。`status` 空兜底 `"pending"`；`dueAt` 是字符串

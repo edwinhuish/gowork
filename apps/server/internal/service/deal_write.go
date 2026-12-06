@@ -1081,6 +1081,159 @@ func (s *dealService) Delete(ctx context.Context, actor *ctxs.Principal, id stri
 	return out, nil
 }
 
+// SetPackagingPlan 关联/解除包装方案（Node deals.ts:310-343）。planId 空串=解除；
+// 有值时查方案库——本库无包装方案库，恒 503「包装方案库不可用」（与 Node 仓储缺失同口径）；
+// 关联值变化才记 updated 事件。
+func (s *dealService) SetPackagingPlan(ctx context.Context, actor *ctxs.Principal, id string, req dto.DealPackagingPlanRequest) (*dto.DealActionResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	var out *dto.DealActionResponse
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		deal, err := s.dealScoped(ctx, actor, id)
+		if err != nil {
+			return err
+		}
+		if deal.ArchivedAt != nil {
+			return errs.BadRequest("已归档商机不能编辑")
+		}
+		if err := s.ensureDealCustomerWritable(ctx, actor, deal.CustomerID); err != nil {
+			return err
+		}
+		planID := strings.TrimSpace(req.PlanID)
+		planName := ""
+		if planID != "" {
+			planName, err = s.deals.GetPackagingPlan(ctx, actor.TeamID(), planID)
+			if err != nil {
+				return err // 503 包装方案库不可用（本库无方案库）
+			}
+		}
+		previous := deal.PackagingPlanID
+		deal.PackagingPlanID = planID
+		if previous != planID {
+			now := time.Now().UTC()
+			deal.UpdatedAt = now
+			if err := s.deals.Update(ctx, deal); err != nil {
+				return err
+			}
+			content := "解除包装方案关联"
+			if planID != "" {
+				content = fmt.Sprintf("关联包装方案「%s」", planName)
+			}
+			if err := s.deals.CreateEvent(ctx, &model.DealEvent{
+				ID:           fmt.Sprintf("de_%d_%s", now.UnixMilli(), randomSuffix6()),
+				DealID:       deal.ID,
+				Type:         "updated",
+				Content:      content,
+				OperatorID:   actor.UserID,
+				NextAction:   ptrS(deal.NextAction),
+				NextActionAt: ptrS(deal.NextActionAt),
+				CreatedAt:    now,
+			}); err != nil {
+				return err
+			}
+		}
+		out = &dto.DealActionResponse{Deal: dealToResponse(deal)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GenerateCustoms 报关资料预生成（Node deals.ts:804-837，只读）。优先取关联的
+// PI/CI（approved/exported 优先，再按 updatedAt 倒序取第一份），无单据回退商机资料。
+// 报关单据模型的完整生成逻辑（generateCustomsDocumentFromDeal）属单据域，这里给
+// 商机侧骨架：404 校验 + 客户 + 来源标注，customsDocument 以派生字段摘要返回。
+func (s *dealService) GenerateCustoms(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealCustomsResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	deal, err := s.dealScoped(ctx, actor, id)
+	if err != nil {
+		return nil, err
+	}
+	customer, err := s.dealCustomerByTeam(ctx, deal.CustomerID, actor.TeamID())
+	if err != nil {
+		return nil, errs.ErrNotFound.WithMsg("请先关联客户")
+	}
+
+	docs, err := s.deals.TradeDocumentsByDeal(ctx, deal.ID)
+	if err != nil {
+		return nil, err
+	}
+	// PI/CI 过滤 + approved/exported 优先 + updatedAt 倒序（Node 同口径）。
+	var best *model.TradeDocument
+	for i := range docs {
+		d := &docs[i]
+		if d.DocType != "PI" && d.DocType != "CI" {
+			continue
+		}
+		if best == nil {
+			best = d
+			continue
+		}
+		bestApproved := docApproved(best)
+		dApproved := docApproved(d)
+		if dApproved != bestApproved {
+			if dApproved {
+				best = d
+			}
+			continue
+		}
+		if docUpdated(d) > docUpdated(best) { // RFC3339 字符串比较 = 时间倒序
+			best = d
+		}
+	}
+
+	source := dto.DealCustomsSource{Type: "deal", Label: "商机资料（未找到关联 PI/CI）"}
+	if best != nil {
+		source = dto.DealCustomsSource{
+			Type:  "trade_document",
+			Label: fmt.Sprintf("%s · %s", best.DocType, best.DocNumber),
+		}
+	}
+
+	customerView, err := s.buildCustomerView(ctx, customer)
+	if err != nil {
+		return nil, err
+	}
+	// 报关要素摘要：与 Node generateCustomsDocumentFromDeal 的取数口径一致
+	// （客户公司/国家、商机标题/产品/数量/金额、币种、关联单据编号）。
+	amount := fmt.Sprintf("%.2f", deal.Amount)
+	customs := map[string]any{
+		"customer":    customer.Company,
+		"country":     customer.Country,
+		"dealTitle":   deal.Title,
+		"product":     deal.Product,
+		"quantity":    deal.Quantity,
+		"amount":      amount,
+		"currency":    deal.Currency,
+		"sourceDoc":   source.Label,
+		"generatedAt": time.Now().UTC().Format(time.RFC3339),
+	}
+	return &dto.DealCustomsResponse{
+		CustomsDocument: customs,
+		Customer:        customerView,
+		Deal:            dealToResponse(deal),
+		Source:          source,
+	}, nil
+}
+
+// docApproved 单据是否已审批/已导出。
+func docApproved(d *model.TradeDocument) bool {
+	return d.Status != nil && (*d.Status == "approved" || *d.Status == "exported")
+}
+
+// docUpdated 排序键：updated_at 的 RFC3339（零值用空串沉底）。
+func docUpdated(d *model.TradeDocument) string {
+	if d.UpdatedAt == nil {
+		return ""
+	}
+	return d.UpdatedAt.UTC().Format(time.RFC3339Nano)
+}
+
 // ---- 进展记录（POST /:id/events）与胜率（GET /:id/win-probability） ----
 
 // AddEvent 记录商机进展（Node deals.ts:450-484）。校验：404 → 客户可写 →

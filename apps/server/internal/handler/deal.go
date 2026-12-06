@@ -204,3 +204,33 @@ func (h *DealHandler) Delete(c fuego.ContextNoBody) (dto.DealDeleteResponse, err
 	}
 	return *result, nil
 }
+
+// SetPackagingPlan 处理 PATCH /api/deals/{id}/packaging-plan。
+func (h *DealHandler) SetPackagingPlan(c fuego.ContextWithBody[dto.DealPackagingPlanRequest]) (dto.DealActionResponse, error) {
+	p, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.DealActionResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.DealActionResponse{}, err
+	}
+	result, err := h.deals.SetPackagingPlan(c.Request().Context(), p, c.PathParam("id"), body)
+	if err != nil {
+		return dto.DealActionResponse{}, err
+	}
+	return *result, nil
+}
+
+// GenerateCustoms 处理 POST /api/deals/{id}/generate-customs。
+func (h *DealHandler) GenerateCustoms(c fuego.ContextNoBody) (dto.DealCustomsResponse, error) {
+	p, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.DealCustomsResponse{}, errs.ErrUnauthorized
+	}
+	result, err := h.deals.GenerateCustoms(c.Request().Context(), p, c.PathParam("id"))
+	if err != nil {
+		return dto.DealCustomsResponse{}, err
+	}
+	return *result, nil
+}

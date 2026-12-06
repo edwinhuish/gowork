@@ -244,3 +244,23 @@ type DealDeleteResponse struct {
 	OK      bool              `json:"ok"`
 	Removed DealRemovedCounts `json:"removed"`
 }
+
+// DealPackagingPlanRequest 是 PATCH /api/deals/{id}/packaging-plan 的入参；
+// planId 空串 = 解除关联。
+type DealPackagingPlanRequest struct {
+	PlanID string `json:"planId"`
+}
+
+// DealCustomsSource 是报关资料的取数来源标注。
+type DealCustomsSource struct {
+	Type  string `json:"type"` // trade_document | deal
+	Label string `json:"label"`
+}
+
+// DealCustomsResponse 是 POST /api/deals/{id}/generate-customs 的响应体。
+type DealCustomsResponse struct {
+	CustomsDocument map[string]any    `json:"customsDocument"`
+	Customer        *CustomerResponse `json:"customer"`
+	Deal            DealResponse      `json:"deal"`
+	Source          DealCustomsSource `json:"source"`
+}

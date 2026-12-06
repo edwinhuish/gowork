@@ -433,6 +433,15 @@ func registerRoutes(
 		slices.Concat(doc("deleteDeal", "删除商机", "deal"),
 			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
 	)
+	// 包装方案关联与报关资料预生成（契约 6b.7）。
+	fuego.Patch(s, "/api/deals/{id}/packaging-plan", h.Deal.SetPackagingPlan,
+		slices.Concat(doc("setDealPackagingPlan", "关联/解除包装方案", "deal"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable))...,
+	)
+	fuego.Post(s, "/api/deals/{id}/generate-customs", h.Deal.GenerateCustoms,
+		slices.Concat(doc("generateDealCustoms", "商机报关资料预生成", "deal"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
 
 	// 待办列表已接上真实查询：只返回本人待办（canSeePersonalData）。
 	fuego.Get(s, "/api/todos", h.Todo.List,

@@ -181,6 +181,11 @@
   - `DELETE /api/deals/{id}` → `{ ok: true, removed: { events, todos, quoteHistory } }`。
     有关联单据回 400（文案列出前 3 份单据 type+编号），需先处理单据；删除成功后商机、
     事件流与挂商机待办一并消失，前端需同步清空本地缓存态。
+  - `PATCH /api/deals/{id}/packaging-plan`（body `{planId}`，空串=解除）→ `{ deal }`。
+    本库暂无包装方案库，planId 非空恒 503「包装方案库不可用」；解除关联与重复同值不记事件。
+  - `POST /api/deals/{id}/generate-customs` → `{ customsDocument, customer, deal, source }`。
+    只读预生成；source ∈ trade_document（关联 PI/CI，label「PI · 编号」）| deal（回退）；
+    customsDocument 为报关要素摘要对象，前端直接展示即可。
 - 待办列表：`GET /api/todos`，响应 `{ todos: Todo[] }`。`Todo` 逐字段对应 `src/modules/models.ts` 的 `Todo`。
   **只返回当前登录用户本人的待办**（与角色/团队无关）；排序 `done ASC, created_at DESC`；
   `status` 空兜底 `"pending"`；`dueAt` 是字符串（可为自然语言）。`impactAmount` 为 NULL、
