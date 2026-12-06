@@ -716,3 +716,242 @@ func absInt(v int) int {
 	}
 	return v
 }
+
+// ---- 进展记录（POST /:id/events）与胜率（GET /:id/win-probability） ----
+
+// AddEvent 记录商机进展（Node deals.ts:450-484）。校验：404 → 客户可写 →
+// 400 已归档；更新 nextAction/nextActionAt；payment 类型 content 加财务核销后缀；
+// 事件 fromStage=toStage=当前阶段（记录进展不推进阶段）。
+func (s *dealService) AddEvent(ctx context.Context, actor *ctxs.Principal, id string, req dto.DealEventCreateRequest) (*dto.DealEventCreateResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+
+	var out *dto.DealEventCreateResponse
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		deal, err := s.deals.GetByID(ctx, id)
+		if err != nil {
+			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
+		}
+		if !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
+		}
+		if err := s.ensureDealCustomerWritable(ctx, actor, deal.CustomerID); err != nil {
+			return err
+		}
+		if deal.ArchivedAt != nil {
+			return errs.BadRequest("已归档商机不能记录新进展")
+		}
+
+		now := time.Now().UTC()
+		deal.NextAction = req.NextAction
+		deal.NextActionAt = req.NextActionAt
+		deal.UpdatedAt = now
+		if err := s.deals.Update(ctx, deal); err != nil {
+			return err
+		}
+
+		content := req.Content
+		if req.Type == "payment" {
+			content += "（销售记录，未经财务核销）"
+		}
+		event := &model.DealEvent{
+			ID:           fmt.Sprintf("de_%d_%s", now.UnixMilli(), randomSuffix6()),
+			DealID:       deal.ID,
+			Type:         req.Type,
+			Content:      content,
+			OperatorID:   actor.UserID,
+			FromStage:    ptrS(deal.Stage),
+			ToStage:      ptrS(deal.Stage),
+			NextAction:   ptrS(deal.NextAction),
+			NextActionAt: ptrS(deal.NextActionAt),
+			CreatedAt:    now,
+		}
+		if err := s.deals.CreateEvent(ctx, event); err != nil {
+			return err
+		}
+
+		out = &dto.DealEventCreateResponse{
+			Deal:  dealToResponse(deal),
+			Event: dealEventToResponse(event, map[string]string{actor.UserID: actor.User.Name}),
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Stage 胜率五因子（deals.ts:691-734）：
+// 阶段基准分 / 客户历史成交率 / 近 7 天跟进次数×20 / 金额与已成交均价比值 / 当前阶段停留天数。
+var dealStageScores = map[string]int{
+	"询盘": 5, "已联系": 15, "已报价": 30, "样品": 50, "谈判": 75, "成交": 100, "丢单": 0,
+}
+
+// WinProbability 胜率评估（Node deals.ts:683-775）：只读端点，不写库。
+// 可见性 404；五个因子加权 0.35/0.20/0.20/0.10/0.15，总分夹 [1,99]。
+func (s *dealService) WinProbability(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealWinProbabilityResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+
+	deal, err := s.deals.GetByID(ctx, id)
+	if err != nil {
+		return nil, errs.ErrNotFound.WithMsg(dealNotFoundMsg)
+	}
+	if !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+		return nil, errs.ErrNotFound.WithMsg(dealNotFoundMsg)
+	}
+
+	// 该商机的全部事件（按 createdAt 升序——Node localeCompare）。
+	events, err := s.deals.EventsByDeal(ctx, []string{deal.ID})
+	if err != nil {
+		return nil, fmt.Errorf("读取商机事件: %w", err)
+	}
+	// 同客户其它商机的成交/丢单计数（Factor 2）。
+	allDeals, err := s.deals.ListByTeam(ctx, deal.TeamID)
+	if err != nil {
+		return nil, fmt.Errorf("读取商机列表: %w", err)
+	}
+
+	// Factor 1: 阶段进展。
+	stageScore, ok := dealStageScores[deal.Stage]
+	if !ok {
+		stageScore = 10
+	}
+
+	// Factor 2: 客户历史成交率（排除当前商机）。
+	wonCount, lostCount := 0, 0
+	for i := range allDeals {
+		d := &allDeals[i]
+		if d.CustomerID != deal.CustomerID || d.ID == deal.ID {
+			continue
+		}
+		switch d.Stage {
+		case "成交":
+			wonCount++
+		case "丢单":
+			lostCount++
+		}
+	}
+	totalClosed := wonCount + lostCount
+	customerWinRate := 50
+	if totalClosed > 0 {
+		customerWinRate = int(math.Round(float64(wonCount) / float64(totalClosed) * 100))
+	}
+	customerScore := 50
+	if totalClosed > 0 {
+		customerScore = customerWinRate
+	}
+
+	// Factor 3: 近 7 天跟进次数 ×20，封顶 100。
+	now := time.Now().UTC()
+	sevenDaysAgo := now.Add(-7 * 24 * time.Hour)
+	recentCount := 0
+	for i := range events {
+		if events[i].CreatedAt.After(sevenDaysAgo) {
+			recentCount++
+		}
+	}
+	followUpScore := recentCount * 20
+	if followUpScore > 100 {
+		followUpScore = 100
+	}
+
+	// Factor 4: 金额与同币种已成交均价的比值（0.5-2.0 → 80，0.3-3.0 → 60，否则 30）。
+	wonSum, wonN := 0.0, 0
+	for i := range allDeals {
+		d := &allDeals[i]
+		if d.Stage == "成交" && d.Currency == deal.Currency {
+			wonSum += d.Amount
+			wonN++
+		}
+	}
+	amountScore := 50
+	amountDesc := "无参考数据"
+	var avgWonAmount float64
+	if wonN > 0 {
+		avgWonAmount = wonSum / float64(wonN)
+	}
+	if avgWonAmount > 0 {
+		ratio := deal.Amount / avgWonAmount
+		switch {
+		case ratio >= 0.5 && ratio <= 2.0:
+			amountScore = 80
+		case ratio >= 0.3 && ratio <= 3.0:
+			amountScore = 60
+		default:
+			amountScore = 30
+		}
+		amountDesc = fmt.Sprintf("%s %s vs 均价 %s", deal.Currency, formatMoney(deal.Amount), formatMoney(math.Round(avgWonAmount)))
+	}
+
+	// Factor 5: 阶段动能（停留天数越短越好；100-5×days，夹 [10,100]）。
+	stageChanged := firstTime(deal.StageChangedAt, now)
+	daysInStage := int(math.Floor(now.Sub(stageChanged).Hours() / 24))
+	momentumScore := 100 - daysInStage*5
+	if momentumScore < 10 {
+		momentumScore = 10
+	}
+	if momentumScore > 100 {
+		momentumScore = 100
+	}
+
+	winProbability := math.Round(
+		float64(stageScore)*0.35 +
+			float64(customerScore)*0.20 +
+			float64(followUpScore)*0.20 +
+			float64(amountScore)*0.10 +
+			float64(momentumScore)*0.15)
+	if winProbability < 1 {
+		winProbability = 1
+	}
+	if winProbability > 99 {
+		winProbability = 99
+	}
+
+	// 建议文案（顺序对齐 Node）。
+	advice := []string{}
+	switch {
+	case stageScore >= 75:
+		advice = append(advice, "商机已进入谈判阶段，建议尽快确认合同条款并安排签约。")
+	case stageScore >= 50:
+		advice = append(advice, "已进入样品阶段，建议在48小时内跟进客户反馈并准备报价确认。")
+	case stageScore >= 30:
+		advice = append(advice, "已完成报价，建议主动跟进客户反馈，避免报价超期。")
+	default:
+		advice = append(advice, "商机处于早期阶段，建议尽快建立联系并了解客户需求。")
+	}
+	if followUpScore < 40 {
+		advice = append(advice, "近期跟进频率偏低，建议本周至少完成2次有效跟进。")
+	}
+	if customerScore >= 70 {
+		advice = append(advice, "该客户历史成交率高，建议加大投入力度。")
+	} else if customerScore < 30 && totalClosed > 0 {
+		advice = append(advice, "该客户历史成交率偏低，建议谨慎评估投入。")
+	}
+	if daysInStage > 14 {
+		advice = append(advice, fmt.Sprintf("当前阶段已停留%d天，建议推动进入下一阶段。", daysInStage))
+	}
+
+	customerDesc := "无历史数据 · 50%"
+	if totalClosed > 0 {
+		customerDesc = fmt.Sprintf("%d胜%d负 · %d%%", wonCount, lostCount, customerWinRate)
+	}
+	followDesc := fmt.Sprintf("近7天%d次跟进", recentCount)
+	momentumDesc := fmt.Sprintf("当前阶段停留%d天", daysInStage)
+
+	return &dto.DealWinProbabilityResponse{
+		WinProbability: int(winProbability),
+		Factors: []dto.DealWinProbabilityFactor{
+			{Name: "阶段进展", Score: stageScore, Description: fmt.Sprintf("%s阶段 · 基准%d%%", deal.Stage, stageScore)},
+			{Name: "客户成交率", Score: customerScore, Description: customerDesc},
+			{Name: "跟进频率", Score: followUpScore, Description: followDesc},
+			{Name: "金额合理度", Score: amountScore, Description: amountDesc},
+			{Name: "阶段动能", Score: momentumScore, Description: momentumDesc},
+		},
+		Advice:   strings.Join(advice, ""),
+		IsClosed: deal.Stage == "成交" || deal.Stage == "丢单",
+	}, nil
+}

@@ -149,6 +149,26 @@
     `packagingPlanId` 不传保持原值、传空串清空；`ownerId/teamId` 跟随新客户。
     不存在/不可见 404「商机不存在」；已归档 400「已归档商机不能编辑」；事件流自动记
     `updated` 事件（改了客户/金额/下一动作时），前端无需自行补事件。
+  - `PATCH /api/deals/{id}/stage`（body `{stage, result, nextAction?, nextActionAt?,
+    expectedCloseAt?, transitionReason?, wonReason?}`）→ `{ deal, customer }`。
+    必填 `stage(1..200)` 与 `result(1..2000)`。阶段按活跃序 `询盘→已联系→已报价→样品→谈判→成交`
+    **相邻推进**（`distance==0` 回 400「请选择不同的目标阶段」；`distance>1` 需管理员 override
+    权限并附 `transitionReason`，否则 400「默认只能相邻推进…」；注意样品→成交隔一档，须先过谈判）。
+    目标为已报价及以后必须带 `expectedCloseAt`；目标为成交必须带 `wonReason`（400「确认成交
+    必须填写客户确认依据」）。成交后端同步客户 `lifecycleStatus=won/wonAt/wonByDealId`；
+    **无论是否成交，响应都带完整派生视图 `customer`**。事件由后端按阶段记
+    `quote/sample/negotiation/won/stage`，前端无需补事件。
+  - `POST /api/deals/{id}/lost`（body `{category(1..80), reason(1..2000), revisitAt?}`）→
+    `{ deal }`。已成交回 400「已成交商机不能标记丢单」；已归档 400；已丢单可重复提交。
+    后端更新丢单原因/复访日期并自动写下一动作（有 `revisitAt` →「按复访日期重新评估需求」，
+    否则「完成丢单复盘」），事件 `type=lost`。
+  - `POST /api/deals/{id}/events`（body `{type: follow_up|quote|sample|negotiation|payment,
+    content(1..2000), nextAction(必填), nextActionAt(必填)}`）→ `{ deal, event }`。
+    记录进展必须同步下一动作；`type=payment` 后端会给事件文案加「（销售记录，未经财务核销）」
+    后缀；事件不推进阶段（fromStage=toStage=当前阶段）；已归档 400。
+  - `GET /api/deals/{id}/win-probability` → `{ winProbability(1..99), factors[5]
+    {name,score,description}, advice, isClosed }`。只读端点；`isClosed` 为 true 时
+    （成交/丢单）展示终态提示即可，advice 为纯文本拼接的建议。
 - 待办列表：`GET /api/todos`，响应 `{ todos: Todo[] }`。`Todo` 逐字段对应 `src/modules/models.ts` 的 `Todo`。
   **只返回当前登录用户本人的待办**（与角色/团队无关）；排序 `done ASC, created_at DESC`；
   `status` 空兜底 `"pending"`；`dueAt` 是字符串（可为自然语言）。`impactAmount` 为 NULL、

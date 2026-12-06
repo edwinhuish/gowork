@@ -167,3 +167,35 @@ type DealLostRequest struct {
 type DealLostResponse struct {
 	Deal DealResponse `json:"deal"`
 }
+
+// DealEventCreateRequest 是 POST /api/deals/{id}/events 的入参（deals.ts:451-456）：
+// type ∈ follow_up/quote/sample/negotiation/payment，content 1..2000，
+// nextAction/nextActionAt 必填（记录进展必须同步下一动作）。
+type DealEventCreateRequest struct {
+	Type         string `json:"type" binding:"required,oneof=follow_up quote sample negotiation payment"`
+	Content      string `json:"content" binding:"required,min=1,max=2000"`
+	NextAction   string `json:"nextAction" binding:"required,min=1,max=200"`
+	NextActionAt string `json:"nextActionAt" binding:"required,min=1"`
+}
+
+// DealEventCreateResponse 是 POST /api/deals/{id}/events 的响应体：{deal, event}。
+type DealEventCreateResponse struct {
+	Deal  DealResponse      `json:"deal"`
+	Event DealEventResponse `json:"event"`
+}
+
+// DealWinProbabilityFactor 是胜率五因子中的一条。
+type DealWinProbabilityFactor struct {
+	Name        string `json:"name"`
+	Score       int    `json:"score"`
+	Description string `json:"description"`
+}
+
+// DealWinProbabilityResponse 是 GET /api/deals/{id}/win-probability 的响应体
+// （deals.ts:683-775）：加权总分夹在 [1,99]，isClosed 判断终态。
+type DealWinProbabilityResponse struct {
+	WinProbability int                        `json:"winProbability"`
+	Factors        []DealWinProbabilityFactor `json:"factors"`
+	Advice         string                     `json:"advice"`
+	IsClosed       bool                       `json:"isClosed"`
+}

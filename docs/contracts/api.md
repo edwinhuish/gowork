@@ -367,6 +367,38 @@
 `packagingPlanId` PATCH 时只有明确传了才改（不传保持原值，传空串清空）；
 `recommendationId` 当前透传忽略（商机建议引擎未移植，恒返回 `recommendation: null`）。
 
+## 6b.3 商机阶段流转与丢单（已接真实写入）
+
+`PATCH /api/deals/{id}/stage`、`POST /api/deals/{id}/lost`
+
+| 项 | 约定 |
+|---|---|
+| stage 请求体 | 必填 `stage(1..200)`/`result(1..2000)`；可选 `nextAction(1..200)`/`nextActionAt(1..200)`/`expectedCloseAt`/`transitionReason(1..2000)`/`wonReason(1..2000)` |
+| stage 校验顺序 | 404「商机不存在」（不可见同 404）→ 客户不可写 404/409 → 400 已归档 → 400 目标为「成交/丢单」用 lost 语义外的路径（丢单目标直接 400；成交走本端点，丢单走 lost）→ `distance == 0` 400「请选择不同的目标阶段」→ `distance > 1` 且无 override 权限或缺 `transitionReason` 400「默认只能相邻推进，请填写变更原因或联系管理员」→ `distance < 0` 且缺 reason 400 → 目标 index ≥ 2（已报价及以后）且缺 `expectedCloseAt` 400「…预计成交日期…」→ 目标为成交且缺 `wonReason` 400「确认成交必须填写客户确认依据」 |
+| stage 距离口径 | 活跃阶段序 `询盘,已联系,已报价,样品,谈判,成交`（丢单不在此列）；**样品(3)→成交(5) 距离为 2，必须先过谈判**。override 权限：IAM 快照 scope 含 `org_subtree`/`tenant` → 有；无快照 → admin/manager 有、sales 无；带快照但无该权限 → 无 |
+| stage 更新 | `stage`/`stageChangedAt=now`/`nextAction`/`nextActionAt`；`expectedCloseAt` 仅非空时覆盖；index ≥ 2 → `amountType=quoted`；成交 → `amountType=won`/`closedAt=now`/`wonReason`；**成交副作用（`recordAcquisitionOutcomeFeedback`/`ensureOrderForWonDeal`）与客户 `lifecycle=won` 同步：本提交完成客户同步，前两者拆到批次 F** |
+| stage 成功响应 | `{"deal": Deal, "customer": Customer 或 null}`——**不论是否成交都带 customer**（成交时含 `lifecycleStatus=won`/`wonAt`/`wonByDealId` 同步结果），由完整派生视图组装 |
+| stage 事件 | `type` 按 `dealEventTypeForStage`：已报价→`quote`、样品→`sample`、谈判→`negotiation`、成交→`won`、其余→`stage`；`content = result +（transitionReason ? `；变更原因：${r}` : ""）+（wonReason ? `；成交依据：${w}` : ""）` |
+| lost 请求体 | 必填 `category(1..80)`/`reason(1..2000)`；可选 `revisitAt` |
+| lost 校验 | 404 → 400 已归档 → 400 已成交「已成交商机不能标记丢单」；**已丢单可重复丢单（不拦）**；不校验客户可写 |
+| lost 更新 | `stage=丢单`/`stageChangedAt=now`/`closedAt=now`/`lostReasonCategory`/`lostReason`/`revisitAt`（空→不动）/`nextAction = revisitAt ? 按复访日期重新评估需求 : 完成丢单复盘`/`nextActionAt = revisitAt`（空→不动） |
+| lost 事件 | `type=lost`，`content = ${category}：${reason}` +（revisitAt ? `；计划 ${revisitAt} 复访` : ""） |
+| lost 成功响应 | `{"deal": Deal}` |
+| 事务 | 两条端点的 deal/customer 更新与事件同事务 |
+
+## 6b.4 商机进展记录与胜率（已接真实实现）
+
+`POST /api/deals/{id}/events`、`GET /api/deals/{id}/win-probability`
+
+| 项 | 约定 |
+|---|---|
+| events 请求体 | 必填 `type`（oneof `follow_up/quote/sample/negotiation/payment`）、`content(1..2000)`、`nextAction(1..200)`、`nextActionAt`；记录进展必须同步下一动作 |
+| events 校验 | 404「商机不存在」→ 客户不可写 404/409 → 400「已归档商机不能记录新进展」 |
+| events 更新 | deal.nextAction/nextActionAt/updatedAt；`type=payment` 时事件 content 追加「（销售记录，未经财务核销）」；事件 `fromStage=toStage=当前阶段`（不推进阶段） |
+| events 响应 | `{deal, event}` |
+| win-probability | 只读；404（不可见同）；五因子：阶段基准（询盘5/已联系15/已报价30/样品50/谈判75/成交100/丢单0，未知10）×0.35、客户历史成交率（同客户其它商机，排除自身）×0.20、近7天跟进次数×20 封顶100 ×0.20、金额与同币种已成交均价比（0.5-2→80/0.3-3→60/否则30，无均价→50）×0.10、当前阶段停留 100-5×天数 夹[10,100] ×0.15；总分 round 后夹 [1,99] |
+| win-probability 响应 | `{winProbability, factors[5]{name,score,description}, advice, isClosed}`；isClosed = 成交或丢单；advice 按 Node 顺序拼接（阶段建议 + 低频跟进 + 高/低成交率 + 停留超14天） |
+
 ## 6c. 待办列表（已接真实查询）
 
 `GET /api/todos`

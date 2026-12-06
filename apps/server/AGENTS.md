@@ -204,6 +204,14 @@ lost：404 → 400 已归档 → 400 已成交；**已丢单可重复丢单**；
 stageChangedAt/closedAt/lostReasonCategory/lostReason/revisitAt（空→不动）、nextAction 按 revisitAt 二选一、
 nextActionAt=revisitAt；事件 `type=lost`、`content=分类：原因[；计划 X 复访]`；响应 `{deal}`。
 
+**商机进展与胜率已接真实实现**：`POST /api/deals/:id/events` 与 `GET /api/deals/:id/win-probability`（契约 6b.4）。
+events：type oneof follow_up/quote/sample/negotiation/payment，content 1..2000，nextAction/nextActionAt 必填；
+404→客户可写→400 已归档「已归档商机不能记录新进展」；同步 deal.nextAction/nextActionAt；
+payment 类型事件 content 加后缀「（销售记录，未经财务核销）」；事件 fromStage=toStage=当前阶段；响应 `{deal, event}`。
+win-probability：只读五因子加权（阶段×0.35、客户历史成交率×0.20、近7天跟进×20 封顶×0.20、
+金额比已成交均价的档位分×0.10、阶段停留 100-5×天数×0.15），总分夹 [1,99]；
+响应 `{winProbability, factors[5], advice, isClosed}`（isClosed=成交/丢单）。
+
 **待办列表也已接真实查询**：`GET /api/todos` → `{todos:[...]}`。待办是**个人数据**，可见性用
 `canSeePersonalData`（`todo.ownerId == 当前用户 id`），**不看角色、不看团队**——管理员也只看自己的；
 平台身份返回空列表。排序 `done ASC, created_at DESC`。`status` 空兜底 `"pending"`；`dueAt` 是字符串

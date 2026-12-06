@@ -33,6 +33,10 @@ type DealService interface {
 	Stage(ctx context.Context, actor *ctxs.Principal, id string, req dto.DealStageRequest) (*dto.DealStageResponse, error)
 	// Lost 标记丢单（契约 6b.3）。
 	Lost(ctx context.Context, actor *ctxs.Principal, id string, req dto.DealLostRequest) (*dto.DealLostResponse, error)
+	// AddEvent 记录商机进展（契约 6b.4）。
+	AddEvent(ctx context.Context, actor *ctxs.Principal, id string, req dto.DealEventCreateRequest) (*dto.DealEventCreateResponse, error)
+	// WinProbability 胜率评估（契约 6b.4）。
+	WinProbability(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealWinProbabilityResponse, error)
 }
 
 type dealService struct {

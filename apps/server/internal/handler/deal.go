@@ -100,3 +100,33 @@ func (h *DealHandler) Lost(c fuego.ContextWithBody[dto.DealLostRequest]) (dto.De
 	}
 	return *result, nil
 }
+
+// AddEvent 处理 POST /api/deals/{id}/events，返回 {deal, event}。
+func (h *DealHandler) AddEvent(c fuego.ContextWithBody[dto.DealEventCreateRequest]) (dto.DealEventCreateResponse, error) {
+	p, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.DealEventCreateResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.DealEventCreateResponse{}, err
+	}
+	result, err := h.deals.AddEvent(c.Request().Context(), p, c.PathParam("id"), body)
+	if err != nil {
+		return dto.DealEventCreateResponse{}, err
+	}
+	return *result, nil
+}
+
+// WinProbability 处理 GET /api/deals/{id}/win-probability，返回五因子胜率。
+func (h *DealHandler) WinProbability(c fuego.ContextNoBody) (dto.DealWinProbabilityResponse, error) {
+	p, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.DealWinProbabilityResponse{}, errs.ErrUnauthorized
+	}
+	result, err := h.deals.WinProbability(c.Request().Context(), p, c.PathParam("id"))
+	if err != nil {
+		return dto.DealWinProbabilityResponse{}, err
+	}
+	return *result, nil
+}

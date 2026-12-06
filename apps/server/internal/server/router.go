@@ -403,6 +403,15 @@ func registerRoutes(
 		slices.Concat(doc("loseDeal", "标记丢单", "deal"),
 			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
 	)
+	// 进展记录与胜率（契约 6b.4）。
+	fuego.Post(s, "/api/deals/{id}/events", h.Deal.AddEvent,
+		slices.Concat(doc("addDealEvent", "记录商机进展", "deal"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Get(s, "/api/deals/{id}/win-probability", h.Deal.WinProbability,
+		slices.Concat(doc("dealWinProbability", "商机胜率评估", "deal"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
 
 	// 待办列表已接上真实查询：只返回本人待办（canSeePersonalData）。
 	fuego.Get(s, "/api/todos", h.Todo.List,

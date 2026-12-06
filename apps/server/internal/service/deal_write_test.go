@@ -630,6 +630,126 @@ func TestDealLost(t *testing.T) {
 	}
 }
 
+// TestDealAddEvent：记录进展——nextAction 同步、payment 后缀、事件双阶段同值、归档拦截。
+func TestDealAddEvent(t *testing.T) {
+	svc, deals, _, tx := newDealWriteFixture()
+	out, _ := svc.Create(context.Background(), dealActor("team-a"), dealCreateReq())
+	id := out.Deal.ID
+
+	got, err := svc.AddEvent(context.Background(), dealActor("team-a"), id, dto.DealEventCreateRequest{
+		Type:         "follow_up",
+		Content:      "客户确认下周复购意向",
+		NextAction:   "发送正式报价",
+		NextActionAt: "2026-12-09",
+	})
+	if err != nil {
+		t.Fatalf("AddEvent: %v", err)
+	}
+	if tx.calls == 0 {
+		t.Error("事件记录应包事务")
+	}
+	if got.Deal.NextAction != "发送正式报价" || got.Deal.NextActionAt != "2026-12-09" {
+		t.Errorf("deal 下一动作 = %s/%s", got.Deal.NextAction, got.Deal.NextActionAt)
+	}
+	if got.Event.Type != "follow_up" || got.Event.Content != "客户确认下周复购意向" {
+		t.Errorf("event = %+v", got.Event)
+	}
+	ev := deals.events[len(deals.events)-1]
+	if ev.FromStage == nil || ev.ToStage == nil || *ev.FromStage != "询盘" || *ev.ToStage != "询盘" {
+		t.Errorf("事件阶段 = %v/%v，记录进展不推进阶段", ev.FromStage, ev.ToStage)
+	}
+
+	// payment 类型：content 加后缀。
+	got2, err := svc.AddEvent(context.Background(), dealActor("team-a"), id, dto.DealEventCreateRequest{
+		Type: "payment", Content: "客户口头承诺付款", NextAction: "等款", NextActionAt: "2026-12-10",
+	})
+	if err != nil {
+		t.Fatalf("AddEvent payment: %v", err)
+	}
+	if got2.Event.Content != "客户口头承诺付款（销售记录，未经财务核销）" {
+		t.Errorf("payment content = %q", got2.Event.Content)
+	}
+
+	// 归档商机 → 400。
+	_, err = svc.AddEvent(context.Background(), dealActor("team-a"), "d-archived", dto.DealEventCreateRequest{
+		Type: "follow_up", Content: "试试", NextAction: "x", NextActionAt: "2026-12-11",
+	})
+	var badReq *errs.Error
+	if !errors.As(err, &badReq) || !strings.Contains(badReq.Msg, "已归档商机不能记录新进展") {
+		t.Errorf("归档拦截: err = %v", err)
+	}
+
+	// 不可见商机 → 404。
+	other := &ctxs.Principal{UserID: "u-nobody", Role: "sales", User: &dto.UserResponse{TeamID: "team-a", Role: "sales"}}
+	_, err = svc.AddEvent(context.Background(), other, id, dto.DealEventCreateRequest{
+		Type: "follow_up", Content: "试试", NextAction: "x", NextActionAt: "2026-12-11",
+	})
+	if !errors.As(err, &badReq) || badReq.Status != 404 {
+		t.Errorf("不可见: err = %v", err)
+	}
+}
+
+// TestDealWinProbability：五因子加权与终态短路。
+func TestDealWinProbability(t *testing.T) {
+	svc, _, _, _ := newDealWriteFixture()
+	out, _ := svc.Create(context.Background(), dealActor("team-a"), dealCreateReq())
+	id := out.Deal.ID
+
+	got, err := svc.WinProbability(context.Background(), dealActor("team-a"), id)
+	if err != nil {
+		t.Fatalf("WinProbability: %v", err)
+	}
+	if len(got.Factors) != 5 {
+		t.Fatalf("因子数 = %d, want 5", len(got.Factors))
+	}
+	if got.WinProbability < 1 || got.WinProbability > 99 {
+		t.Errorf("胜率越界 = %d", got.WinProbability)
+	}
+	if got.IsClosed {
+		t.Error("询盘不是终态")
+	}
+	if got.Advice == "" {
+		t.Error("建议不应为空")
+	}
+
+	// 成交 → isClosed。询盘→已联系→已报价→样品→谈判→成交，全程相邻。
+	req := dealStageReq("已联系")
+	if _, err := svc.Stage(context.Background(), dealActor("team-a"), id, req); err != nil {
+		t.Fatalf("Stage 已联系: %v", err)
+	}
+	req = dealStageReq("已报价")
+	req.ExpectedCloseAt = "2027-01-15"
+	if _, err := svc.Stage(context.Background(), dealActor("team-a"), id, req); err != nil {
+		t.Fatalf("Stage 已报价: %v", err)
+	}
+	if _, err := svc.Stage(context.Background(), dealActor("team-a"), id, dealStageReq("样品")); err != nil {
+		t.Fatalf("Stage 样品: %v", err)
+	}
+	if _, err := svc.Stage(context.Background(), dealActor("team-a"), id, dealStageReq("谈判")); err != nil {
+		t.Fatalf("Stage 谈判: %v", err)
+	}
+	won := dealStageReq("成交")
+	won.WonReason = "客户确认"
+	if _, err := svc.Stage(context.Background(), dealActor("team-a"), id, won); err != nil {
+		t.Fatalf("Stage 成交: %v", err)
+	}
+	got2, err := svc.WinProbability(context.Background(), dealActor("team-a"), id)
+	if err != nil {
+		t.Fatalf("WinProbability 成交后: %v", err)
+	}
+	if !got2.IsClosed {
+		t.Error("成交后 isClosed = false")
+	}
+
+	// 不可见 → 404。
+	other := &ctxs.Principal{UserID: "u-nobody", Role: "sales", User: &dto.UserResponse{TeamID: "team-a", Role: "sales"}}
+	_, err = svc.WinProbability(context.Background(), other, id)
+	var nf *errs.Error
+	if !errors.As(err, &nf) || nf.Status != 404 {
+		t.Errorf("不可见: err = %v", err)
+	}
+}
+
 // TestDealLostGuards：404 与已归档 400。
 func TestDealLostGuards(t *testing.T) {
 	svc, _, _, _ := newDealWriteFixture()
