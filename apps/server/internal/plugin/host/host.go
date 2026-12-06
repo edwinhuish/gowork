@@ -429,7 +429,16 @@ func (h *Host) dispatch(w http.ResponseWriter, r *http.Request, rec registry.Plu
 			notFound(w)
 			return
 		}
-		out, err = rt.Invoke(r.Context(), action, payload)
+		// 处理请求超时（plugins.md 5 节）：default 执行体也吃 CallTimeout，
+		// 不能只等客户端断开。
+		ctx, cancel := context.WithTimeout(r.Context(), h.cfg.CallTimeout)
+		defer cancel()
+		if !rt.HasAction(action) {
+			// 插件没登记这个动作：部署配置错误，按第 6 节给 unknown action 文案。
+			writeErr(w, http.StatusInternalServerError, "unknown action: "+action)
+			return
+		}
+		out, err = rt.Invoke(ctx, action, payload)
 	case rec.HasCode && rec.Runtime == manifest.RuntimeNodeJS:
 		h.mu.Lock()
 		nr := h.nodes[rec.Name]

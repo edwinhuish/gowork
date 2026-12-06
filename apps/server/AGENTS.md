@@ -848,9 +848,13 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 engine（goja）/ bridge / static / node / host 八个子包，装配产物是 `bootstrap.App.PluginHost`
 （`App.Close` 里一并关闭），路由在 `internal/server/router.go` 挂 `/api/x/`。
 配置项是 `plugin.dir` / `plugin.enabled`（`internal/config/config.go` 的 `Plugin` 结构，
-默认目录 `plugins`，名单为空 = 一个都不启用）。当前欠账（E2 接）：宿主动作注册表为空
-（`bootstrap` 里 `bridge.New()` 之后没人 `Register`），静态插件引用宿主动作会 500；
-管理面（启用/禁用/隔离的运维接口）与热重载未做。
+默认目录 `plugins`，名单为空 = 一个都不启用）。**测试覆盖（E2）**：plugins.md 第 14 节
+16 条用例全部落测（manifest / builder / static / sandbox / bridge / engine / host / registry
+各子包 `_test.go`）。当前欠账：宿主动作注册表为空（`bootstrap` 里 `bridge.New()` 之后没人
+`Register`），静态插件引用宿主动作会 500；管理面（启用/禁用/隔离的运维接口）与热重载未做；
+ZIP 上传与哈希登记链路未做（用例 1 的「坏哈希拒绝」只能测到 entry 摘要计算与 verify↔build
+比对，ZIP 级比对随上传链路补测）；engine 只有 goja 一个实现（用例 16 的双实现自检随第二个
+引擎补测）。
 
 - 命名统一用**插件 / plugin**（`internal/plugin`、`plugin.json`），
   不用「扩展 / extension / addon / module / capability」这些别名。
