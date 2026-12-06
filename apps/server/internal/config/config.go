@@ -64,6 +64,25 @@ type Config struct {
 	Cache    Cache    `yaml:"cache"`
 	JWT      JWT      `yaml:"jwt"`
 	Log      Log      `yaml:"log"`
+	Plugin   Plugin   `yaml:"plugin"`
+}
+
+// Plugin 是插件宿主配置（详见 docs/plugins.md）。
+type Plugin struct {
+	// Dir 是插件根目录，每个启用插件一个子目录；为空时禁用插件宿主。
+	Dir string `yaml:"dir"`
+	// Enabled 是启用插件的名单（目录名，kebab-case）。空名单 = 一个都不启用。
+	// nodejs 插件缺 Node 二进制时进 degraded，不阻断启动。
+	Enabled []string `yaml:"enabled"`
+}
+
+// PluginEnabled 返回启用插件的集合。
+func (p Plugin) PluginEnabled() map[string]bool {
+	m := make(map[string]bool, len(p.Enabled))
+	for _, n := range p.Enabled {
+		m[n] = true
+	}
+	return m
 }
 
 // App 是应用级元信息。
@@ -295,6 +314,11 @@ func (c *Config) applyDefaults() {
 	if c.Log.Format == "" {
 		c.Log.Format = "text"
 	}
+
+	if c.Plugin.Dir == "" {
+		c.Plugin.Dir = "plugins"
+	}
+	c.Plugin.Enabled = normalizeList(c.Plugin.Enabled)
 }
 
 // applyEnv 把环境变量写进 viper，返回本次真正生效的变量名（用于报错时给线索）。

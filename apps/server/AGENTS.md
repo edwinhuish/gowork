@@ -844,6 +844,14 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 完整设计（manifest、权限串、`public/` 静态路由、生命周期、测试清单）在
 [`docs/plugins.md`](docs/plugins.md)；本节只写「加插件时代码该放哪、不能碰什么」。
 
+**宿主已落地（E1）**：`internal/plugin/` 下 manifest / sandbox / registry / builder /
+engine（goja）/ bridge / static / node / host 八个子包，装配产物是 `bootstrap.App.PluginHost`
+（`App.Close` 里一并关闭），路由在 `internal/server/router.go` 挂 `/api/x/`。
+配置项是 `plugin.dir` / `plugin.enabled`（`internal/config/config.go` 的 `Plugin` 结构，
+默认目录 `plugins`，名单为空 = 一个都不启用）。当前欠账（E2 接）：宿主动作注册表为空
+（`bootstrap` 里 `bridge.New()` 之后没人 `Register`），静态插件引用宿主动作会 500；
+管理面（启用/禁用/隔离的运维接口）与热重载未做。
+
 - 命名统一用**插件 / plugin**（`internal/plugin`、`plugin.json`），
   不用「扩展 / extension / addon / module / capability」这些别名。
 - 只有一个分类维度：`runtime` = `default`（默认，宿主进程内）/ `nodejs`（Node 子进程）。
@@ -969,10 +977,8 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 | `database.driver` | `sqlite` | 也可 `postgres` / `mysql`，字段名一致 |
 | `cache.driver` | `memory`（落盘 `data/cache.snapshot`） | 也可 `redis`；`fallback_to_memory` 生产应为 false |
 | `jwt.secret` | 开发用固定串 | 生产必须用 `JWT_SECRET` 注入 32 位以上随机串 |
-| `plugins.dir` | `data/plugins` | 插件安装目录；`data/` 已被忽略，不要为此新增忽略规则 |
-| `plugins.enabled` | 空 | 空 = 加载目录下全部（仅非生产）；生产必须显式列出白名单 |
-| `plugins.watch` | 非生产 `true` | 热重载开关；生产必须 `false` |
-| `plugins.node.binary` | `node` | 仅 `runtime: nodejs` 的插件使用；缺失时这些插件 `degraded`，核心与其他插件不受影响 |
+| `plugin.dir` | `plugins` | 插件安装目录；为空串即禁用插件宿主。E1 落地值；文档旧名 `plugins.dir` 的 `data/plugins` 前缀未沿用 |
+| `plugin.enabled` | 空 | 启用插件名单（目录名）。空 = 一个都不启用（白名单语义）；nodejs 插件缺 Node 二进制时 degraded，不阻断启动 |
 | `log.level` / `log.format` | `info` / `text` | 生产建议 json |
 
 - 密码、JWT 密钥、DSN 生产一律走环境变量，不进仓库。

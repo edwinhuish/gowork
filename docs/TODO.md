@@ -7,7 +7,7 @@
 > - 任务从哪里来、为什么这样排，属于背景资料，不写在这里；策略与排期讨论在 `.ai/plan/`（本地，不入库）。
 > - 一条任务 = 一个可独立提交、可独立验证的单元；多条同类改动请拆行，不要合并成一行「做完某阶段」。
 > - 基线：2026-12-05 · A11 完成后（已实现 34 条真实 GET + 2 条 POST；兼容层已删除；业务写端点 0 个）。
-> - 进度：**阶段 A/B/C 全部完成**——B2 客户/供应商/线索/商机写端点（契约 5b/5c/6b 节）、B3 待办/计划任务/问题/案例/备忘/同行/提醒/订单写端点（6c–6i 节）、B4 errs 约束映射、B5 权限下沉 authz、B6 幂等重放中间件（4.4 节）、C1 成员与组织（6s）、C2 角色与权限（6t）、C3 临时授权与审计（6u）、C4 审批流（6v）、C5 IAM 快照三态。D6 `infra/scheduler` 定时任务调度器已完成（含提醒规则调度器移植）。剩余见 §4（阶段 D/E/F）。
+> - 进度：**阶段 A/B/C 全部完成**——B2 客户/供应商/线索/商机写端点（契约 5b/5c/6b 节）、B3 待办/计划任务/问题/案例/备忘/同行/提醒/订单写端点（6c–6i 节）、B4 errs 约束映射、B5 权限下沉 authz、B6 幂等重放中间件（4.4 节）、C1 成员与组织（6s）、C2 角色与权限（6t）、C3 临时授权与审计（6u）、C4 审批流（6v）、C5 IAM 快照三态。D6 `infra/scheduler` 定时任务调度器已完成（含提醒规则调度器移植）。E1 `internal/plugin` 插件宿主已完成（manifest/sandbox/registry/builder/engine(goja)/bridge/static/node/host 八个子包 + bootstrap/server/config 装配，设计正本接口已落地）。剩余见 §4（阶段 D/E/F）。
 > - **总前提：GoWork 是 GoodJob 的重构，最终只保留 GoWork。** GoodJob 是过渡实现，
 >   为回滚而暂时运行；不存在长期双活，也不需要为「两套并存」设计任何机制（见 §5）。
 
@@ -68,7 +68,6 @@
 | D3 | 文件中心（分块/续传、`Content-Range`） | P3 | 待开始 | 后端 | D2 | W14 | 本地磁盘布局需重写 | 断点续传用例通过 |
 | D4 | SSE 推送（`text/event-stream`，绕过裸 JSON 序列化钩子） | P3 | 待开始 | 后端 | B | W15 | 序列化钩子要单独绕开 | 事件顺序与 Node 一致 |
 | D5 | 邮件中心（`go-imap` + `go-smtp`） | P3 | 待开始 | 后端 | D6 | W16 | **已定：允许重设计**。`UID/UIDVALIDITY` 增量语义不必与 Node 一致，按 Go 侧更简洁的方案设计并写进契约；接受不做历史增量兼容 | 增量同步不重复不丢；契约登记与 Node 的差异 |
-| E1 | `internal/plugin` 宿主：manifest 校验、registry、builder、engine(goja)、node 子进程、bridge、static、sandbox | P3 | 待开始 | 后端 | 无（独立，风险最高） | W8–W11 | 设计正本 `apps/server/docs/plugins.md` | 设计正本的接口全部落地 |
 | E2 | 宿主测试：plugins.md 第 14 节 16 条用例全绿 | P3 | 待开始 | 后端 | E1 | W11 | 坏哈希/死循环/越权/热重载回滚 | 16 条全部通过 |
 | E3 | `whatsapp` 插件（`runtime: nodejs`） | P3 | 待开始 | 后端 | E2 | W12 | **已定：作为插件实现**，不另拆服务；协议部分保留在 Communication 服务，插件只做桥接 | 启用后行为与 Node 直连一致；禁用后核心不受影响 |
 | E4 | `mcp` 插件（`nodejs` 或静态 + 独立 worker） | P3 | 待开始 | 后端 | E2 | W12 | stdio 型需子进程 | 禁用后路由消失（40401） |

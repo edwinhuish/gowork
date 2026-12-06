@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"gorm.io/gorm"
@@ -21,6 +22,8 @@ import (
 	"example.com/app/internal/infra/scheduler"
 	"example.com/app/internal/model"
 	"example.com/app/internal/pkg/errs"
+	pluginbridge "example.com/app/internal/plugin/bridge"
+	pluginhost "example.com/app/internal/plugin/host"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server"
 	"example.com/app/internal/service"
@@ -41,7 +44,9 @@ type App struct {
 	// Sched 是进程内定时任务调度器（infra/scheduler）。Start 在 main 里调用；
 	// Stop 已并入 Close，按注册的倒序等待在跑的执行结束。
 	Sched *scheduler.Scheduler
-	Log   *slog.Logger
+	// PluginHost 是插件宿主（internal/plugin/host）；配置未启用时为 nil。
+	PluginHost *pluginhost.Host
+	Log        *slog.Logger
 }
 
 // models 是全部需要同步结构的模型。
@@ -323,6 +328,21 @@ func New(cfg *config.Config, version string) (*App, error) {
 	sched := scheduler.New(log)
 	sched.Register(service.ReminderRuleTask(reminderSvc.(service.ReminderWriteService), 30*time.Second))
 
+	// ---- 插件宿主（TODO E1）----
+	// 配置给了插件目录才启用；动作注册表目前为空——宿主动作（面向静态插件与
+	// 内嵌插件的 ctx.call）在 E2 接入业务时登记。nodejs 插件缺 Node 二进制时
+	// 进 degraded，不阻断启动。
+	var pluginHost *pluginhost.Host
+	var pluginActions *pluginbridge.Registry
+	if cfg.Plugin.Dir != "" {
+		pluginActions = pluginbridge.New()
+		pluginHost = pluginhost.New(pluginhost.Config{
+			Dir:     cfg.Plugin.Dir,
+			Enabled: cfg.Plugin.PluginEnabled(),
+		}, pluginActions, log)
+		pluginHost.Start()
+	}
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数与幂等重放缓存：登录接口按 IP 分桶、
 	// 带幂等键的写请求按用户隔离，计数与会话共享同一套存储，
@@ -359,18 +379,31 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Order:              handler.NewOrderHandler(orderSvc),
 		IamMgmt:            iamMgmtHandler,
 		Approval:           approvalHandler,
+		Plugins:            pluginHostHandler(pluginHost),
 	}, version)
 
 	app := &App{
-		Config: cfg, Server: httpServer, DB: db, Cache: c, Tx: txs, Sched: sched, Log: log,
+		Config: cfg, Server: httpServer, DB: db, Cache: c, Tx: txs, Sched: sched,
+		PluginHost: pluginHost, Log: log,
 	}
 
 	return app, nil
 }
 
+// pluginHostHandler 把宿主转成 http.Handler；未启用时返回 nil（路由不挂载）。
+func pluginHostHandler(h *pluginhost.Host) http.Handler {
+	if h == nil {
+		return nil
+	}
+	return h.Handler()
+}
+
 // Close 释放进程级资源，按依赖倒序关闭。调度器先停：任务体可能还在读库，
 // 关库前必须等它们退出。
 func (a *App) Close() {
+	if a.PluginHost != nil {
+		a.PluginHost.Close()
+	}
 	if a.Sched != nil {
 		a.Sched.Stop()
 	}

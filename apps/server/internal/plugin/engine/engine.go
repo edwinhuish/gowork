@@ -1,0 +1,349 @@
+// Package engine 是内嵌引擎的适配层：Compile / NewVM / Drain / Interrupt / Close / Name。
+//
+// 这是「插件对引擎无感」的落地点：*goja.Runtime、*goja.Value 等具体引擎类型
+// 不得越过本包边界（plugins.md 第 3 / 8.1 节）。当前唯一实现是 goja；
+// 换 quickjs-go 只加一个子实现，调用方与插件都不改。
+//
+// 超时用 Interrupt + wall-clock deadline。goja 没有内存硬上限，接受这一风险，
+// 靠 payload 上限、调用超时与「插件只装可信来源」控制；SetMemoryLimit 返回
+// ErrUnsupported，将来换实现即可生效。
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/dop251/goja"
+)
+
+// ErrUnsupported 是可选能力（如内存上限）在当前实现下不可用的哨兵。
+var ErrUnsupported = errors.New("engine: 当前实现不支持该能力")
+
+// errNotString 是「动作结果不是 JSON 字符串」的哨兵文案（loose 判定用它比对）。
+const errNotString = "engine: 动作结果必须是 JSON 字符串"
+
+// Program 是引擎私有的编译产物。
+type Program interface{ program() }
+
+// VM 是一个执行体实例。
+type VM interface{ vm() }
+
+// Engine 是内嵌引擎适配接口（形状见 plugins.md 8.1 节）。
+type Engine interface {
+	Compile(name string, src []byte) (Program, error)
+	NewVM(p Program) (VM, error)
+	Drain(vm VM) error // 微任务 / 计时器泵
+	Interrupt(vm VM)   // 超时中断
+	Close(vm VM)
+	Name() string // 仅供日志与健康检查
+	SetMemoryLimit(vm VM, limit int64) error
+}
+
+// Goja 是 goja 实现。零值可用。
+type Goja struct{}
+
+// New 返回 goja 实现。
+func New() Engine { return Goja{} }
+
+// Name 供日志字段 engine 使用。
+func (Goja) Name() string { return "goja" }
+
+type gojaProgram struct{ p *goja.Program }
+
+func (gojaProgram) program() {}
+
+type gojaVM struct {
+	r    *goja.Runtime
+	prog *goja.Program
+}
+
+func (gojaVM) vm() {}
+
+// Compile 编译源码。name 进错误信息与栈，src 是 bundle 后的 IIFE。
+func (Goja) Compile(name string, src []byte) (Program, error) {
+	p, err := goja.Compile(name, string(src), false)
+	if err != nil {
+		return nil, fmt.Errorf("engine: 编译失败: %w", err)
+	}
+	return gojaProgram{p: p}, nil
+}
+
+// NewVM 新建执行体（不执行 Program；执行由 runVM 在注入之后做——插件 bundle
+// 顶层就引用 __plugin，注入必须先于执行）。
+func (Goja) NewVM(p Program) (VM, error) {
+	gp, ok := p.(gojaProgram)
+	if !ok {
+		return nil, errors.New("engine: Program 类型不匹配")
+	}
+	return gojaVM{r: goja.New(), prog: gp.p}, nil
+}
+
+// runVM 在 VM 上执行 Program（注入完成后调用）。
+func (Goja) runVM(vm VM) error {
+	g, ok := vm.(gojaVM)
+	if !ok {
+		return errors.New("engine: VM 类型不匹配")
+	}
+	if _, err := g.r.RunProgram(g.prog); err != nil {
+		return fmt.Errorf("engine: 初始化执行失败: %w", err)
+	}
+	return nil
+}
+
+// Drain 泵微任务。goja 的 job 队列在顶层调用返回（leave）时推进：
+// resolve 发生后必须再进一次顶层执行，插件侧的 then 回调才跑。
+// 这里用一次空脚本触发。
+func (Goja) Drain(vm VM) error {
+	g, ok := vm.(gojaVM)
+	if !ok {
+		return errors.New("engine: VM 类型不匹配")
+	}
+	lockEval()
+	defer unlockEval()
+	if _, err := g.r.RunString(";"); err != nil {
+		return fmt.Errorf("engine: 微任务泵失败: %w", err)
+	}
+	return nil
+}
+
+// Interrupt 中断执行体当前调用，用于超时。
+func (Goja) Interrupt(vm VM) {
+	g, ok := vm.(gojaVM)
+	if !ok {
+		return
+	}
+	g.r.Interrupt(errors.New("engine: 执行被中断"))
+}
+
+// ClearInterrupt 清除一次中断标记：goja 的 Interrupt 是一次性闸门，
+// 中断后必须复位，否则执行体的下一次合法调用会被立刻打断。
+func (Goja) ClearInterrupt(vm VM) {
+	g, ok := vm.(gojaVM)
+	if !ok {
+		return
+	}
+	g.r.ClearInterrupt()
+}
+
+// Close 销毁执行体。goja 没有显式 Close，交给 GC；接口留位。
+func (Goja) Close(VM) {}
+
+// SetMemoryLimit 是可选能力：goja 没有内存硬上限，返回 ErrUnsupported
+// （plugins.md 8.1 节明确接受这一风险，将来换实现即可生效）。
+func (Goja) SetMemoryLimit(VM, int64) error { return ErrUnsupported }
+
+// eval 在 VM 里求值表达式。供包内调用；锁见 evalLock。
+func (Goja) eval(vm VM, expr string) (EvalResult, error) {
+	g, ok := vm.(gojaVM)
+	if !ok {
+		return EvalResult{}, errors.New("engine: VM 类型不匹配")
+	}
+	lockEval()
+	defer unlockEval()
+	v, err := g.r.RunString(expr)
+	if err != nil {
+		return EvalResult{}, fmt.Errorf("engine: %w", err)
+	}
+	return EvalResult{v: &evalValue{raw: v}}, nil
+}
+
+// evalJSONString 把求值结果取成 JSON 字符串；Promise 需先被 Drain 泵完。
+func (Goja) evalJSONString(vm VM, res EvalResult) (string, error) {
+	g, ok := vm.(gojaVM)
+	if !ok || g.r == nil {
+		return "", errors.New("engine: VM 类型不匹配")
+	}
+	v, ok := res.v.raw.(goja.Value)
+	if !ok {
+		return "", errors.New("engine: 结果类型不匹配")
+	}
+	// 统一路径：如果值是 Promise（async 动作），等它 settle。
+	if p, isP := v.Export().(*goja.Promise); isP {
+		lockEval()
+		r := p.Result()
+		unlockEval()
+		if goja.IsNull(r) || goja.IsUndefined(r) {
+			return "", errors.New("engine: promise 未 settle")
+		}
+		if s, isStr := r.Export().(string); isStr {
+			return s, nil
+		}
+		if e, isErr := r.Export().(error); isErr {
+			return "", fmt.Errorf("engine: promise 拒绝: %w", e)
+		}
+		return "", fmt.Errorf("engine: promise 结果不是字符串: %v", r.Export())
+	}
+	if s, isStr := v.Export().(string); isStr {
+		return s, nil
+	}
+	return "", errors.New(errNotString)
+}
+
+func isPromiseValue(v goja.Value) bool {
+	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+		return false
+	}
+	_, isPromise := v.Export().(*goja.Promise)
+	return isPromise
+}
+
+// evalLock 防止并发求值踩 goja 单线程运行时（Runtime.Invoke 已有一把锁，
+// 这里是引擎级兜底）。
+var evalLock sync.Mutex
+
+func lockEval()   { evalLock.Lock() }
+func unlockEval() { evalLock.Unlock() }
+
+// EvalResult 是一次求值的抽象结果。
+type EvalResult struct{ v *evalValue }
+
+// evalValue 持有具体引擎的值，不越过本包。
+type evalValue struct{ raw any }
+
+// RuntimeOptions 是初始化插件执行体时注入的宿主能力。
+type RuntimeOptions struct {
+	// Name / Version 进 ctx（ctx.name / ctx.version）与 console 前缀、日志字段。
+	Name    string
+	Version string
+	// Permissions / Requires 原样透给 ctx.call 的守门函数。
+	Permissions []string
+	Requires    []string
+	// Call 执行一次动作调用：payload/结果都是 JSON 字符串。
+	// 返回的 error 文案直接进插件（如 "unknown action: x"）。
+	Call func(action string, payloadJSON string) (resultJSON string, err error)
+	// Log 宿主日志器，插件 console 走它（带 [plugin:<name>] 前缀）。
+	Log interface {
+		Debug(msg string, args ...any)
+		Info(msg string, args ...any)
+		Warn(msg string, args ...any)
+		Error(msg string, args ...any)
+	}
+}
+
+// InitRuntime 编译 bundle、新建 VM、注入 ctx（console / 计时器桩 / ctx.call），
+// 调 onInit(ctx) 收集动作，返回可直接 Invoke 的执行体。initTimeout 到点视为
+// 启动失败（加载失败分支由调用方落状态）。
+func InitRuntime(eng Engine, bundle []byte, opts RuntimeOptions, initTimeout time.Duration) (*Runtime, error) {
+	prog, err := eng.Compile(opts.Name, bundle)
+	if err != nil {
+		return nil, err
+	}
+	vm, err := eng.NewVM(prog)
+	if err != nil {
+		return nil, err
+	}
+	g, ok := eng.(Goja)
+	if !ok {
+		return nil, errors.New("engine: 未知引擎实现")
+	}
+	rt := &Runtime{eng: eng, vm: vm, name: opts.Name}
+	// 注入先于执行：bundle 顶层就引用 __plugin / console。
+	if err := g.injectCtx(vm, opts); err != nil {
+		return nil, err
+	}
+	if err := g.runVM(vm); err != nil {
+		eng.Close(vm)
+		return nil, err
+	}
+	// esbuild 的 globalName IIFE 会整体替换 __plugin（只带 entry 导出）：
+	// 执行后补齐 actions 容器，动作注册表语义不受 bundle 形状影响。
+	if err := g.ensureActions(vm); err != nil {
+		eng.Close(vm)
+		return nil, err
+	}
+	if err := g.callOnInit(vm, initTimeout); err != nil {
+		eng.Close(vm)
+		return nil, err
+	}
+	return rt, nil
+}
+
+// Runtime 是一个已初始化的 default 插件执行体（宿主侧视图）。
+// 所有进入 goja 的调用都持 rt.mu：goja 运行时不是线程安全的。
+type Runtime struct {
+	eng  Engine
+	vm   VM
+	name string
+	mu   sync.Mutex
+}
+
+// Name 返回插件名（日志 / 健康检查用）。
+func (rt *Runtime) Name() string { return rt.name }
+
+// Close 销毁执行体。
+func (rt *Runtime) Close() {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.eng.Close(rt.vm)
+}
+
+// Invoke 调用插件导出的动作：__plugin.actions[action](payloadJSON) -> string|Promise<string>。
+//
+// 超时用 wall-clock + Interrupt；中断后 ClearInterrupt 复位闸门，下一次合法
+// 调用不受影响。错误文案不外泄栈细节（对外折叠由 host 做）。
+func (rt *Runtime) Invoke(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+
+	pl, err := json.Marshal(string(payload))
+	if err != nil {
+		return nil, fmt.Errorf("engine: payload 编码失败: %w", err)
+	}
+	g, ok := rt.eng.(Goja)
+	if !ok {
+		return nil, errors.New("engine: 未知引擎实现")
+	}
+	g.ClearInterrupt(rt.vm)
+	expr := fmt.Sprintf(`__plugin.actions[%q](%s)`, action, pl)
+
+	type outcome struct {
+		res json.RawMessage
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := g.eval(rt.vm, expr)
+		if err == nil {
+			err = g.Drain(rt.vm) // async 动作的微任务在这里跑完
+		}
+		if err == nil {
+			var s string
+			s, err = g.evalJSONString(rt.vm, res)
+			if err == nil {
+				done <- outcome{res: json.RawMessage(s)}
+				return
+			}
+		}
+		done <- outcome{err: err}
+	}()
+
+	select {
+	case o := <-done:
+		if o.err != nil {
+			return nil, o.err
+		}
+		return o.res, nil
+	case <-ctx.Done():
+		g.Interrupt(rt.vm)
+		<-done // 回收 goroutine
+		return nil, ctx.Err()
+	}
+}
+
+// HasAction 报告插件是否登记了某动作（宿主路由分派用）。
+func (rt *Runtime) HasAction(action string) bool {
+	g, ok := rt.eng.(Goja)
+	if !ok {
+		return false
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return g.HasAction(rt.vm, action)
+}
+
+// 接口断言：实现漂移在编译期报错。
+var _ Engine = Goja{}
