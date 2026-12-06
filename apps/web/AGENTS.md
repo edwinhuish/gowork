@@ -420,11 +420,19 @@
   ∈ self/org_unit/org_subtree/tenant/public_pool；无效 400「权限范围无效：{code}」；
   保护角色缺基线 400 含「不能取消或缩小」）、`PUT /api/v1/members/{id}/role-assignments`
   （`roleIds` 1–20 全量替换；空 400「至少保留一个角色」）。
+- 临时授权与审计（IAM 管理端点，已接真实读写；门禁/响应包装同上）。写端点：
+  `POST /api/v1/members/{id}/temporary-grants`（`permissionCode`/`scopeMode`/`validUntil`
+  未来且 ≤90 天/`reason` 必填/`ticketNo?`；无效 400「临时授权参数无效，截止时间必须在未来
+  90 天内」）、`DELETE /api/v1/member-temporary-grants/{id}`（404「临时授权不存在」）。
+  读端点：`GET /api/v1/access-audit-events?limit=&targetType=` → `{tenantId, events[]}`
+  （event 含 `actorIdentityId`/`actionCode`/`impactSummary`/`resultStatus` 等）；
+  `POST /api/v1/access/evaluate-preview` → `{data: {allowed, permissionCode, requestedScope,
+  matchedScopes, tenantId, reason}}`，预览与真实求值同一函数。
 - 账号目录：`GET /api/accounts` 返回 `{ accounts: user[] }`；当前账号资料是 `GET /api/profile`
   返回 `{ user }`（比 `me` 多账号状态字段）。
 - 未实现端点（访问对应页面才会调用，不属于首屏）：`/api/accounts/*` 写操作、
-  `/api/profile/*`（改密 / 主题 / 邮箱绑定）、`/api/v1/approval-*` 与 `temporary-grants` 等
-  （审批 / 临时授权，见 `docs/TODO.md` C3–C4）、
+  `/api/profile/*`（改密 / 主题 / 邮箱绑定）、`/api/v1/approval-*` 等
+  （审批，见 `docs/TODO.md` C4）、
   `/api/platform/v1/*`（平台运营台）。后端当前对这些返回 404，页面按自身错误提示兜底；
   它们属于后续逐模块补齐的范围。
 

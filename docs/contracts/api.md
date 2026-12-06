@@ -1368,6 +1368,24 @@ shipped → delivered → completed`，各段（除 completed 外）均可转 `c
 `service/iam_catalog.go`（108 条权限目录种子 + `SeedIamPermissions` 幂等播种）、
 `server/iam_roles_test.go`。
 
+## 6u. 临时授权与审计（IAM 管理端点，已接真实写入）
+
+4 条端点，门禁、tenantId 口径、mutation 通用响应与第 6s/6t 节一致。
+
+| 端点 | 语义 | 关键失败 |
+|---|---|---|
+| `POST /api/v1/members/{id}/temporary-grants` | 建临时授权（`permissionCode` + `scopeMode` 须在权限目录 scopeModes 内；`validUntil` 须在未来且距 now ≤90 天；`reason` 必填） | 参数无效 400「临时授权参数无效，截止时间必须在未来 90 天内」；成员 404 |
+| `DELETE /api/v1/member-temporary-grants/{id}` | 撤销（status→revoked、revoked_by/revoked_at） | `404 {"message":"临时授权不存在"}`（仅匹配 status=active） |
+| `GET /api/v1/access-audit-events?tenantId=&limit=&targetType=` | `{tenantId, events[]}`；limit 夹取 [1,200] 默认 50，`ORDER BY created_at DESC, id DESC`；event：`{id, actorIdentityId, targetType, targetId, actionCode, impactSummary, reason, ticketNo, resultStatus, createdAt}` | 非 admin 403「权限审计仅管理员和超级管理员可访问」 |
+| `POST /api/v1/access/evaluate-preview` | `{data: {allowed, permissionCode, requestedScope, matchedScopes, tenantId, reason}}`；**预览与真实求值同一函数**（`service/iam_grants.go` 的 `ResolvePermissionScopes`：角色 active 分配→bindings 按 code 聚合 + 未过期临时授权增量） | reason：`命中当前授权快照` / `默认拒绝：未命中权限或数据范围` |
+
+成员 GET 总览的 `temporaryGrants[]` 即本节授权（active 且未过期）。
+与 Node 的登记差异：平台身份快照简化为 tenant 全范围（Node 走 platform_role_permissions）；
+validUntil 额外接受无时区 ISO 串按 UTC 解释；写端点沿用角色门禁简化。
+
+**实现入口**：`apps/server/internal/service/iam_grants.go`（求值正本 + 业务）、
+`handler/iam_mgmt.go`、`repository/iam_mgmt.go`、`server/iam_grants_test.go`。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -1446,6 +1464,7 @@ shipped → delivered → completed`，各段（除 completed 外）均可转 `c
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |
 | 成员与组织端点实现 | `apps/server/internal/handler/iam_mgmt.go`、`service/iam_mgmt.go`、`repository/iam_mgmt.go`、`model/iam_mgmt.go`、`dto/iam_mgmt.go`、`server/iam_mgmt_test.go` |
 | 角色与权限端点实现 | 同上文件（C2 追加）+ `service/iam_catalog.go`、`server/iam_roles_test.go` |
+| 临时授权与审计实现 | 同上文件（C3 追加）+ `service/iam_grants.go`（求值正本）、`server/iam_grants_test.go` |
 
 前端消费点（只读参考，不修改）：`apps/web/src/modules/ui.ts`（`api()`）、
 `apps/web/src/modules/dashboard.ts`（`refreshAll`）、`apps/web/src/modules/auth.ts`、

@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"strconv"
+
 	"github.com/go-fuego/fuego"
 
 	"example.com/app/internal/dto"
@@ -212,4 +214,70 @@ func (h *IamMgmtHandler) MemberRolesReplace(c fuego.ContextWithBody[dto.IamMembe
 		return nil, err
 	}
 	return h.svc.MemberRolesReplace(c.Request().Context(), p, c.PathParam("id"), req)
+}
+
+// ---- 临时授权与审计（TODO C3） ----
+
+// evaluatePreviewEnvelope 对齐 Node evaluate-preview 的 {data: {...}} 形状。
+type evaluatePreviewEnvelope struct {
+	Data *dto.EvaluatePreviewResp `json:"data"`
+}
+
+// TemporaryGrantCreate POST /api/v1/members/{id}/temporary-grants
+func (h *IamMgmtHandler) TemporaryGrantCreate(c fuego.ContextWithBody[dto.TemporaryGrantCreateReq]) (*dto.IamMutationResponse, error) {
+	p, err := actor(c.Request().Context())
+	if err != nil {
+		return nil, err
+	}
+	req, err := c.Body()
+	if err != nil {
+		return nil, err
+	}
+	return h.svc.TemporaryGrantCreate(c.Request().Context(), p, c.PathParam("id"), req)
+}
+
+// TemporaryGrantRevoke DELETE /api/v1/member-temporary-grants/{id}
+func (h *IamMgmtHandler) TemporaryGrantRevoke(c fuego.ContextWithBody[dto.GrantRevokeReq]) (*dto.IamMutationResponse, error) {
+	p, err := actor(c.Request().Context())
+	if err != nil {
+		return nil, err
+	}
+	req, err := c.Body()
+	if err != nil {
+		return nil, err
+	}
+	return h.svc.TemporaryGrantRevoke(c.Request().Context(), p, c.PathParam("id"), req)
+}
+
+// AuditList GET /api/v1/access-audit-events
+func (h *IamMgmtHandler) AuditList(c fuego.ContextNoBody) (*dto.AuditListResp, error) {
+	p, err := actor(c.Request().Context())
+	if err != nil {
+		return nil, err
+	}
+	limit := 50
+	if raw := c.QueryParam("limit"); raw != "" {
+		if n, convErr := strconv.Atoi(raw); convErr == nil {
+			limit = n
+		}
+	}
+	return h.svc.AuditList(c.Request().Context(), p, c.QueryParam("tenantId"), limit, c.QueryParam("targetType"))
+}
+
+// EvaluatePreview POST /api/v1/access/evaluate-preview
+// 非 mutation 端点没有统一信封，这里手动包一层 data 对齐 Node 形状。
+func (h *IamMgmtHandler) EvaluatePreview(c fuego.ContextWithBody[dto.EvaluatePreviewReq]) (*evaluatePreviewEnvelope, error) {
+	p, err := actor(c.Request().Context())
+	if err != nil {
+		return nil, err
+	}
+	req, err := c.Body()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := h.svc.EvaluatePreview(c.Request().Context(), p, req)
+	if err != nil {
+		return nil, err
+	}
+	return &evaluatePreviewEnvelope{Data: resp}, nil
 }

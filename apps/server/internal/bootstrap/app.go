@@ -116,6 +116,8 @@ var models = []any{
 	&model.Permission{},
 	&model.RolePermissionBinding{},
 	&model.AuthorizationRevision{},
+	// 临时授权与审计（TODO C3）：member_permission_grants。
+	&model.MemberPermissionGrant{},
 	&model.AuthorizationAuditEvent{},
 	&model.PlatformOperator{},
 	&model.ApprovalTask{},

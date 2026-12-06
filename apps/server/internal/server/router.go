@@ -344,6 +344,20 @@ func registerRoutes(
 		slices.Concat(doc("replaceMemberRoles", "调整成员角色", "iam"), iamMutation)...,
 	)
 
+	// 临时授权与审计（TODO C3）。
+	fuego.Post(s, "/api/v1/members/{id}/temporary-grants", h.IamMgmt.TemporaryGrantCreate,
+		slices.Concat(doc("createMemberTemporaryGrant", "创建成员临时授权", "iam"), iamMutation)...,
+	)
+	fuego.Delete(s, "/api/v1/member-temporary-grants/{id}", h.IamMgmt.TemporaryGrantRevoke,
+		slices.Concat(doc("revokeMemberTemporaryGrant", "撤销成员临时授权", "iam"), iamMutation)...,
+	)
+	fuego.Get(s, "/api/v1/access-audit-events", h.IamMgmt.AuditList,
+		slices.Concat(doc("listAccessAuditEvents", "权限审计事件列表", "iam"), secured, iamWrite)...,
+	)
+	fuego.Post(s, "/api/v1/access/evaluate-preview", h.IamMgmt.EvaluatePreview,
+		slices.Concat(doc("evaluateAccessPreview", "权限求值预览", "iam"), secured)...,
+	)
+
 	// 客户列表已经接上真实查询：?scope=mine|public|team，非法值回 400。
 	// 它不再是兼容层的空数据端点，因此挂 customer 标签而不是 compat。
 	fuego.Get(s, "/api/customers", h.Customer.List,

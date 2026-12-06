@@ -199,3 +199,72 @@ type IamRolePermissionsRequest struct {
 type IamMemberRolesRequest struct {
 	RoleIDs []string `json:"roleIds" binding:"required,min=1,max=20,dive,min=1,max=64"`
 }
+
+// ---- 临时授权与审计（TODO C3） ----
+
+// TemporaryGrantCreateReq 对齐 Node POST /api/v1/members/:id/temporary-grants。
+type TemporaryGrantCreateReq struct {
+	TenantID       string `json:"tenantId"`
+	PermissionCode string `json:"permissionCode" binding:"required,min=3,max=120"`
+	ScopeMode      string `json:"scopeMode" binding:"required,oneof=self org_unit org_subtree tenant public_pool"`
+	ValidUntil     string `json:"validUntil" binding:"required"`
+	Reason         string `json:"reason" binding:"required,max=500"`
+	TicketNo       string `json:"ticketNo" binding:"omitempty,max=120"`
+}
+
+// GrantRevokeReq 对齐 Node DELETE /api/v1/member-temporary-grants/:id。
+type GrantRevokeReq struct {
+	TenantID string `json:"tenantId"`
+	Reason   string `json:"reason" binding:"omitempty,max=500"`
+}
+
+// GrantDTO 对齐 Node GET /api/v1/members 里的 temporaryGrants 元素。
+type GrantDTO struct {
+	ID             string `json:"id"`
+	PermissionCode string `json:"permissionCode"`
+	ScopeMode      string `json:"scopeMode"`
+	ValidUntil     string `json:"validUntil"`
+	Reason         string `json:"reason"`
+	TicketNo       string `json:"ticketNo"`
+	Status         string `json:"status"`
+	GrantedBy      string `json:"grantedBy"`
+	CreatedAt      string `json:"createdAt"`
+}
+
+// AuditEventDTO 对齐 Node GET /api/v1/access-audit-events 的 events 元素。
+type AuditEventDTO struct {
+	ID              string `json:"id"`
+	ActorIdentityID string `json:"actorIdentityId"`
+	TargetType      string `json:"targetType"`
+	TargetID        string `json:"targetId"`
+	ActionCode      string `json:"actionCode"`
+	ImpactSummary   string `json:"impactSummary"`
+	Reason          string `json:"reason"`
+	TicketNo        string `json:"ticketNo"`
+	ResultStatus    string `json:"resultStatus"`
+	CreatedAt       string `json:"createdAt"`
+}
+
+// AuditListResp 对齐 Node GET /api/v1/access-audit-events 的 data。
+type AuditListResp struct {
+	TenantID string          `json:"tenantId"`
+	Events   []AuditEventDTO `json:"events"`
+}
+
+// EvaluatePreviewReq 对齐 Node POST /api/v1/access/evaluate-preview。
+type EvaluatePreviewReq struct {
+	PermissionCode string `json:"permissionCode" binding:"required,min=3,max=120"`
+	ObjectTenantID string `json:"objectTenantId" binding:"omitempty,max=64"`
+	OwnerID        string `json:"ownerId" binding:"omitempty,max=64"`
+	ScopeMode      string `json:"scopeMode" binding:"omitempty,oneof=self org_unit org_subtree tenant public_pool"`
+}
+
+// EvaluatePreviewResp 对齐 Node evaluate-preview 的 data。
+type EvaluatePreviewResp struct {
+	Allowed        bool     `json:"allowed"`
+	PermissionCode string   `json:"permissionCode"`
+	RequestedScope string   `json:"requestedScope"`
+	MatchedScopes  []string `json:"matchedScopes"`
+	TenantID       string   `json:"tenantId"`
+	Reason         string   `json:"reason"`
+}

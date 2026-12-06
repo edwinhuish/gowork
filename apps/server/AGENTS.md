@@ -619,6 +619,18 @@ scopeRank 用于 grants 取最高范围。权限目录（108 条，含中文显�
 基线校验的文案权限名取自该目录。登记差异：assertDelegableBindings 委托校验简化
 （不做逐条快照求值的 403 分支）。测试 `server/iam_roles_test.go`。
 
+### 临时授权与审计（IAM 管理端点）
+
+4 条端点同域同门禁：`POST /api/v1/members/{id}/temporary-grants`（validUntil 未来且 ≤90 天、
+reason 必填、scopeMode 须在目录 scopeModes 内）、`DELETE /api/v1/member-temporary-grants/{id}`
+（仅 status=active 可撤销，404「临时授权不存在」）、`GET /api/v1/access-audit-events`
+（limit 夹取 [1,200] 默认 50，403 文案「权限审计仅管理员和超级管理员可访问」）、
+`POST /api/v1/access/evaluate-preview`。求值正本在 `service/iam_grants.go` 的
+`ResolvePermissionScopes`（角色 active 分配→bindings 按 code 聚合 + 未过期临时授权增量），
+**evaluate-preview 与真实求值共用同一函数**，后续鉴权下沉（C5）也以它为准。
+登记差异：平台身份快照简化为 tenant 全范围；validUntil 额外接受无时区 ISO 串按 UTC 解释。
+测试 `server/iam_grants_test.go`。
+
 ### 登录锁定、写端点幂等与兼容层
 
 - **登录失败锁定**：同一邮箱连续失败达到 5 次后，下一次尝试返回 `429`，期间不再比对密码；

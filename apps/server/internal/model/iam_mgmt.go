@@ -144,6 +144,8 @@ type AuthorizationAuditEvent struct {
 	TargetType   string    `gorm:"column:target_type" json:"targetType"`
 	TargetID     string    `gorm:"column:target_id" json:"targetId"`
 	Action       string    `gorm:"column:action" json:"action"`
+	Reason       string    `gorm:"column:reason" json:"reason"`
+	TicketNo     string    `gorm:"column:ticket_no" json:"ticketNo"`
 	ResultStatus string    `gorm:"column:result_status" json:"resultStatus"`
 	Impact       string    `gorm:"column:impact" json:"impact"`
 	SessionHash  string    `gorm:"column:session_hash" json:"sessionHash"`
@@ -153,6 +155,28 @@ type AuthorizationAuditEvent struct {
 }
 
 func (AuthorizationAuditEvent) TableName() string { return "authorization_audit_events" }
+
+// MemberPermissionGrant 映射 member_permission_grants 表：成员临时授权。
+// status 取值 active / revoked / expired；valid_until 是授权截止时间。
+type MemberPermissionGrant struct {
+	ID string `gorm:"column:id;primaryKey" json:"id"`
+	// uk 语义对齐 Node 的 idx_member_permission_active(tenant_id, membership_id, status, valid_until)。
+	TenantID        string     `gorm:"column:tenant_id;index:idx_mpg_member,priority:1" json:"tenantId"`
+	MembershipID    string     `gorm:"column:membership_id;index:idx_mpg_member,priority:2" json:"membershipId"`
+	PermissionCode  string     `gorm:"column:permission_code;index" json:"permissionCode"`
+	ScopeMode       string     `gorm:"column:scope_mode" json:"scopeMode"`
+	ScopeConfigJSON *string    `gorm:"column:scope_config_json" json:"scopeConfigJson"`
+	ValidUntil      time.Time  `gorm:"column:valid_until;index:idx_mpg_member,priority:4" json:"validUntil"`
+	Reason          string     `gorm:"column:reason" json:"reason"`
+	TicketNo        string     `gorm:"column:ticket_no" json:"ticketNo"`
+	GrantedBy       string     `gorm:"column:granted_by" json:"grantedBy"`
+	Status          string     `gorm:"column:status;index:idx_mpg_member,priority:3" json:"status"`
+	RevokedBy       string     `gorm:"column:revoked_by" json:"revokedBy"`
+	RevokedAt       *time.Time `gorm:"column:revoked_at" json:"revokedAt"`
+	CreatedAt       time.Time  `gorm:"column:created_at" json:"createdAt"`
+}
+
+func (MemberPermissionGrant) TableName() string { return "member_permission_grants" }
 
 // PlatformOperator 映射 platform_operators 表：平台运维账号。
 // 成员删除前要检查目标是否同时是平台运维（是则拒绝）。

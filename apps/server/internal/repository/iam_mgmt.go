@@ -104,6 +104,20 @@ type IamMgmtRepository interface {
 	UpsertRoleAssignment(ctx context.Context, a *model.MemberRoleAssignment) error
 	// CountActiveAssignmentsByRole 统计角色下 active 分配数（disable 校验用）。
 	CountActiveAssignmentsByRole(ctx context.Context, tenantID, roleID string) (int64, error)
+
+	// ---- 临时授权与审计（TODO C3） ----
+	// CreateGrant 插入一条 member_permission_grants。
+	CreateGrant(ctx context.Context, g *model.MemberPermissionGrant) error
+	// FindGrant 按租户 + id 取授权行（不限状态）。
+	FindGrant(ctx context.Context, tenantID, grantID string) (*model.MemberPermissionGrant, error)
+	// RevokeGrant 把 active 授权置 revoked，返回受影响行数（0 = 不存在 active 授权）。
+	RevokeGrant(ctx context.Context, tenantID, grantID, revokedBy string, now time.Time) (int64, error)
+	// ListGrantsForMembership 取成员的临时授权（created_at DESC）。
+	ListGrantsForMembership(ctx context.Context, tenantID, membershipID string) ([]model.MemberPermissionGrant, error)
+	// ListAuditEvents 按租户取审计事件（created_at DESC, id DESC，limit 已截断）。
+	ListAuditEvents(ctx context.Context, tenantID, targetType string, limit int) ([]model.AuthorizationAuditEvent, error)
+	// ListActiveGrantsForMembership 取成员未过期的 active 临时授权（求值用）。
+	ListActiveGrantsForMembership(ctx context.Context, tenantID, membershipID string, now time.Time) ([]model.MemberPermissionGrant, error)
 }
 
 type iamMgmtRepository struct {
@@ -668,4 +682,67 @@ func (r *iamMgmtRepository) CountActiveAssignmentsByRole(ctx context.Context, te
 		Where("tenant_id = ? AND role_id = ? AND status = ?", tenantID, roleID, "active").
 		Count(&n).Error
 	return n, err
+}
+
+// ---- 临时授权与审计（TODO C3） ----
+
+func (r *iamMgmtRepository) CreateGrant(ctx context.Context, g *model.MemberPermissionGrant) error {
+	return r.conn(ctx).Create(g).Error
+}
+
+func (r *iamMgmtRepository) FindGrant(ctx context.Context, tenantID, grantID string) (*model.MemberPermissionGrant, error) {
+	var g model.MemberPermissionGrant
+	err := r.conn(ctx).
+		Where("tenant_id = ? AND id = ?", tenantID, grantID).
+		Take(&g).Error
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &g, nil
+}
+
+func (r *iamMgmtRepository) RevokeGrant(ctx context.Context, tenantID, grantID, revokedBy string, now time.Time) (int64, error) {
+	res := r.conn(ctx).Model(&model.MemberPermissionGrant{}).
+		Where("tenant_id = ? AND id = ? AND status = ?", tenantID, grantID, "active").
+		Updates(map[string]any{
+			"status":     "revoked",
+			"revoked_by": revokedBy,
+			"revoked_at": now,
+		})
+	return res.RowsAffected, res.Error
+}
+
+func (r *iamMgmtRepository) ListGrantsForMembership(ctx context.Context, tenantID, membershipID string) ([]model.MemberPermissionGrant, error) {
+	var list []model.MemberPermissionGrant
+	err := r.conn(ctx).
+		Where("tenant_id = ? AND membership_id = ?", tenantID, membershipID).
+		Order("created_at DESC").
+		Find(&list).Error
+	return list, err
+}
+
+func (r *iamMgmtRepository) ListAuditEvents(ctx context.Context, tenantID, targetType string, limit int) ([]model.AuthorizationAuditEvent, error) {
+	q := r.conn(ctx).
+		Where("tenant_id = ?", tenantID).
+		Order("created_at DESC, id DESC").
+		Limit(limit)
+	if targetType != "" {
+		q = q.Where("target_type = ?", targetType)
+	}
+	var list []model.AuthorizationAuditEvent
+	err := q.Find(&list).Error
+	return list, err
+}
+
+// ListActiveGrantsForMembership 取成员 status=active 且 valid_until > now 的临时授权。
+func (r *iamMgmtRepository) ListActiveGrantsForMembership(ctx context.Context, tenantID, membershipID string, now time.Time) ([]model.MemberPermissionGrant, error) {
+	var list []model.MemberPermissionGrant
+	err := r.conn(ctx).
+		Where("tenant_id = ? AND membership_id = ? AND status = ? AND valid_until > ?",
+			tenantID, membershipID, "active", now).
+		Find(&list).Error
+	return list, err
 }

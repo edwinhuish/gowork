@@ -69,6 +69,14 @@ type IamMgmtService interface {
 	RoleDisable(ctx context.Context, actor *ctxs.Principal, id string) (*dto.IamMutationResponse, error)
 	RolePermissionsReplace(ctx context.Context, actor *ctxs.Principal, id string, req dto.IamRolePermissionsRequest) (*dto.IamMutationResponse, error)
 	MemberRolesReplace(ctx context.Context, actor *ctxs.Principal, id string, req dto.IamMemberRolesRequest) (*dto.IamMutationResponse, error)
+	// 临时授权与审计（TODO C3）
+	TemporaryGrantCreate(ctx context.Context, actor *ctxs.Principal, membershipID string, req dto.TemporaryGrantCreateReq) (*dto.IamMutationResponse, error)
+	TemporaryGrantRevoke(ctx context.Context, actor *ctxs.Principal, grantID string, req dto.GrantRevokeReq) (*dto.IamMutationResponse, error)
+	AuditList(ctx context.Context, actor *ctxs.Principal, tenantID string, limit int, targetType string) (*dto.AuditListResp, error)
+	// ResolvePermissionScopes 是快照求值正本：角色绑定 + 临时授权聚合出权限 → 范围。
+	// evaluate-preview 与后续真实鉴权共用。
+	ResolvePermissionScopes(ctx context.Context, tenantID, membershipID string, now time.Time) (map[string][]string, error)
+	EvaluatePreview(ctx context.Context, actor *ctxs.Principal, req dto.EvaluatePreviewReq) (*dto.EvaluatePreviewResp, error)
 }
 
 type iamMgmtService struct {
@@ -275,6 +283,18 @@ func (s *iamMgmtService) MemberOverview(ctx context.Context, actor *ctxs.Princip
 					item.SecondaryOrganizationUnitNames = append(item.SecondaryOrganizationUnitNames, o.Name)
 				}
 			}
+		}
+		// 临时授权（C3）：active 且未过期的按 valid_until 升序回填。
+		grants, err := s.repo.ListGrantsForMembership(ctx, team, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		now := time.Now().UTC()
+		for _, g := range grants {
+			if g.Status != "active" || !g.ValidUntil.After(now) {
+				continue
+			}
+			item.TemporaryGrants = append(item.TemporaryGrants, grantToDTO(g))
 		}
 		items = append(items, item)
 	}
@@ -1493,6 +1513,15 @@ func (s *iamMgmtService) MemberRolesReplace(ctx context.Context, actor *ctxs.Pri
 func (s *iamMgmtService) finishRole(ctx context.Context, actor *ctxs.Principal, tenantID,
 	targetID, action string, after map[string]any, affectedMemberships []string, impact string,
 ) (*dto.IamMutationResponse, error) {
+	return s.finishRoleWith(ctx, actor, tenantID, targetID, action, after,
+		affectedMemberships, impact, "", "")
+}
+
+// finishRoleWith 在 finishRole 基础上多带审计的 reason 与 ticketNo（临时授权用）。
+func (s *iamMgmtService) finishRoleWith(ctx context.Context, actor *ctxs.Principal, tenantID,
+	targetID, action string, after map[string]any, affectedMemberships []string, impact,
+	reason, ticketNo string,
+) (*dto.IamMutationResponse, error) {
 	now := time.Now().UTC()
 	rev, err := s.repo.BumpTenantRevision(ctx, tenantID, now)
 	if err != nil {
@@ -1519,6 +1548,8 @@ func (s *iamMgmtService) finishRole(ctx context.Context, actor *ctxs.Principal, 
 		TargetType:   "role",
 		TargetID:     targetID,
 		Action:       action,
+		Reason:       reason,
+		TicketNo:     ticketNo,
 		ResultStatus: "success",
 		Impact:       impact,
 		SessionHash:  sha256String(actor.TokenID),
