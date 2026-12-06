@@ -199,3 +199,138 @@ type LeadActivityCreateResponse struct {
 	Activity LeadActivityResponse `json:"activity"`
 	Lead     LeadResponse         `json:"lead"`
 }
+
+// ---- 写端点批次 2（契约 6a 节：指派 / 社交触达 / 转化）----
+
+// AssignableMember 是 GET /api/leads/assignable-members 里的一名可指派员工。
+// avatar 为空时输出空串（Node 的 `|| ""` 兜底）。
+type AssignableMember struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Role   string `json:"role"`
+	Avatar string `json:"avatar"`
+}
+
+// LeadAssignableMembersResponse 是 GET /api/leads/assignable-members 的响应体。
+type LeadAssignableMembersResponse struct {
+	Members []AssignableMember `json:"members"`
+}
+
+// LeadAssignmentRow 是 GET /api/leads/assignments 里的一行一览表数据。
+// 姓名查不到时 Node 回「已删除账号」；assignmentFrom 为空时 fromOwnerName 为空串。
+type LeadAssignmentRow struct {
+	LeadID         string `json:"leadId"`
+	Company        string `json:"company"`
+	Country        string `json:"country"`
+	Stage          string `json:"stage"`
+	Status         string `json:"status"`
+	OwnerID        string `json:"ownerId"`
+	OwnerName      string `json:"ownerName"`
+	FromOwnerID    string `json:"fromOwnerId"`
+	FromOwnerName  string `json:"fromOwnerName"`
+	AssignedBy     string `json:"assignedBy"`
+	AssignedByName string `json:"assignedByName"`
+	AssignedAt     string `json:"assignedAt"`
+	Note           string `json:"note"`
+}
+
+// LeadAssignmentsResponse 是 GET /api/leads/assignments 的响应体。
+type LeadAssignmentsResponse struct {
+	Assignments []LeadAssignmentRow `json:"assignments"`
+}
+
+// LeadAssignRequest 是 POST /api/leads/{id}/assign 与 bulk-assign 共用的指派入参。
+// toOwnerId 必填；note 缺省空串（Node 的 z.string().trim().max(500).optional().default("")）。
+type LeadAssignRequest struct {
+	ToOwnerID string `json:"toOwnerId" binding:"required"`
+	Note      string `json:"note"`
+}
+
+// LeadBulkAssignRequest 是 POST /api/leads/bulk-assign 的入参。
+// ids 1..200 条的去重工作在 service 做（Node 用 Set 去重后逐条处理）。
+type LeadBulkAssignRequest struct {
+	LeadAssignRequest
+	IDs []string `json:"ids" binding:"required,min=1,max=200,dive,min=1,max=64"`
+}
+
+// LeadAssignResponse 是 POST /api/leads/{id}/assign 的响应体：
+// {lead, changed, message}。changed=false 表示目标与当前负责人相同。
+type LeadAssignResponse struct {
+	Lead    LeadResponse `json:"lead"`
+	Changed bool         `json:"changed"`
+	Message string       `json:"message"`
+}
+
+// LeadBulkAssignSkipped 是 bulk-assign 响应里的一条未处理记录。
+type LeadBulkAssignSkipped struct {
+	LeadID string `json:"leadId"`
+	Reason string `json:"reason"`
+}
+
+// LeadBulkAssignResponse 是 POST /api/leads/bulk-assign 的响应体。
+type LeadBulkAssignResponse struct {
+	Assigned []string                `json:"assigned"`
+	Skipped  []LeadBulkAssignSkipped `json:"skipped"`
+	Message  string                  `json:"message"`
+}
+
+// LeadSocialTouchRequest 是 POST /api/leads/{id}/social-touch 的入参。
+// channel 枚举 call/wechat/whatsapp/linkedin 由 service 校验（与客户域分工一致）；
+// nextFollowAt 缺省空串。
+type LeadSocialTouchRequest struct {
+	Channel      string `json:"channel" binding:"required"`
+	Message      string `json:"message" binding:"required"`
+	NextFollowAt string `json:"nextFollowAt"`
+}
+
+// LeadSocialTouchResponse 是 POST /api/leads/{id}/social-touch 的响应体：{activity, lead}。
+// 活动记录的 type 直接存渠道英文值（call/wechat/whatsapp/linkedin）。
+type LeadSocialTouchResponse struct {
+	Activity LeadActivityResponse `json:"activity"`
+	Lead     LeadResponse         `json:"lead"`
+}
+
+// LeadCustomerMatch 是 conversion-preview 里的一名候选客户及其匹配依据。
+// ActiveDealCount 是该客户名下未归档且不在丢单/成交阶段的商机数。
+type LeadCustomerMatch struct {
+	Customer        CustomerResponse `json:"customer"`
+	Score           int              `json:"score"`
+	Reasons         []string         `json:"reasons"`
+	ActiveDealCount int              `json:"activeDealCount"`
+}
+
+// LeadConversionPreviewResponse 是 GET /api/leads/{id}/conversion-preview 的响应体。
+type LeadConversionPreviewResponse struct {
+	Lead            LeadResponse        `json:"lead"`
+	CustomerMatches []LeadCustomerMatch `json:"customerMatches"`
+}
+
+// LeadConvertDealInput 是 convert 入参里的商机可选信息。
+// amount 为指针：提交了就采用提交值，没提交则回退 estimatedAmount 或 数量×单价。
+type LeadConvertDealInput struct {
+	Title      string   `json:"title"`
+	Product    string   `json:"product"`
+	Amount     *float64 `json:"amount,omitempty"`
+	Quantity   float64  `json:"quantity"`
+	UnitPrice  float64  `json:"unitPrice"`
+	NextAction string   `json:"nextAction"`
+}
+
+// LeadConvertRequest 是 POST /api/leads/{id}/convert 的入参。
+// customerMode 枚举 create/existing、createDeal 布尔、deal 可选对象，缺省值由 service 兜底。
+type LeadConvertRequest struct {
+	CustomerMode string                `json:"customerMode"`
+	CustomerID   string                `json:"customerId"`
+	CreateDeal   bool                  `json:"createDeal"`
+	Deal         *LeadConvertDealInput `json:"deal,omitempty"`
+}
+
+// LeadConvertResponse 是 POST /api/leads/{id}/convert 的响应体。
+// Deal 用指针 + omitempty：已转回放（duplicate）且无商机时该键不出现；
+// createDeal=false 时 Node 的 deal 是 undefined，同样省略该键。
+type LeadConvertResponse struct {
+	Lead      LeadResponse      `json:"lead"`
+	Customer  *CustomerResponse `json:"customer"`
+	Deal      *DealResponse     `json:"deal,omitempty"`
+	Duplicate bool              `json:"duplicate"`
+}

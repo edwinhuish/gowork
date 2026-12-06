@@ -3,14 +3,18 @@ package service
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
 	"example.com/app/internal/pkg/errs"
+	"example.com/app/internal/pkg/role"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
 )
@@ -30,7 +34,26 @@ const (
 	leadDefaultDeleteReason  = "暂时无效或不适合继续跟进"
 	// 回收站保留 30 天后彻底清除（Node routes/leads.ts:425）。
 	leadPurgeAfter = 30 * 24 * time.Hour
+
+	// 批次 2 文案（Node routes/leads.ts:156-301、532-562、663-796 逐字）。
+	leadAssignForbiddenMsg     = "没有指派线索的权限"
+	leadAssignViewForbidden    = "没有查看线索指派的权限"
+	leadTrashAssignMsg         = "垃圾箱中的线索不能指派"
+	leadAssignScopeMsg         = "只能指派进入自己账号的线索，或改派自己指派出去的线索"
+	leadTargetInvalidMsg       = "接收人不存在、已停用或不在本团队"
+	leadAssignPickMsg          = "请至少选择一条线索"
+	leadAssignTooManyMsg       = "一次最多指派 200 条线索"
+	leadPrevUnassigned         = "未分配"
+	leadDeletedAccountName     = "已删除账号"
+	leadProspectChannel        = "prospect_conversion"
+	leadProspectConvertMsg     = "智能获客线索必须通过候选客户转客户接口确认入库"
+	leadSocialTouchNotFound    = "线索不存在、已删除或无权访问"
+	leadConvertNextAction      = "确认产品、数量与报价要求"
+	leadConvertDealTitleSuffix = " 采购需求"
 )
+
+// leadDateRE 匹配 YYYY-MM-DD（转化时判断 nextFollowAt 是否直接可用）。
+var leadDateRE = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 // leadStatuses 是 PATCH 允许的 status 枚举（Node routes/leads.ts:384）。
 var leadStatuses = map[string]bool{"new": true, "following": true, "converted": true, "invalid": true}
@@ -72,16 +95,39 @@ type LeadService interface {
 	PermanentDelete(ctx context.Context, actor *ctxs.Principal, id string) (*dto.LeadPermanentDeleteResponse, error)
 	// CreateActivity 新增跟进记录（契约 6a.6）。
 	CreateActivity(ctx context.Context, actor *ctxs.Principal, id string, req dto.LeadActivityCreateRequest) (*dto.LeadActivityCreateResponse, error)
+
+	// ---- 批次 2：指派 / 社交触达 / 转化（契约 6a.7-6a.9）----
+
+	// AssignableMembers 返回可指派员工下拉（契约 6a.7）。
+	AssignableMembers(ctx context.Context, actor *ctxs.Principal) ([]dto.AssignableMember, error)
+	// Assignments 返回指派一览（契约 6a.7）。
+	Assignments(ctx context.Context, actor *ctxs.Principal) ([]dto.LeadAssignmentRow, error)
+	// Assign 指派单条线索（契约 6a.7）。
+	Assign(ctx context.Context, actor *ctxs.Principal, id string, req dto.LeadAssignRequest) (*dto.LeadAssignResponse, error)
+	// BulkAssign 批量指派（契约 6a.7）。
+	BulkAssign(ctx context.Context, actor *ctxs.Principal, req dto.LeadBulkAssignRequest) (*dto.LeadBulkAssignResponse, error)
+	// SocialTouch 记录一次社交触达（契约 6a.8）。
+	SocialTouch(ctx context.Context, actor *ctxs.Principal, id string, req dto.LeadSocialTouchRequest) (*dto.LeadSocialTouchResponse, error)
+	// ConversionPreview 转化预检：返回线索与候选客户匹配列表（契约 6a.9）。
+	ConversionPreview(ctx context.Context, actor *ctxs.Principal, id string) (*dto.LeadConversionPreviewResponse, error)
+	// Convert 线索转客户（契约 6a.9）。
+	Convert(ctx context.Context, actor *ctxs.Principal, id string, req dto.LeadConvertRequest) (*dto.LeadConvertResponse, error)
 }
 
 type leadService struct {
-	leads repository.LeadRepository
-	txs   repository.TxManager
+	leads     repository.LeadRepository
+	customers repository.CustomerRepository
+	deals     repository.DealRepository
+	users     repository.UserRepository
+	txs       repository.TxManager
 }
 
-// NewLeadService 构造线索服务。txs 供写端点包事务（单表也包，见规范第 3 节）。
-func NewLeadService(leads repository.LeadRepository, txs repository.TxManager) LeadService {
-	return &leadService{leads: leads, txs: txs}
+// NewLeadService 构造线索服务。txs 供写端点包事务（单表也包，见规范第 3 节）；
+// customers/deals/users 供转化与指派端点跨表读写。
+func NewLeadService(leads repository.LeadRepository, customers repository.CustomerRepository,
+	deals repository.DealRepository, users repository.UserRepository,
+	txs repository.TxManager) LeadService {
+	return &leadService{leads: leads, customers: customers, deals: deals, users: users, txs: txs}
 }
 
 // List 返回当前身份可见的线索；trash 为 true 时返回回收站（deleted_at 非空）。
@@ -718,3 +764,773 @@ func leadActivityResponse(a *model.LeadActivity) dto.LeadActivityResponse {
 		CreatedAt:    formatJSONTime(a.CreatedAt),
 	}
 }
+
+// ---- 批次 2：指派（契约 6a.7，移植 Node routes/leads.ts:156-301 与 lead-assignment.ts）----
+
+// AssignableMembers 返回可指派员工下拉（Node assignableMembersFor）：
+// 同团队、在职、不是自己、不是 super_admin。
+func (s *leadService) AssignableMembers(ctx context.Context, actor *ctxs.Principal) ([]dto.AssignableMember, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	if !canAssignLeads(actor) {
+		return nil, errs.ErrForbidden.WithMsg(leadAssignForbiddenMsg)
+	}
+	teamID := actor.TeamID()
+	users, err := s.users.ListActiveByTeam(ctx, teamID)
+	if err != nil {
+		return nil, fmt.Errorf("读取可指派员工: %w", err)
+	}
+	out := make([]dto.AssignableMember, 0, len(users))
+	for i := range users {
+		u := &users[i]
+		if u.ID == actor.UserID || u.Role == role.SuperAdmin {
+			continue
+		}
+		avatar := ""
+		if u.Avatar != nil {
+			avatar = *u.Avatar
+		}
+		out = append(out, dto.AssignableMember{ID: u.ID, Name: u.Name, Role: u.Role, Avatar: avatar})
+	}
+	return out, nil
+}
+
+// Assignments 返回指派一览（Node leadAssignmentRows）：assignedBy 倒序。
+//
+// 可见性（Node）：tenantWide（canAssignLeads 同口径）或 assignedBy===me 或 ownerId===me；
+// 姓名（原负责人/指派人）查不到回「已删除账号」；assignmentFrom 为空时 fromOwnerName 空串。
+func (s *leadService) Assignments(ctx context.Context, actor *ctxs.Principal) ([]dto.LeadAssignmentRow, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	if !canAssignLeads(actor) {
+		return nil, errs.ErrForbidden.WithMsg(leadAssignViewForbidden)
+	}
+	teamID := actor.TeamID()
+	rows, err := s.leads.ListAssignments(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	tenantWide := canAssignLeads(actor)
+
+	// 过滤 + 收集要查姓名的账号。
+	visible := make([]*model.Lead, 0, len(rows))
+	userIDs := make([]string, 0, len(rows)*3)
+	seen := map[string]struct{}{}
+	collect := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		userIDs = append(userIDs, id)
+	}
+	for i := range rows {
+		lead := &rows[i]
+		if !tenantWide && lead.AssignedBy != actor.UserID && lead.OwnerID != actor.UserID {
+			continue
+		}
+		visible = append(visible, lead)
+		collect(lead.OwnerID)
+		collect(lead.AssignmentFrom)
+		collect(lead.AssignedBy)
+	}
+	names := map[string]string{}
+	if list, err := s.users.ListByIDs(ctx, userIDs); err == nil {
+		for _, u := range list {
+			names[u.ID] = u.Name
+		}
+	}
+
+	// assignedBy 倒序（Node 排序键相同则保持原序：sort 稳定即可）。
+	sort.SliceStable(visible, func(i, j int) bool {
+		return leadAssignedAtKey(visible[i]).After(leadAssignedAtKey(visible[j]))
+	})
+
+	out := make([]dto.LeadAssignmentRow, 0, len(visible))
+	for _, lead := range visible {
+		out = append(out, dto.LeadAssignmentRow{
+			LeadID:         lead.ID,
+			Company:        lead.Company,
+			Country:        lead.Country,
+			Stage:          firstNonEmpty(lead.Stage, leadDefaultStage),
+			Status:         firstNonEmpty(lead.Status, "new"),
+			OwnerID:        lead.OwnerID,
+			OwnerName:      leadUserName(names, lead.OwnerID),
+			FromOwnerID:    lead.AssignmentFrom,
+			FromOwnerName:  leadAssignmentFromName(names, lead.AssignmentFrom),
+			AssignedBy:     lead.AssignedBy,
+			AssignedByName: leadUserName(names, lead.AssignedBy),
+			AssignedAt:     formatJSONTime(leadAssignedAtKey(lead)),
+			Note:           lead.AssignmentNote,
+		})
+	}
+	return out, nil
+}
+
+// leadAssignedAtKey 取指派时间；历史数据可能没有 assigned_at，回退创建时间（Node 的
+// `new Date(a.assignedAt || a.createdAt).getTime()`）。
+func leadAssignedAtKey(l *model.Lead) time.Time {
+	if l.AssignedAt != nil {
+		return *l.AssignedAt
+	}
+	return l.CreatedAt
+}
+
+// leadUserName 查姓名，查不到回「已删除账号」（Node）。
+func leadUserName(names map[string]string, id string) string {
+	if n := names[id]; n != "" {
+		return n
+	}
+	return leadDeletedAccountName
+}
+
+// leadAssignmentFromName：assignmentFrom 为空 → fromOwnerName 空串（不是「已删除账号」）。
+func leadAssignmentFromName(names map[string]string, id string) string {
+	if id == "" {
+		return ""
+	}
+	if n := names[id]; n != "" {
+		return n
+	}
+	return leadDeletedAccountName
+}
+
+// Assign 指派单条线索（Node POST /api/leads/:id/assign）。
+//
+// 权限：canAssignLeads（全局）或 本人名下 / 本人指派出去；目标接收人必须同团队在职
+// 且不是 super_admin；垃圾箱线索拒绝。目标与当前负责人相同时 changed=false、
+// message「线索已在 X 名下」，不写库。
+func (s *leadService) Assign(ctx context.Context, actor *ctxs.Principal, id string, req dto.LeadAssignRequest) (*dto.LeadAssignResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	note := strings.TrimSpace(req.Note)
+
+	var out *dto.LeadAssignResponse
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		lead, err := s.findVisibleLead(ctx, actor, id, leadNotFoundMsg)
+		if err != nil {
+			return err
+		}
+		if !canAssignLead(actor, lead) {
+			return errs.ErrForbidden.WithMsg(leadAssignForbiddenMsg)
+		}
+		if lead.IsDeleted() {
+			return errs.BadRequest(leadTrashAssignMsg)
+		}
+		target, err := s.assignTarget(ctx, actor, req.ToOwnerID)
+		if err != nil {
+			return err
+		}
+		changed, err := s.applyLeadAssignmentTx(ctx, actor, lead, target, note)
+		if err != nil {
+			return err
+		}
+		message := fmt.Sprintf("已指派给 %s", target.Name)
+		if !changed {
+			message = fmt.Sprintf("线索已在 %s 名下", target.Name)
+		}
+		out = &dto.LeadAssignResponse{Lead: leadToResponse(lead), Changed: changed, Message: message}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// BulkAssign 批量指派（Node POST /api/leads/bulk-assign）。
+//
+// ids 去重（Node 用 Set）；逐条按单条 assign 同口径处理，失败进 skipped
+// 「线索不存在或无权访问」。target 查询不过滤团队/在职（Node 的 bulk 分支直接
+// getStore().users.find(u => u.id === toOwnerId)，只判存在）。
+func (s *leadService) BulkAssign(ctx context.Context, actor *ctxs.Principal, req dto.LeadBulkAssignRequest) (*dto.LeadBulkAssignResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	if len(req.IDs) == 0 {
+		return nil, errs.BadRequest(leadAssignPickMsg)
+	}
+	if len(req.IDs) > 200 {
+		return nil, errs.BadRequest(leadAssignTooManyMsg)
+	}
+	note := strings.TrimSpace(req.Note)
+
+	// 去重（Node：Array.from(new Set(body.ids))）。
+	seen := map[string]struct{}{}
+	ids := make([]string, 0, len(req.IDs))
+	for _, id := range req.IDs {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+
+	var out *dto.LeadBulkAssignResponse
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		// Node 的 bulk target 查询不过滤团队/在职；查不到仍然 404 语义（该分支的
+		// 404 由下方 skipped 承接）。
+		target, err := s.users.FindByID(ctx, req.ToOwnerID)
+		if err != nil {
+			if _, ok := errs.From(err); ok && err == errs.ErrNotFound {
+				target = nil
+			} else {
+				return err
+			}
+		}
+		assigned := make([]string, 0, len(ids))
+		skipped := make([]dto.LeadBulkAssignSkipped, 0)
+		for _, id := range ids {
+			lead, err := s.leads.GetByID(ctx, id)
+			if err != nil || !canSeeOwner(actor, leadOwnerID(lead), leadTeamID(lead)) {
+				skipped = append(skipped, dto.LeadBulkAssignSkipped{LeadID: id, Reason: "线索不存在或无权访问"})
+				continue
+			}
+			if !canAssignLead(actor, lead) {
+				skipped = append(skipped, dto.LeadBulkAssignSkipped{LeadID: id, Reason: "线索不存在或无权访问"})
+				continue
+			}
+			if target == nil {
+				skipped = append(skipped, dto.LeadBulkAssignSkipped{LeadID: id, Reason: "线索不存在或无权访问"})
+				continue
+			}
+			if _, err := s.applyLeadAssignmentTx(ctx, actor, lead, target, note); err != nil {
+				return err
+			}
+			assigned = append(assigned, id)
+		}
+		message := fmt.Sprintf("已指派 %d 条", len(assigned))
+		if len(skipped) > 0 {
+			message += fmt.Sprintf("，%d 条未处理", len(skipped))
+		}
+		if target != nil && len(assigned) > 0 {
+			message += fmt.Sprintf("给 %s", target.Name)
+		}
+		out = &dto.LeadBulkAssignResponse{Assigned: assigned, Skipped: skipped, Message: message}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// leadOwnerID / leadTeamID：nil 安全取列（GetByID 未命中时 lead 为 nil）。
+func leadOwnerID(l *model.Lead) string {
+	if l == nil {
+		return ""
+	}
+	return l.OwnerID
+}
+
+func leadTeamID(l *model.Lead) string {
+	if l == nil {
+		return ""
+	}
+	return l.TeamID
+}
+
+// assignTarget 校验单条 assign 的接收人：同团队、在职、不是 super_admin
+// （Node lead-assignment.ts 的 targetUser 校验）。
+func (s *leadService) assignTarget(ctx context.Context, actor *ctxs.Principal, toOwnerID string) (*model.User, error) {
+	target, err := s.users.FindByID(ctx, toOwnerID)
+	if err != nil {
+		return nil, errs.BadRequest(leadTargetInvalidMsg)
+	}
+	if target.TeamID != actor.TeamID() || !target.IsActive() || target.Role == role.SuperAdmin {
+		return nil, errs.BadRequest(leadTargetInvalidMsg)
+	}
+	return target, nil
+}
+
+// applyLeadAssignmentTx 落一次指派：fromOwnerId===toOwnerId 时 changed=false 不写库；
+// 否则按 Node applyLeadAssignment 覆盖字段、写活动、更新线索，返回 changed=true。
+// target.Name 用于活动文案。调用方已保证 lead 非 nil。
+func (s *leadService) applyLeadAssignmentTx(ctx context.Context, actor *ctxs.Principal,
+	lead *model.Lead, target *model.User, note string) (bool, error) {
+	if lead.OwnerID == target.ID {
+		return false, nil
+	}
+	previousName := leadPrevUnassigned
+	if from, err := s.users.FindByID(ctx, lead.OwnerID); err == nil && from.Name != "" {
+		previousName = from.Name
+	}
+	now := time.Now().UTC()
+	lead.AssignmentFrom = lead.OwnerID
+	lead.AssignedBy = actor.UserID
+	lead.AssignedAt = &now
+	lead.AssignmentNote = note
+	lead.OwnerID = target.ID
+	lead.LastActivityAt = leadLastActivityNow
+
+	if err := s.leads.Update(ctx, lead); err != nil {
+		return false, err
+	}
+	content := fmt.Sprintf("线索负责人由 %s 指派给 %s", previousName, target.Name)
+	if note != "" {
+		content += fmt.Sprintf("；备注：%s", note)
+	}
+	if err := s.leads.CreateActivity(ctx, &model.LeadActivity{
+		ID:         "la_" + newLeadUniquePart(),
+		LeadID:     lead.ID,
+		Type:       "system",
+		Content:    content,
+		OperatorID: actor.UserID,
+		CreatedAt:  now,
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// canAssignLeads 复刻 Node canAssignLeads = hasIamPermission(user, "lead.assign")，
+// 与 canManageProspectAssignments 同口径（admin / manager，IAM 快照优先）。
+func canAssignLeads(actor *ctxs.Principal) bool {
+	return canManageProspectAssignments(actor)
+}
+
+// canAssignLead 单条指派权限（Node canAssignLead）：全局权限，或线索在本人名下，
+// 或是本人指派出去的。
+func canAssignLead(actor *ctxs.Principal, lead *model.Lead) bool {
+	if canAssignLeads(actor) {
+		return true
+	}
+	if actor == nil {
+		return false
+	}
+	return lead.OwnerID == actor.UserID || lead.AssignedBy == actor.UserID
+}
+
+// ---- 批次 2：社交触达（契约 6a.8，Node routes/leads.ts:532-562）----
+
+// leadSocialChannelText 渠道中文文案（活动 content 前缀）。
+func leadSocialChannelText(channel string) string {
+	switch channel {
+	case "call":
+		return "电话"
+	case "wechat":
+		return "微信"
+	case "whatsapp":
+		return "WhatsApp"
+	case "linkedin":
+		return "LinkedIn"
+	default:
+		return channel
+	}
+}
+
+// SocialTouch 记录一次社交触达：活动 type 存渠道英文值，content 为
+// 「<渠道中文>触达：<message>」；status new→following；nextFollowAt 有值才同步
+// lead.next_follow_at；lastActivityAt 置「刚刚」。
+func (s *leadService) SocialTouch(ctx context.Context, actor *ctxs.Principal, id string, req dto.LeadSocialTouchRequest) (*dto.LeadSocialTouchResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	// 渠道枚举（Node z.enum(["call","wechat","whatsapp","linkedin"])）。
+	switch req.Channel {
+	case "call", "wechat", "whatsapp", "linkedin":
+	default:
+		return nil, errs.BadRequest("渠道必须是 call、wechat、whatsapp 或 linkedin")
+	}
+	var out *dto.LeadSocialTouchResponse
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		lead, err := s.findVisibleLead(ctx, actor, id, leadSocialTouchNotFound)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		activity := model.LeadActivity{
+			ID:         "la_" + newLeadUniquePart(),
+			LeadID:     lead.ID,
+			Type:       req.Channel,
+			Content:    fmt.Sprintf("%s触达：%s", leadSocialChannelText(req.Channel), req.Message),
+			OperatorID: actor.UserID,
+			CreatedAt:  now,
+		}
+		if req.NextFollowAt != "" {
+			activity.NextFollowAt = req.NextFollowAt
+		}
+		if lead.Status == "new" {
+			lead.Status = "following"
+		}
+		lead.LastActivityAt = leadLastActivityNow
+		if req.NextFollowAt != "" {
+			lead.NextFollowAt = req.NextFollowAt
+		}
+		if err := s.leads.CreateActivity(ctx, &activity); err != nil {
+			return err
+		}
+		if err := s.leads.Update(ctx, lead); err != nil {
+			return err
+		}
+		out = &dto.LeadSocialTouchResponse{Activity: leadActivityResponse(&activity), Lead: leadToResponse(lead)}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ---- 批次 2：转化（契约 6a.9，Node routes/leads.ts:108-146 与 663-796）----
+
+// leadNormalizeMatchText 与查重的 entityDuplicateKey 不同口径：仅小写化并去掉
+// 全部空白与标点/符号（Node findCustomerMatches 的 normalizedMatchText）。
+func leadNormalizeMatchText(s string) string {
+	lower := strings.ToLower(s)
+	var b strings.Builder
+	for _, r := range lower {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// leadEmailOf 取线索的 email 列值；phone/website 不参与匹配。
+func leadEmailOf(l *model.Lead) string {
+	return l.Email
+}
+
+// leadCustomerMatches 复刻 Node findCustomerMatches：
+//
+//	候选 = 非 isPublicCustomer && canSeeOwner(user, customer.ownerId, customer.teamId)；
+//	documentContact 小写比对（company 相等 +80「公司名称一致」；含 leadEmail +100
+//	「联系邮箱一致」；否则含 @leadDomain +50「邮箱域名一致」）；
+//	activeDealCount = 未归档且 stage 不在 {丢单,成交} 的商机数；score>0 才入选，score 降序。
+func (s *leadService) leadCustomerMatches(ctx context.Context, actor *ctxs.Principal, lead *model.Lead) ([]dto.LeadCustomerMatch, error) {
+	customers, err := s.customers.ListByTeam(ctx, actor.TeamID())
+	if err != nil {
+		return nil, err
+	}
+	deals, err := s.deals.ListByTeam(ctx, actor.TeamID())
+	if err != nil {
+		return nil, err
+	}
+	// 每客户的活跃商机数。
+	activeByCustomer := map[string]int{}
+	for i := range deals {
+		d := &deals[i]
+		if d.ArchivedAt != nil || d.Stage == dealStageLost || d.Stage == dealStageWon {
+			continue
+		}
+		activeByCustomer[d.CustomerID]++
+	}
+
+	email := strings.ToLower(strings.TrimSpace(leadEmailOf(lead)))
+	atIdx := strings.LastIndex(email, "@")
+	leadDomain := ""
+	if atIdx >= 0 {
+		leadDomain = email[atIdx+1:]
+	}
+	companyKey := leadNormalizeMatchText(lead.Company)
+
+	matches := make([]dto.LeadCustomerMatch, 0)
+	// 负责人姓名一次取齐（Node 该端点的 customer.owner.name；查不到回「未分配」）。
+	ownerIDs := make([]string, 0, len(customers))
+	for i := range customers {
+		if customers[i].OwnerID != "" {
+			ownerIDs = append(ownerIDs, customers[i].OwnerID)
+		}
+	}
+	matchOwnerNames := s.namesByIDs(ctx, compactIDs(ownerIDs))
+	for i := range customers {
+		c := &customers[i]
+		if IsPublicCustomer(c) {
+			continue
+		}
+		if !canSeeOwner(actor, c.OwnerID, c.TeamID) {
+			continue
+		}
+		reasons := make([]string, 0, 3)
+		score := 0
+		docLower := strings.ToLower(c.DocumentContact)
+		if companyKey != "" && leadNormalizeMatchText(c.Company) == companyKey {
+			score += 80
+			reasons = append(reasons, "公司名称一致")
+		}
+		if email != "" && strings.Contains(docLower, email) {
+			score += 100
+			reasons = append(reasons, "联系邮箱一致")
+		} else if leadDomain != "" && strings.Contains(docLower, "@"+leadDomain) {
+			score += 50
+			reasons = append(reasons, "邮箱域名一致")
+		}
+		if score <= 0 {
+			continue
+		}
+		// 匹配项只需要客户本体 + 负责人姓名；其余派生字段走零值（与 Node
+		// 该端点只回客户本体一致）。
+		view := CustomerView{Customer: *c, OwnerName: leadOwnerName(matchOwnerNames, c.OwnerID)}
+		matches = append(matches, dto.LeadCustomerMatch{
+			Customer:        customerResponse(&view),
+			Score:           score,
+			Reasons:         reasons,
+			ActiveDealCount: activeByCustomer[c.ID],
+		})
+	}
+	sort.SliceStable(matches, func(i, j int) bool { return matches[i].Score > matches[j].Score })
+	return matches, nil
+}
+
+// leadOwnerName 匹配项里的负责人姓名；查不到回「未分配」（Node 的 owner兜底）。
+func leadOwnerName(names map[string]string, id string) string {
+	if n := names[id]; n != "" {
+		return n
+	}
+	return leadPrevUnassigned
+}
+
+// namesByIDs 按 id 批量取姓名。查询失败时返回空映射（姓名退化为兜底文案，
+// 与 Node 逐条 getStore().users.find 行为一致——那里查不到也只是 undefined）。
+func (s *leadService) namesByIDs(ctx context.Context, ids []string) map[string]string {
+	names := map[string]string{}
+	if len(ids) == 0 {
+		return names
+	}
+	list, err := s.users.ListByIDs(ctx, ids)
+	if err != nil {
+		return names
+	}
+	for _, u := range list {
+		names[u.ID] = u.Name
+	}
+	return names
+}
+
+// ConversionPreview 转化预检（Node GET /api/leads/:id/conversion-preview）。
+func (s *leadService) ConversionPreview(ctx context.Context, actor *ctxs.Principal, id string) (*dto.LeadConversionPreviewResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	lead, err := s.findVisibleLead(ctx, actor, id, leadSocialTouchNotFound)
+	if err != nil {
+		return nil, err
+	}
+	matches, err := s.leadCustomerMatches(ctx, actor, lead)
+	if err != nil {
+		return nil, err
+	}
+	return &dto.LeadConversionPreviewResponse{Lead: leadToResponse(lead), CustomerMatches: matches}, nil
+}
+
+// Convert 线索转客户（Node POST /api/leads/:id/convert，routes/leads.ts:663-796）。
+//
+// 三个分支：
+//
+//  1. 已转回放（lead.status==="converted"）：返回原客户/原商机 + duplicate=true；
+//     customer 可能为 null（原客户被删），deal 为空时响应里省略该键。
+//  2. PROSPECT 渠道拦截：来源事件 channel==="prospect_conversion" → 409
+//     「智能获客线索必须通过候选客户转客户接口确认入库」。
+//  3. existing：customerMode==="existing" 时按 customerId 查客户（404 同触达文案），
+//     createDeal 时在客户名下建商机（不做查重）；不建商机时 deal 键省略。
+//
+// 注意：Node 的 convert 没有 create 分支的查重逻辑（直接建新客户），本移植保持一致。
+func (s *leadService) Convert(ctx context.Context, actor *ctxs.Principal, id string, req dto.LeadConvertRequest) (*dto.LeadConvertResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	var out *dto.LeadConvertResponse
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		lead, err := s.findVisibleLead(ctx, actor, id, leadSocialTouchNotFound)
+		if err != nil {
+			return err
+		}
+
+		// 分支 1：已转回放。
+		if lead.Status == "converted" {
+			resp := &dto.LeadConvertResponse{Duplicate: true, Customer: nil}
+			if lead.ConvertedCustomerID != "" {
+				if c, err := s.customers.GetByID(ctx, lead.ConvertedCustomerID); err == nil {
+					view := CustomerView{Customer: *c, OwnerName: leadOwnerName(s.namesByIDs(ctx, []string{c.OwnerID}), c.OwnerID)}
+					resp.Customer = ptr(customerResponse(&view))
+				}
+			}
+			if lead.ConvertedDealID != "" {
+				if d, err := s.deals.GetByID(ctx, lead.ConvertedDealID); err == nil {
+					resp.Deal = ptr(dealToResponse(d))
+				}
+			}
+			resp.Lead = leadToResponse(lead)
+			out = resp
+			return nil
+		}
+
+		// 分支 2：PROSPECT 渠道拦截。
+		sourceChannel := firstNonEmpty(lead.SourceChannel, "")
+		if sourceChannel == "" && lead.ExternalID != "" {
+			if ev, err := s.leads.FindProspectSourceEvent(ctx, lead.SourceType, lead.ExternalID); err == nil && ev != nil {
+				sourceChannel = ev.Channel
+			}
+		}
+		if sourceChannel == leadProspectChannel {
+			return errs.ErrConflict.WithMsg(leadProspectConvertMsg)
+		}
+
+		// 分支 3：existing。
+		if req.CustomerMode != "existing" || req.CustomerID == "" {
+			return errs.BadRequest("请选择要转入的客户")
+		}
+		customer, err := s.customers.GetByID(ctx, req.CustomerID)
+		if err != nil || customer == nil || customer.TeamID != actor.TeamID() {
+			return errs.ErrNotFound.WithMsg(leadSocialTouchNotFound)
+		}
+		if !canSeeOwner(actor, customer.OwnerID, customer.TeamID) {
+			return errs.ErrNotFound.WithMsg(leadSocialTouchNotFound)
+		}
+
+		var deal *model.Deal
+		if req.CreateDeal {
+			deal, err = s.buildConvertDeal(ctx, actor, lead, customer, req.Deal)
+			if err != nil {
+				return err
+			}
+			if err := s.deals.Create(ctx, deal); err != nil {
+				return err
+			}
+		}
+
+		// 线索收尾：status/stage/转化指针/最近动态。
+		now := time.Now().UTC()
+		lead.Status = "converted"
+		lead.Stage = "已转化"
+		lead.ConvertedCustomerID = customer.ID
+		if deal != nil {
+			lead.ConvertedDealID = deal.ID
+		} else {
+			lead.ConvertedDealID = ""
+		}
+		lead.LastActivityAt = leadLastActivityNow
+		if err := s.leads.Update(ctx, lead); err != nil {
+			return err
+		}
+
+		// 线索 system 活动：确认并入库。
+		content := fmt.Sprintf("确认并入库：关联客户 %s", customer.Company)
+		if deal != nil {
+			content += fmt.Sprintf("，创建商机 %s", deal.Title)
+		}
+		if err := s.leads.CreateActivity(ctx, &model.LeadActivity{
+			ID:         "la_" + newLeadUniquePart(),
+			LeadID:     lead.ID,
+			Type:       "system",
+			Content:    content,
+			OperatorID: actor.UserID,
+			CreatedAt:  now,
+		}); err != nil {
+			return err
+		}
+		lead.NextFollowAt = ""
+
+		// 商机 created 事件（建了商机才写）。
+		if deal != nil {
+			toStage := deal.Stage
+			if err := s.deals.CreateEvent(ctx, &model.DealEvent{
+				ID:           "de_" + newLeadUniquePart(),
+				DealID:       deal.ID,
+				Type:         "created",
+				Content:      fmt.Sprintf("由线索 %s 确认入客户并创建商机", lead.Company),
+				OperatorID:   actor.UserID,
+				ToStage:      &toStage,
+				NextAction:   ptrS(deal.NextAction),
+				NextActionAt: ptrS(deal.NextActionAt),
+				CreatedAt:    now,
+			}); err != nil {
+				return err
+			}
+		}
+
+		view := CustomerView{Customer: *customer, OwnerName: leadOwnerName(s.namesByIDs(ctx, []string{customer.OwnerID}), customer.OwnerID)}
+		out = &dto.LeadConvertResponse{
+			Lead:      leadToResponse(lead),
+			Customer:  ptr(customerResponse(&view)),
+			Deal:      nil,
+			Duplicate: false,
+		}
+		if deal != nil {
+			out.Deal = ptr(dealToResponse(deal))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// buildConvertDeal 组装转化要建的商机（Node 的 deal 默认值）：
+//
+//	title=trim||`${lead.company} 采购需求`；stage 询盘；amount=提交了?提交值:
+//	(lead.estimatedAmount||quantity*unitPrice)；currency USD；amountType estimate；
+//	ownerId/teamId 取客户；nextAction=trim||「确认产品、数量与报价要求」；
+//	nextActionAt=lead.nextFollowAt 是 YYYY-MM-DD ? 该日期 : (now+24h 的日期)；
+//	expectedCloseAt 空；stageChangedAt now。
+func (s *leadService) buildConvertDeal(ctx context.Context, actor *ctxs.Principal,
+	lead *model.Lead, customer *model.Customer, input *dto.LeadConvertDealInput) (*model.Deal, error) {
+	in := dto.LeadConvertDealInput{}
+	if input != nil {
+		in = *input
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		title = strings.TrimSpace(lead.Company) + leadConvertDealTitleSuffix
+	}
+	amount := 0.0
+	if in.Amount != nil {
+		amount = *in.Amount
+	} else if lead.EstimatedAmount != 0 {
+		amount = lead.EstimatedAmount
+	} else {
+		amount = in.Quantity * in.UnitPrice
+	}
+	nextAction := strings.TrimSpace(in.NextAction)
+	if nextAction == "" {
+		nextAction = leadConvertNextAction
+	}
+	nextActionAt := leadConvertNextActionAt(lead.NextFollowAt, time.Now().UTC())
+	stageChanged := time.Now().UTC()
+
+	return &model.Deal{
+		ID:              "d_lead_" + newLeadUniquePart(),
+		CustomerID:      customer.ID,
+		Title:           title,
+		Stage:           dealStageInquiry(),
+		Product:         strings.TrimSpace(in.Product),
+		Quantity:        int(in.Quantity),
+		UnitPrice:       in.UnitPrice,
+		Amount:          amount,
+		Currency:        "USD",
+		AmountType:      "estimate",
+		OwnerID:         customer.OwnerID,
+		TeamID:          customer.TeamID,
+		NextAction:      nextAction,
+		NextActionAt:    nextActionAt,
+		ExpectedCloseAt: "",
+		StageChangedAt:  &stageChanged,
+		UpdatedAt:       time.Now().UTC(),
+	}, nil
+}
+
+// leadConvertNextActionAt：nextFollowAt 形如 YYYY-MM-DD 时取前 10 位，
+// 否则取 now+24h 的日期部分（Node `new Date(Date.now()+864e5).toISOString().slice(0,10)`）。
+func leadConvertNextActionAt(nextFollowAt string, now time.Time) string {
+	if len(nextFollowAt) >= 10 && leadDateRE.MatchString(nextFollowAt[:10]) {
+		return nextFollowAt[:10]
+	}
+	return now.Add(24 * time.Hour).Format("2006-01-02")
+}
+
+// dealStageInquiry：商机初始阶段「询盘」（customer_pipeline.go 的 dealStageWon/Lost
+// 同族；为避免与该文件的常量重名，这里用函数形式）。
+func dealStageInquiry() string { return "询盘" }
+
+// ptr / ptrS：取地址小工具（转化的可选键省略需要指针）。
+func ptr[T any](v T) *T { return &v }
+
+func ptrS(s string) *string { return &s }

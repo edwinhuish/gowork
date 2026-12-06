@@ -9,10 +9,11 @@ import (
 	"example.com/app/internal/model"
 )
 
-// DealRepository 是商机读模型的数据访问接口。
+// DealRepository 是商机的数据访问接口。
 //
-// 目前只服务商机列表端点（纯读）。deals 表按团队取全量，可见性（canSeeOwner）
-// 与事件裁剪放在 service 层；deal_events 按 deal id 集合取。
+// 读方法服务商机列表端点（纯读）；写方法服务线索转化建商机（契约 6a.8）。
+// deals 表按团队取全量，可见性（canSeeOwner）与事件裁剪放在 service 层；
+// deal_events 按 deal id 集合取。
 type DealRepository interface {
 	// ListByTeam 取某团队的全部商机。Node 的 loadDeals 是 SELECT * 无 ORDER BY，
 	// 这里同样不排序（排序与否由对拍脚本在比较前按 id 归一）。
@@ -20,6 +21,15 @@ type DealRepository interface {
 
 	// EventsByDeal 取指定商机的事件流，按 created_at 倒序（对齐 Node loadDealEvents）。
 	EventsByDeal(ctx context.Context, dealIDs []string) ([]model.DealEvent, error)
+
+	// GetByID 按主键取一条商机，查不到返回 gorm.ErrRecordNotFound。
+	GetByID(ctx context.Context, id string) (*model.Deal, error)
+
+	// Create 新建一条商机。ID 由调用方生成后填进 model 再传入。
+	Create(ctx context.Context, deal *model.Deal) error
+
+	// CreateEvent 新建一条商机事件。ID 由调用方生成后填进 model 再传入。
+	CreateEvent(ctx context.Context, event *model.DealEvent) error
 }
 
 type dealRepository struct {
@@ -51,4 +61,26 @@ func (r *dealRepository) EventsByDeal(ctx context.Context, dealIDs []string) ([]
 		return nil, fmt.Errorf("查询商机事件: %w", err)
 	}
 	return list, nil
+}
+
+func (r *dealRepository) GetByID(ctx context.Context, id string) (*model.Deal, error) {
+	var deal model.Deal
+	if err := r.conn(ctx).Where("id = ?", id).First(&deal).Error; err != nil {
+		return nil, err
+	}
+	return &deal, nil
+}
+
+func (r *dealRepository) Create(ctx context.Context, deal *model.Deal) error {
+	if err := r.conn(ctx).Create(deal).Error; err != nil {
+		return fmt.Errorf("写入商机: %w", err)
+	}
+	return nil
+}
+
+func (r *dealRepository) CreateEvent(ctx context.Context, event *model.DealEvent) error {
+	if err := r.conn(ctx).Create(event).Error; err != nil {
+		return fmt.Errorf("写入商机事件: %w", err)
+	}
+	return nil
 }

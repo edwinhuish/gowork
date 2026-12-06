@@ -84,7 +84,7 @@
   **无派生字段**（不补 `ownerName`），空值兜底由后端按 Node 口径补齐
   （`intent`→`"中"`、`stage`→`"新线索"`、`status`→`"new"`、`sourceType`→`"outbound"`、`sourceChannel`→`"manual"`）。
   `deletedAt`/`purgeAt`/`assignedAt` 无值为 `null`；`lastEmailReplyAt`/`statusBeforeDelete` 无值时该键不出现。
-- 线索写端点（已接，共 6 条）。创建/编辑/删除的 payload 与 Node 一致：
+- 线索写端点批次 1（已接，共 6 条）。创建/编辑/删除的 payload 与 Node 一致：
   - `POST /api/leads`（body `{company, contact?, country?, email?, phone?, wechat?, source?, intent?, stage?,
     estimatedAmount?, nextFollowAt?, remark?, inquiryContent?, sourceType?, sourceChannel?, sourceCampaign?,
     externalId?, sourceUrl?}`）→ `{ lead, sourceEvent, duplicate }`。只传 `company` 即可，缺省值由后端补
@@ -103,6 +103,32 @@
   - `POST /api/leads/{id}/activities`（body `{type?, content, nextFollowAt?}`，
     type ∈ call/wechat/whatsapp/linkedin/email/meeting/note，非法或缺省回 note）→ `{ activity, lead }`；
     `nextFollowAt` 非空时后端同步线索的下次跟进，status 为 new 时自动推进 following。
+- 线索写端点批次 2（后端已接，前端暂未消费；对接时按此形状）：
+  - `GET /api/leads/assignable-members` → `{ members: {id,name,role,avatar}[] }`：可指派员工
+    （同团队在职、排除自己与 super_admin）。无 `lead.assign` 权限回
+    403「没有指派线索的权限」。
+  - `GET /api/leads/assignments` → `{ assignments: {leadId,company,country,stage,status,ownerId,
+    ownerName,fromOwnerId,fromOwnerName,assignedBy,assignedByName,assignedAt,note}[] }`：
+    按 `assignedAt` 倒序；姓名查不到为「已删除账号」，`fromOwnerName` 空串表示无原负责人。
+    无权限回 403「没有查看线索指派的权限」。
+  - `POST /api/leads/{id}/assign`（body `{toOwnerId, note?}`）→ `{ lead, changed, message }`：
+    `changed=false` 表示目标已是负责人（message「线索已在 X 名下」），不写库。
+    垃圾箱 400「垃圾箱中的线索不能指派」；接收人无效 400「接收人不存在、已停用或不在本团队」。
+  - `POST /api/leads/bulk-assign`（body `{ids(1..200 去重), toOwnerId, note?}`）→
+    `{ assigned: string[], skipped: {leadId, reason}[], message }`；skip reason 一律
+    「线索不存在或无权访问」。
+  - `POST /api/leads/{id}/social-touch`（body `{channel ∈ call/wechat/whatsapp/linkedin,
+    message, nextFollowAt?}`）→ `{ activity, lead }`；activity.type 存渠道英文值，
+    content「<渠道中文>触达：<message>」，status new→following。
+  - `GET /api/leads/{id}/conversion-preview` → `{ lead, customerMatches: {customer, score,
+    reasons: string[], activeDealCount}[] }`：score 降序，空数组表示无候选。
+  - `POST /api/leads/{id}/convert`（body `{customerMode:"existing", customerId, createDeal?,
+    deal?: {title?, product?, amount?, quantity?, unitPrice?, nextAction?}}`）→
+    `{ lead, customer, deal?, duplicate }`：`duplicate=true` 为已转回放（customer 可 null、
+    无商机时 deal 键不出现）；`createDeal=false` 时同样无 deal 键。PROSPECT 渠道线索回
+    409「智能获客线索必须通过候选客户转客户接口确认入库」。
+  - `POST /api/leads/{id}/send-email` **后端未实现**（依赖出站邮件基础设施），
+    登记 `docs/TODO.md`，前端不要调用。
 - 商机列表：`GET /api/deals`，响应 `{ deals: Deal[], events: DealEvent[] }`。
   `Deal` 逐字段对应 `src/modules/models.ts` 的 `Deal`，**无派生字段**；后端兜底 `currency`→`"USD"`、
   `nextAction`→`"安排下一步跟进"`、`amountType` 空时按阶段推导、`stageChangedAt` 空时给服务端当前时间；

@@ -173,13 +173,16 @@ func New(cfg *config.Config, version string) (*App, error) {
 	supplierRepo := repository.NewSupplierRepository(db)
 	supplierSvc := service.NewSupplierService(supplierRepo, txs)
 
-	// 线索：列表复用客户可见性规则（canSeeOwner）；写端点用 txs 包事务（契约 6a 节）。
-	leadRepo := repository.NewLeadRepository(db)
-	leadSvc := service.NewLeadService(leadRepo, txs)
-
 	// 商机列表：{deals, events}，事件补 operatorName（复用 userRepo 批量取姓名）。
+	// dealRepo 先于 leadSvc 构造：线索转化要往客户名下建商机、写商机事件。
 	dealRepo := repository.NewDealRepository(db)
 	dealSvc := service.NewDealService(dealRepo, userRepo)
+
+	// 线索：列表复用客户可见性规则（canSeeOwner）；写端点用 txs 包事务（契约 6a 节）。
+	// 批次 2 起还要 customers / deals / users 三个仓储：指派要查接收人与姓名，
+	// 转化要按 id 查客户、建商机与事件。
+	leadRepo := repository.NewLeadRepository(db)
+	leadSvc := service.NewLeadService(leadRepo, customerRepo, dealRepo, userRepo, txs)
 
 	// 待办列表：个人数据，只返回本人（canSeePersonalData）。
 	todoRepo := repository.NewTodoRepository(db)

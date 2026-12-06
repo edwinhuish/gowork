@@ -109,7 +109,8 @@ grade/status 非法值清洗（→C / →active）而不是拒绝；`leadTimeDay
 可见性复用客户列表的 `canSeeOwner`（见 `service/customer_scope.go`），平台身份得空列表。
 入口 `handler/lead.go` → `service/lead.go` → `repository/lead.go`，`dto/lead.go` 显式映射。
 
-**线索写端点已接**（创建 / PATCH / 回收站 / 恢复 / 永久删除 / 跟进，共 6 条）：
+**线索写端点已接**（创建 / PATCH / 回收站 / 恢复 / 永久删除 / 跟进，共 6 条；批次 2
+指派 / 触达 / 转化另见下节）：
 - `POST /api/leads`：团队口径「公司名 + 国家」查重（复用客户域 `entityDuplicateKey`，压平
   空白成单空格 + 小写；回收站里的线索也算重复）→ `409 code=LEAD_DUPLICATE`「线索已存在：
   「X」（国家）已在线索列表中，不能重复添加」；来源事件幂等回放：同操作人 + 同渠道 +
@@ -128,6 +129,44 @@ grade/status 非法值清洗（→C / →active）而不是拒绝；`leadTimeDay
   `nextFollowAt` 有值时同步线索、status 为 new 时推进 following。
   可见性一律 `canSeeOwner`，不可见或不存在 → 404「线索不存在或无权访问」。
   写端点全部包事务（单表也包）。
+
+**线索写端点批次 2 已接**（指派 / 社交触达 / 转化，共 7 条；`send-email` 依赖出站邮件
+基础设施，未实现，登记 `docs/TODO.md`）：
+- `GET /api/leads/assignable-members`：需 `lead.assign` 权限（与客户域指派同口径：
+  admin/manager 或 IAM 快照），否则 403「没有指派线索的权限」。返回同团队在职、
+  排除自己与 `super_admin` 的员工 `{id,name,role,avatar}`（avatar 空值补空串）。
+- `GET /api/leads/assignments`：同权限（403 文案「没有查看线索指派的权限」）。只取
+  `assigned_by` 非空的线索，按「tenantWide（全局指派权限）或 assignedBy==me 或
+  ownerId==me」裁剪，`assignedAt` 倒序（无值回退创建时间）；姓名查不到回「已删除账号」，
+  `assignmentFrom` 为空时 `fromOwnerName` 是空串（不是兜底文案）。
+- `POST /api/leads/{id}/assign`：权限 = 全局指派 或 线索在本人名下 或 本人指派出去；
+  垃圾箱 400「垃圾箱中的线索不能指派」；接收人必须同团队在职且非 `super_admin`，否则
+  400「接收人不存在、已停用或不在本团队」。目标与当前负责人相同 → `changed=false`、
+  message「线索已在 X 名下」不写库；否则回「已指派给 X」并落 system 活动
+  「线索负责人由 <原负责人|未分配> 指派给 X」（有备注追加「；备注：…」）。
+- `POST /api/leads/bulk-assign`：ids 1..200 去重（Node 用 Set）；逐条按单条口径处理，
+  不可见/不可指派/接收人无效 → 进 `skipped`，reason 一律「线索不存在或无权访问」
+  （**bulk 的接收人查询不过滤团队/在职**，对齐 Node）。message
+  「已指派 N 条[,M 条未处理][给 X]」。
+- `POST /api/leads/{id}/social-touch`：channel 枚举 `call/wechat/whatsapp/linkedin` → 400；
+  活动 `type` 存渠道英文值，content「<电话|微信|WhatsApp|LinkedIn>触达：<message>」；
+  status new→following；`nextFollowAt` 有值才同步线索与活动两处；`lastActivityAt`「刚刚」。
+- `GET /api/leads/{id}/conversion-preview`：候选 = 非 `IsPublicCustomer` 且
+  `canSeeOwner`；匹配（`documentContact` 小写比对）：公司归一相等 +80「公司名称一致」、
+  含线索邮箱 +100「联系邮箱一致」、否则含 `@邮箱域名` +50「邮箱域名一致」；score>0 才入选、
+  降序；`activeDealCount` = 未归档且 stage∉{丢单,成交} 的商机数。归一化
+  `leadNormalizeMatchText`（小写去空白/标点/符号）与查重口径不同，不共用。
+- `POST /api/leads/{id}/convert`：三分支——已转（status=converted）回放原客户/原商机 +
+  `duplicate=true`（客户可 null、deal 缺省省键）；来源渠道 `prospect_conversion` →
+  409「智能获客线索必须通过候选客户转客户接口确认入库」；`customerMode=existing` 按 id
+  查客户（跨团队/不可见 → 404 同触达文案）。`createDeal=true` 在客户名下建商机：
+  title 缺省「<公司> 采购需求」、stage 询盘、currency USD、amountType estimate、
+  amount 缺省 `estimatedAmount || quantity*unitPrice`、owner/team 取客户、
+  nextAction 缺省「确认产品、数量与报价要求」、nextActionAt 取 `nextFollowAt` 日期部分
+  （非日期回 now+24h）、写 created 事件「由线索 <公司> 确认入客户并创建商机」。
+  线索收尾 status=converted、stage=已转化、记转化指针、`nextFollowAt` 清空、system 活动
+  「确认并入库：关联客户 <公司>[，创建商机 <标题>]」。**本服务不做 Node 的 create
+  新客户分支**（Node 也没有——两端都只支持 existing）。
 
 **商机列表也已接真实查询**：`GET /api/deals` → `{deals:[...], events:[...]}`。`deals` 按团队取、
 `canSeeOwner` 过滤、**不排序**（对齐 Node 的 `SELECT *`）；`events` 只含可见商机的事件、按 `createdAt` 倒序、

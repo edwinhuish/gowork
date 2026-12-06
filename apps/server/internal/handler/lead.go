@@ -131,3 +131,112 @@ func (h *LeadHandler) CreateActivity(c fuego.ContextWithBody[dto.LeadActivityCre
 	}
 	return *result, nil
 }
+
+// ---- 批次 2（契约 6a.7-6a.9）：指派 / 社交触达 / 转化 ----
+
+// AssignableMembers 处理 GET /api/leads/assignable-members。
+func (h *LeadHandler) AssignableMembers(c fuego.ContextNoBody) (dto.LeadAssignableMembersResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.LeadAssignableMembersResponse{}, errs.ErrUnauthorized
+	}
+	members, err := h.leads.AssignableMembers(c.Request().Context(), actor)
+	if err != nil {
+		return dto.LeadAssignableMembersResponse{}, err
+	}
+	return dto.LeadAssignableMembersResponse{Members: members}, nil
+}
+
+// Assignments 处理 GET /api/leads/assignments。
+func (h *LeadHandler) Assignments(c fuego.ContextNoBody) (dto.LeadAssignmentsResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.LeadAssignmentsResponse{}, errs.ErrUnauthorized
+	}
+	rows, err := h.leads.Assignments(c.Request().Context(), actor)
+	if err != nil {
+		return dto.LeadAssignmentsResponse{}, err
+	}
+	return dto.LeadAssignmentsResponse{Assignments: rows}, nil
+}
+
+// Assign 处理 POST /api/leads/{id}/assign。
+func (h *LeadHandler) Assign(c fuego.ContextWithBody[dto.LeadAssignRequest]) (dto.LeadAssignResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.LeadAssignResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.LeadAssignResponse{}, err
+	}
+	result, err := h.leads.Assign(c.Request().Context(), actor, c.PathParam("id"), body)
+	if err != nil {
+		return dto.LeadAssignResponse{}, err
+	}
+	return *result, nil
+}
+
+// BulkAssign 处理 POST /api/leads/bulk-assign。
+func (h *LeadHandler) BulkAssign(c fuego.ContextWithBody[dto.LeadBulkAssignRequest]) (dto.LeadBulkAssignResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.LeadBulkAssignResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.LeadBulkAssignResponse{}, err
+	}
+	result, err := h.leads.BulkAssign(c.Request().Context(), actor, body)
+	if err != nil {
+		return dto.LeadBulkAssignResponse{}, err
+	}
+	return *result, nil
+}
+
+// SocialTouch 处理 POST /api/leads/{id}/social-touch。
+func (h *LeadHandler) SocialTouch(c fuego.ContextWithBody[dto.LeadSocialTouchRequest]) (dto.LeadSocialTouchResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.LeadSocialTouchResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.LeadSocialTouchResponse{}, err
+	}
+	result, err := h.leads.SocialTouch(c.Request().Context(), actor, c.PathParam("id"), body)
+	if err != nil {
+		return dto.LeadSocialTouchResponse{}, err
+	}
+	return *result, nil
+}
+
+// ConversionPreview 处理 GET /api/leads/{id}/conversion-preview。
+func (h *LeadHandler) ConversionPreview(c fuego.ContextNoBody) (dto.LeadConversionPreviewResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.LeadConversionPreviewResponse{}, errs.ErrUnauthorized
+	}
+	result, err := h.leads.ConversionPreview(c.Request().Context(), actor, c.PathParam("id"))
+	if err != nil {
+		return dto.LeadConversionPreviewResponse{}, err
+	}
+	return *result, nil
+}
+
+// Convert 处理 POST /api/leads/{id}/convert。
+func (h *LeadHandler) Convert(c fuego.ContextWithBody[dto.LeadConvertRequest]) (dto.LeadConvertResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.LeadConvertResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.LeadConvertResponse{}, err
+	}
+	result, err := h.leads.Convert(c.Request().Context(), actor, c.PathParam("id"), body)
+	if err != nil {
+		return dto.LeadConvertResponse{}, err
+	}
+	return *result, nil
+}

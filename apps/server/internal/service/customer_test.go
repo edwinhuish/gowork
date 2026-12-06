@@ -100,6 +100,18 @@ func (f *fakeCustomerRepo) DeleteTodosByIDs(_ context.Context, ids []string) (in
 	return int64(len(ids)), nil
 }
 
+func (f *fakeCustomerRepo) GetByID(_ context.Context, id string) (*model.Customer, error) {
+	for team := range f.byTeam {
+		for i := range f.byTeam[team] {
+			if f.byTeam[team][i].ID == id {
+				cp := f.byTeam[team][i]
+				return &cp, nil
+			}
+		}
+	}
+	return nil, errs.ErrNotFound
+}
+
 func (f *fakeCustomerRepo) ActivitiesByCustomer(_ context.Context, _ []string) ([]model.CustomerActivity, error) {
 	return f.activities, nil
 }

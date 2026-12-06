@@ -43,6 +43,15 @@ type LeadRepository interface {
 	DeleteSourceEventsByLead(ctx context.Context, leadID string) (int64, error)
 	// DeleteActivitiesByLead 删除某线索的全部跟进记录，返回删除行数。
 	DeleteActivitiesByLead(ctx context.Context, leadID string) (int64, error)
+	// FindProspectSourceEvent 按渠道 + 外部 ID 找智能获客来源事件（转化拦截用）。
+	// 与 FindSourceEvent 不同：不看 owner_id（PROSPECT 渠道的写入人是当时的操作人，
+	// 转化时只按业务键定位）；未命中返回 (nil, nil)。
+	FindProspectSourceEvent(ctx context.Context, channel, externalID string) (*model.LeadSourceEvent, error)
+	// ListAssignments 取某团队的可展示指派记录（leadAssignmentRows 的数据源）。
+	//
+	// 只按团队取最近一次指派非空的线索；「tenantWide / 本人指派 / 本人名下」三选一的
+	// 裁剪与 assignedBy 倒序排序是业务规则，放 service 层。
+	ListAssignments(ctx context.Context, teamID string) ([]model.Lead, error)
 }
 
 type leadRepository struct {
@@ -151,4 +160,29 @@ func (r *leadRepository) DeleteActivitiesByLead(ctx context.Context, leadID stri
 		return 0, fmt.Errorf("删除线索跟进记录: %w", res.Error)
 	}
 	return res.RowsAffected, nil
+}
+
+func (r *leadRepository) FindProspectSourceEvent(ctx context.Context, channel, externalID string) (*model.LeadSourceEvent, error) {
+	var event model.LeadSourceEvent
+	err := r.conn(ctx).
+		Where("channel = ? AND external_id = ?", channel, externalID).
+		First(&event).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("查询智能获客来源事件: %w", err)
+	}
+	return &event, nil
+}
+
+func (r *leadRepository) ListAssignments(ctx context.Context, teamID string) ([]model.Lead, error) {
+	var list []model.Lead
+	err := r.conn(ctx).
+		Where("team_id = ? AND assigned_by <> ?", teamID, "").
+		Find(&list).Error
+	if err != nil {
+		return nil, fmt.Errorf("查询团队 %s 的指派线索: %w", teamID, err)
+	}
+	return list, nil
 }

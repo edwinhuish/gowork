@@ -117,6 +117,21 @@ func (f *fakeLeadRepo) DeleteActivitiesByLead(_ context.Context, leadID string) 
 	return n, nil
 }
 
+func (f *fakeLeadRepo) FindProspectSourceEvent(_ context.Context, channel, externalID string) (*model.LeadSourceEvent, error) {
+	for i := range f.sourceEvents {
+		e := &f.sourceEvents[i]
+		if e.Channel == channel && e.ExternalID == externalID {
+			cp := *e
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (f *fakeLeadRepo) ListAssignments(_ context.Context, teamID string) ([]model.Lead, error) {
+	return f.byTeam[teamID], nil
+}
+
 func leadActor(teamID string) *ctxs.Principal {
 	return &ctxs.Principal{
 		UserID: "u-owner",
@@ -146,7 +161,8 @@ func newLeadFixture() (*leadService, *fakeLeadRepo, *fakeTxManager) {
 		}
 	}
 	txs := &fakeTxManager{}
-	return &leadService{leads: repo, txs: txs}, repo, txs
+	svc := &leadService{leads: repo, txs: txs}
+	return svc, repo, txs
 }
 
 func leadCreateReq(company, country string) dto.LeadCreateRequest {

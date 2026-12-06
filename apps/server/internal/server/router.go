@@ -349,6 +349,38 @@ func registerRoutes(
 			secured, errorResponses(http.StatusNotFound))...,
 	)
 
+	// 线索写端点批次 2（契约 6a.7-6a.9）：指派 / 社交触达 / 转化。
+	// assignable-members、assignments、bulk-assign 是静态段，Fuego 底层 mux 静态
+	// 优先于 {id} 通配，与 {id}/restore 等互不干扰。
+	fuego.Get(s, "/api/leads/assignable-members", h.Lead.AssignableMembers,
+		slices.Concat(doc("listLeadAssignableMembers", "可指派员工", "lead"),
+			secured, errorResponses(http.StatusForbidden))...,
+	)
+	fuego.Get(s, "/api/leads/assignments", h.Lead.Assignments,
+		slices.Concat(doc("listLeadAssignments", "指派一览", "lead"),
+			secured, errorResponses(http.StatusForbidden))...,
+	)
+	fuego.Post(s, "/api/leads/{id}/assign", h.Lead.Assign,
+		slices.Concat(doc("assignLead", "指派线索", "lead"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/leads/bulk-assign", h.Lead.BulkAssign,
+		slices.Concat(doc("bulkAssignLeads", "批量指派线索", "lead"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusForbidden))...,
+	)
+	fuego.Post(s, "/api/leads/{id}/social-touch", h.Lead.SocialTouch,
+		slices.Concat(doc("leadSocialTouch", "记录社交触达", "lead"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Get(s, "/api/leads/{id}/conversion-preview", h.Lead.ConversionPreview,
+		slices.Concat(doc("leadConversionPreview", "线索转化预检", "lead"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/leads/{id}/convert", h.Lead.Convert,
+		slices.Concat(doc("convertLead", "线索转客户", "lead"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusConflict, http.StatusNotFound))...,
+	)
+
 	// 商机列表也已接上真实查询：{deals, events}。
 	fuego.Get(s, "/api/deals", h.Deal.List,
 		slices.Concat(doc("listDeals", "商机列表", "deal"), secured)...,

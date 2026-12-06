@@ -49,6 +49,9 @@ type CustomerRepository interface {
 	TodosOwnedBy(ctx context.Context, ownerID string) ([]model.Todo, error)
 	// DeleteTodosByIDs 按主键删除待办，返回删除行数。
 	DeleteTodosByIDs(ctx context.Context, ids []string) (int64, error)
+	// GetByID 按主键取一条客户，查不到返回 gorm.ErrRecordNotFound。
+	// 线索转化（existing 分支与已转回放）按 id 精确取用。
+	GetByID(ctx context.Context, id string) (*model.Customer, error)
 }
 
 type customerRepository struct {
@@ -252,4 +255,12 @@ func (r *customerRepository) DeleteTodosByIDs(ctx context.Context, ids []string)
 		return 0, fmt.Errorf("删除待办: %w", res.Error)
 	}
 	return res.RowsAffected, nil
+}
+
+func (r *customerRepository) GetByID(ctx context.Context, id string) (*model.Customer, error) {
+	var customer model.Customer
+	if err := r.conn(ctx).Where("id = ?", id).First(&customer).Error; err != nil {
+		return nil, err
+	}
+	return &customer, nil
 }
