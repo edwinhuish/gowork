@@ -318,6 +318,29 @@ stageChangedAt/nextActionAt + days×timeUnit，客户类按最新活动，无活
 跳过：active-todo / cooldown / generate-disabled。Node 定时调度器不移植，只有手工 run。
 `ReminderWriteService` 组合读服务 + customers/deals/todos 仓储 + TxManager（bootstrap 注入）。
 
+**订单域已接真实查询与真实写入**（契约 6i.2；实现 `service/order_write.go`、
+`handler/order.go`、`repository/order.go`、`model/order.go`、`dto/order.go`）。读 3 条 +
+写 9 条共 12 条（`order.read` 读 / `order.manage` 写 / 回退与已发货取消需
+`order.status.override`，403「该操作需要主管权限（订单状态回退/强推）」）：
+`GET /api/orders/summary`（`{byStatus, amounts, total}`）、`GET /api/orders`（`{orders, summary}`）、
+`GET /api/orders/{id}`（`{order, events, files}`，不可见 404「订单不存在或无权查看」）、
+`POST /api/orders`（明细求和金额、lineNo=(i+1)*10、缺省 pending/USD/manual，返回 `{order}`）、
+`PATCH /api/orders/{id}`（返回 `{order}`；非 pre-shipment 改 items 409「已发货及之后的订单
+只能修改单号与备注」，明细有发货记录 409「已有发货记录，不能修改明细数量」）、
+`POST /api/orders/{id}/status`（返回 `{order, event}`）、`POST /api/orders/{id}/notes`
+（返回 `{event}`）、`POST /api/orders/{id}/files`（返回 `{file}`；素材 404「文件不存在」、
+重复 409「该文件已关联到本订单」、file 引擎路径 503「文件存储未就绪」）、
+`PATCH|DELETE /api/orders/{id}/files/{fileId}`（关联不存在 404「文件关联不存在」）、
+`POST /api/orders/{id}/recalc`（`{changed}`，无发货单幂等 false）、`POST /api/orders/backfill`
+（dryRun 缺省 true，preview ≤50 行）。状态机
+`pending → confirmed → in_production → ready_to_ship → shipped → delivered → completed`
+（各段可转 cancelled）：同状态/终态 409、shipped 手工 400、confirmed 需 incoterm+付款+
+明细+金额>0、in_production 仅 productionRequired、completed 缺 CI/PL 422（docsWaiver 需
+reason）、回退需 reason 且 override（状态机错误先回、权限后查）、已发货取消需 secondConfirm
+409 + override；回退清后续时间戳（cancelled 保留）；单号 `GJ-SO-YYMM-NNNN`，id 前缀
+`ord_/oi_/oe_/ordf_`。模型四张表 `orders/order_items/order_events/order_files`，
+服务依赖 customer/deal/shipment/trade-document/knowledge/user 仓储 + TxManager。
+
 **同行池 / 竞争对手 / 案例也已接真实查询**（三个只读列表，可见性统一用 `canSeeOwner`）：
 `GET /api/peers`（`?scope=mine|shared`，缺省 `mine`，非法值回 400）、`GET /api/competitors`、
 `GET /api/case-studies`。平台身份三者皆空。`scope=shared` 是**全公司共享池，不按团队过滤**。

@@ -93,8 +93,11 @@ var models = []any{
 	&model.ImportExportJob{},
 	&model.AiModelConfig{},
 	&model.OcrJob{},
-	// 知识库素材的关联订单读取 orders / order_files；同样来自既有库，只读。
+	// 知识库素材的关联订单读取 orders / order_files；订单写端点（契约 6i.1）另需
+	// order_items 与 order_events 两张表。
 	&model.Order{},
+	&model.OrderItem{},
+	&model.OrderEvent{},
 	&model.OrderFile{},
 	// 网站商机读取 website_opportunities；同样来自既有库，只读。
 	&model.WebsiteOpportunity{},
@@ -253,6 +256,11 @@ func New(cfg *config.Config, version string) (*App, error) {
 	orderRepo := repository.NewOrderRepository(db)
 	knowledgeAssetSvc := service.NewKnowledgeAssetService(knowledgeAssetRepo, orderRepo, userRepo)
 
+	// 订单写端点（契约 6i.1）：状态机、明细、文件关联、recalc / backfill，
+	// 需要 customer/deal/shipment/trade-document/knowledge/user 六个域的取数 + txs 包事务。
+	orderSvc := service.NewOrderWriteService(orderRepo, customerRepo, dealRepo,
+		shipmentRepo, tradeDocumentRepo, knowledgeAssetRepo, userRepo, txs)
+
 	// 网站商机：沿用 Node 原库 website_opportunities，只读；按 canSeeOwner 过滤，
 	// 派生 searchReport 与发信资格灯（见契约 6r 的降级清单）。
 	websiteOpportunityRepo := repository.NewWebsiteOpportunityRepository(db)
@@ -290,6 +298,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		OcrJob:             handler.NewOcrJobHandler(ocrJobSvc),
 		KnowledgeAsset:     handler.NewKnowledgeAssetHandler(knowledgeAssetSvc),
 		WebsiteOpportunity: handler.NewWebsiteOpportunityHandler(websiteOpportunitySvc),
+		Order:              handler.NewOrderHandler(orderSvc),
 	}, version)
 
 	app := &App{

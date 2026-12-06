@@ -56,6 +56,7 @@ type Handlers struct {
 	OcrJob             *handler.OcrJobHandler
 	KnowledgeAsset     *handler.KnowledgeAssetHandler
 	WebsiteOpportunity *handler.WebsiteOpportunityHandler
+	Order              *handler.OrderHandler
 }
 
 const (
@@ -734,6 +735,59 @@ func registerRoutes(
 	// 发货单列表已接真实查询：管理/经理看本团队，销售只看本人，平台身份看不到。
 	fuego.Get(s, "/api/tools/shipments", h.Shipment.List,
 		slices.Concat(doc("listShipments", "发货列表", "shipment"), secured)...,
+	)
+
+	// 订单域（契约 6i.1）：读 order.read、写 order.manage、回退与已发货取消需
+	// order.status.override（403「无权执行该操作」）。回退（backward）缺 reason 400，
+	// cancelled 缺 reason 400，已发货取消需 secondConfirm（409）；回退同状态/终态 409；
+	// completed 缺 CI+PL 422。backfill 是静态段，Fuego 静态优先于 {id} 通配。
+	fuego.Get(s, "/api/orders/summary", h.Order.Summary,
+		slices.Concat(doc("getOrderSummary", "订单状态汇总", "order"), secured)...,
+	)
+	fuego.Get(s, "/api/orders", h.Order.List,
+		slices.Concat(doc("listOrders", "订单列表", "order"), secured)...,
+	)
+	fuego.Get(s, "/api/orders/{id}", h.Order.Detail,
+		slices.Concat(doc("getOrder", "订单详情", "order"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/orders", h.Order.Create,
+		slices.Concat(doc("createOrder", "创建订单", "order"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusConflict, http.StatusForbidden))...,
+	)
+	fuego.Patch(s, "/api/orders/{id}", h.Order.Update,
+		slices.Concat(doc("updateOrder", "编辑订单", "order"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusForbidden))...,
+	)
+	fuego.Post(s, "/api/orders/{id}/status", h.Order.ChangeStatus,
+		slices.Concat(doc("changeOrderStatus", "推进/回退订单状态", "order"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict,
+				http.StatusForbidden, http.StatusUnprocessableEntity))...,
+	)
+	fuego.Post(s, "/api/orders/{id}/notes", h.Order.AddNote,
+		slices.Concat(doc("addOrderNote", "追加订单备注事件", "order"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/orders/{id}/files", h.Order.CreateFile,
+		slices.Concat(doc("createOrderFile", "关联文件到订单", "order"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict,
+				http.StatusForbidden, http.StatusServiceUnavailable))...,
+	)
+	fuego.Patch(s, "/api/orders/{id}/files/{fileId}", h.Order.UpdateFile,
+		slices.Concat(doc("updateOrderFile", "修改订单文件分类/备注", "order"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Delete(s, "/api/orders/{id}/files/{fileId}", h.Order.DeleteFile,
+		slices.Concat(doc("deleteOrderFile", "取消订单文件关联", "order"),
+			secured, errorResponses(http.StatusNotFound, http.StatusServiceUnavailable))...,
+	)
+	fuego.Post(s, "/api/orders/{id}/recalc", h.Order.Recalc,
+		slices.Concat(doc("recalcOrder", "重算发货数量并同步商机履约", "order"),
+			secured, errorResponses(http.StatusNotFound, http.StatusServiceUnavailable))...,
+	)
+	fuego.Post(s, "/api/orders/backfill", h.Order.Backfill,
+		slices.Concat(doc("backfillOrders", "为成交商机补建订单", "order"),
+			secured, errorResponses(http.StatusForbidden))...,
 	)
 }
 

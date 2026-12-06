@@ -370,6 +370,22 @@
   `{reminder, createdCount, matchedCount, skippedCount, failedCount, todos:[...]}`，统计恒回写、
   `status` 恒回 `enabled`）；`POST /api/reminders/{id}/toggle`（404「提醒不存在」）。
   不可见/不存在（toggle 外）404「提醒规则不存在」。
+- 订单域端点已接真实查询与真实写入（契约 6i.2，读 `order.read`、写 `order.manage`、
+  回退与已发货取消需 `order.status.override`，403「该操作需要主管权限（订单状态回退/强推）」）：
+  `GET /api/orders/summary`（`{byStatus, amounts, total}`）、`GET /api/orders`（`{orders, summary}`）、
+  `GET /api/orders/{id}`（`{order, events, files}`，不可见 404「订单不存在或无权查看」）、
+  `POST /api/orders` 与 `PATCH /api/orders/{id}`（响应 `{order}`；非 pre-shipment 改明细
+  409「已发货及之后的订单只能修改单号与备注」，明细有发货记录 409「已有发货记录，
+  不能修改明细数量」）、`POST /api/orders/{id}/status`（`{order, event}`；shipped 手工
+  400「「已发货」由发货单回写…」、completed 缺 CI/PL 422「完成前需补齐 CI / PL，或填写豁免原因」、
+  回退缺 reason 400「状态回退必须填写原因」、已发货取消缺 `secondConfirm` 409、
+  回退清后续时间戳）、`POST /api/orders/{id}/notes`（`{event}`）、
+  `POST|PATCH|DELETE /api/orders/{id}/files[/{fileId}]`（`{file}`/`{ok:true}`；素材
+  404「文件不存在」、重复 409「该文件已关联到本订单」、file 引擎路径 503「文件存储未就绪」）、
+  `POST /api/orders/{id}/recalc`（`{changed}`）、`POST /api/orders/backfill`
+  （`{dryRun, total, created, skipped, preview?}`，dryRun 缺省 true）。
+  状态机 `pending → confirmed → in_production → ready_to_ship → shipped → delivered → completed`；
+  单号 `GJ-SO-YYMM-NNNN`，id 前缀 `ord_/oi_/oe_/ordf_`。可见性按 `canSeeOwner`。
 - `GET /api/prospect-list/assignees` 已接真实数据：返回 `{ assignees: ProspectAssignee[] }`，
   每行只有 `id`/`name`/`role`/`teamId` 四个字符串字段（camelCase，恒存在）。只含本团队在职账号；
   当前身份无 `lead.assign` 权限时返回 `{ assignees: [] }`（200），前端据此隐藏分配入口。

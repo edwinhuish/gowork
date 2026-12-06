@@ -686,6 +686,44 @@ manual/top/bottom（缺省 manual）。可见集按 ids 逐个找，任一缺失
 - **可见性**：个人数据，非本人一律 404。响应含 `ownerId`/`teamId`。
 - 错误码：校验 400 / 非本人与回收站边界 404 / 未登录 401。
 
+## 6i.2 订单域（已接真实查询 + 真实写入）
+
+对齐 Node routes/orders.ts 与 order-service.ts。读端点权限 `order.read`、写端点 `order.manage`、
+回退与已发货取消需 `order.status.override`（403「该操作需要主管权限（订单状态回退/强推）」）。
+
+| 端点 | 语义 |
+|---|---|
+| `GET /api/orders/summary` | 状态汇总 `{byStatus, amounts, total}` |
+| `GET /api/orders` | 列表 `{orders, summary}`；canSeeOwner 可见性过滤 |
+| `GET /api/orders/{id}` | 详情 `{order, events, files}`；不可见 404「订单不存在或无权查看」 |
+| `POST /api/orders` | 创建，返回 `{order}`；明细求和金额、lineNo=(i+1)*10、缺省 status=pending / currency=USD / source=manual |
+| `PATCH /api/orders/{id}` | 编辑，返回 `{order}`；非 pre-shipment 改 items → 409「已发货及之后的订单只能修改单号与备注」，明细有发货记录 → 409「已有发货记录，不能修改明细数量」 |
+| `POST /api/orders/{id}/status` | 推进/回退，返回 `{order, event}` |
+| `POST /api/orders/{id}/notes` | 追加备注事件，返回 `{event}`；空内容 400「备注内容不能为空」 |
+| `POST /api/orders/{id}/files` | 关联知识库素材，返回 `{file}`；素材不存在 404「文件不存在」、重复关联 409「该文件已关联到本订单」；file 引擎路径分支 503「文件存储未就绪」 |
+| `PATCH /api/orders/{id}/files/{fileId}` | 改分类/备注，返回 `{file}`；关联不存在 404「文件关联不存在」 |
+| `DELETE /api/orders/{id}/files/{fileId}` | 取消关联，返回 `{ok:true}`；关联不存在 404「文件关联不存在」 |
+| `POST /api/orders/{id}/recalc` | 按发货单重算 shippedQty，返回 `{changed}`；无发货单幂等 changed=false |
+| `POST /api/orders/backfill` | 为已成交未建单商机补单，返回 `{dryRun, total, created, skipped, preview?}`；dryRun 缺省 true，preview 最多 50 行 |
+
+状态机（`ORDER_STATUS_FLOW`）：`pending → confirmed → in_production → ready_to_ship →
+shipped → delivered → completed`，各段（除 completed 外）均可转 `cancelled`。
+- **状态端点规则**：同状态 409「订单已处于该状态」；终态（completed/cancelled）409
+  「终态订单不能再变更状态」；`shipped` 不能手工设置 400「「已发货」由发货单回写，
+  不能手工设置；请先创建发货单」；confirmed 需 incoterm+paymentTerm+明细+金额>0
+  （400「确认前必须补全 Incoterm 与付款条件」/「订单没有明细，不能确认」/「订单金额必须大于 0」）；
+  in_production 仅在 productionRequired 时可用 400「该订单未标记需要生产，无需进入生产中」；
+  completed 缺商业发票/装箱单 → 422「完成前需补齐 CI / PL，或填写豁免原因」，带
+  `docsWaiver` 时需 reason 400「豁免单证必须填写原因」；回退（backward）需 reason
+  400「状态回退必须填写原因」且需 override 权限（校验顺序：状态机错误先回，之后才查权限）；
+  已发货后取消需 `secondConfirm:true` 409「已发货订单取消需要二次确认」且需 override 权限；
+  cancelled 落 `cancelReason`。回退清掉目标阶段之后的时间戳（confirmed/shipped/delivered/
+  completed），cancelled 保留。status 端点事件 content 形如「已确认 → 生产中；原因：…」。
+- **单号**：`GJ-SO-YYMM-NNNN`（月内自增）；splitSeq 同 deal 最大+1；订单/明细/事件/文件
+  id 前缀分别为 `ord_` / `oi_` / `oe_` / `ordf_`。
+- **错误码**：校验 400 / 不存在或不可见 404 / 状态冲突 409 / 单证缺失 422 / 权限 403 /
+  素材文件引擎 503 / 未登录 401。
+
 ## 6g.3 同行 / 竞品写端点（已接真实写入）
 
 竞品（对齐 Node routes/workspace.ts:1227-1266，业务数据 `canSeeOwner`）：
