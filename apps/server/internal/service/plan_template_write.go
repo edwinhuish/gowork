@@ -7,6 +7,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/server/ctxs"
 )
@@ -17,8 +18,8 @@ const planTemplateNotFoundMsg = "模板不存在"
 
 // CreatePlanTemplate 新建计划模板：section/priority 枚举校验后入库，返回 {template}。
 func (s *planTemplateService) Create(ctx context.Context, actor *ctxs.Principal, req dto.PlanTemplateCreateRequest) (*dto.PlanTemplateCreateResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrForbidden
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {

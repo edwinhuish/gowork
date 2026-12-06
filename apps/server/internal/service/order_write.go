@@ -13,6 +13,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
@@ -413,7 +414,7 @@ func (s *OrderWriteService) orderDocsReady(ctx context.Context, order *model.Ord
 
 // orderVisible 对齐 Node orderVisible：canSeeOwner 包装。
 func (s *OrderWriteService) orderVisible(actor *ctxs.Principal, order *model.Order) bool {
-	return canSeeOwner(actor, order.OwnerID, order.TeamID)
+	return authz.CanSeeOwner(actor, order.OwnerID, order.TeamID)
 }
 
 // listVisibleOrders 取全集并按可见性过滤，顺序对齐 Node loadOrders（created_at ASC）。
@@ -1164,7 +1165,7 @@ func (s *OrderWriteService) Backfill(ctx context.Context, actor *ctxs.Principal,
 	// canSeeOwner 过滤（Node 同口径）。
 	visible := make([]model.Deal, 0, len(deals))
 	for i := range deals {
-		if canSeeOwner(actor, deals[i].OwnerID, deals[i].TeamID) {
+		if authz.CanSeeOwner(actor, deals[i].OwnerID, deals[i].TeamID) {
 			visible = append(visible, deals[i])
 		}
 	}

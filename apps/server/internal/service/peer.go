@@ -7,6 +7,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
@@ -74,7 +75,7 @@ func (s *peerService) List(ctx context.Context, actor *ctxs.Principal, scope str
 	}
 
 	resp := &dto.PeerListResponse{Peers: []dto.PeerResponse{}, Scope: scope}
-	if IsPlatformIdentity(actor) {
+	if authz.IsPlatformIdentity(actor) {
 		return resp, nil
 	}
 
@@ -119,7 +120,7 @@ func (s *peerService) visiblePeers(ctx context.Context, actor *ctxs.Principal) (
 	out := make([]model.Peer, 0, len(all))
 	for i := range all {
 		peer := &all[i]
-		if canSeeOwner(actor, peer.OwnerID, peer.TeamID) {
+		if authz.CanSeeOwner(actor, peer.OwnerID, peer.TeamID) {
 			out = append(out, *peer)
 		}
 	}

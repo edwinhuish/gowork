@@ -6,6 +6,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
 )
@@ -34,7 +35,7 @@ func NewCompetitorService(competitors repository.CompetitorRepository) Competito
 }
 
 func (s *competitorService) List(ctx context.Context, actor *ctxs.Principal) ([]dto.CompetitorResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
+	if actor == nil || actor.UserID == "" || authz.IsPlatformIdentity(actor) {
 		return []dto.CompetitorResponse{}, nil
 	}
 	teamID := actor.TeamID()
@@ -50,7 +51,7 @@ func (s *competitorService) List(ctx context.Context, actor *ctxs.Principal) ([]
 	out := make([]dto.CompetitorResponse, 0, len(all))
 	for i := range all {
 		item := &all[i]
-		if !canSeeOwner(actor, item.OwnerID, item.TeamID) {
+		if !authz.CanSeeOwner(actor, item.OwnerID, item.TeamID) {
 			continue
 		}
 		out = append(out, competitorToResponse(item))

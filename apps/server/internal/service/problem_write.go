@@ -8,6 +8,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/server/ctxs"
 )
@@ -18,8 +19,8 @@ const problemNotFoundMsg = "问题不存在或无权访问"
 
 // Create 新建问题：枚举校验后入库，返回 {problem}。
 func (s *problemService) Create(ctx context.Context, actor *ctxs.Principal, req dto.ProblemCreateRequest) (*dto.ProblemCreateResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrForbidden
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -179,7 +180,7 @@ func (s *problemService) ownProblem(ctx context.Context, actor *ctxs.Principal, 
 		}
 		return nil, err
 	}
-	if !canSeeOwner(actor, p.OwnerID, p.TeamID) {
+	if !authz.CanSeeOwner(actor, p.OwnerID, p.TeamID) {
 		return nil, errs.ErrNotFound.WithMsg(notFoundMsg)
 	}
 	return p, nil

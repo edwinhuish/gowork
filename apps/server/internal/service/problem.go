@@ -6,6 +6,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
 )
@@ -40,8 +41,8 @@ func NewProblemService(problems repository.ProblemRepository) ProblemService {
 }
 
 func (s *problemService) List(ctx context.Context, actor *ctxs.Principal) ([]dto.ProblemResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return []dto.ProblemResponse{}, nil
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -56,7 +57,7 @@ func (s *problemService) List(ctx context.Context, actor *ctxs.Principal) ([]dto
 	out := make([]dto.ProblemResponse, 0, len(all))
 	for i := range all {
 		item := &all[i]
-		if !canSeeOwner(actor, item.OwnerID, item.TeamID) {
+		if !authz.CanSeeOwner(actor, item.OwnerID, item.TeamID) {
 			continue
 		}
 		out = append(out, problemToResponse(item))

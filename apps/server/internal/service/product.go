@@ -8,6 +8,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
 )
@@ -32,8 +33,8 @@ func NewProductService(products repository.ProductRepository) ProductService {
 
 func (s *productService) List(ctx context.Context, actor *ctxs.Principal) (dto.ProductListResponse, error) {
 	empty := dto.ProductListResponse{Products: []dto.ProductResponse{}, Categories: []string{}}
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return empty, nil
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return empty, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -49,7 +50,7 @@ func (s *productService) List(ctx context.Context, actor *ctxs.Principal) (dto.P
 	fromProducts := make([]string, 0, len(all))
 	for i := range all {
 		item := &all[i]
-		if !canSeeOwner(actor, item.OwnerID, item.TeamID) {
+		if !authz.CanSeeOwner(actor, item.OwnerID, item.TeamID) {
 			continue
 		}
 		visible = append(visible, productToResponse(item))

@@ -8,6 +8,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
 )
@@ -40,8 +41,8 @@ func NewPlanTemplateService(templates repository.PlanTemplateRepository) PlanTem
 }
 
 func (s *planTemplateService) List(ctx context.Context, actor *ctxs.Principal) ([]dto.PlanTemplateResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return []dto.PlanTemplateResponse{}, nil
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {

@@ -10,6 +10,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
@@ -68,8 +69,8 @@ func NewTodoService(todos repository.TodoRepository, txs repository.TxManager) T
 // 未登录 / 平台身份 / 没挂团队都返回空列表：个人数据只按 ownerId 匹配，
 // 团队只用来缩小取数范围。
 func (s *todoService) List(ctx context.Context, actor *ctxs.Principal) ([]dto.TodoResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return []dto.TodoResponse{}, nil
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -115,8 +116,8 @@ func (s *todoService) List(ctx context.Context, actor *ctxs.Principal) ([]dto.To
 // 已知差异：Node 创建后同步企微跟进（synchronizeWhatsAppFollowup），Go 侧无
 // 企微域，登记不实现（透传忽略），不影响响应形状。
 func (s *todoService) Create(ctx context.Context, actor *ctxs.Principal, req dto.TodoCreateRequest) (*dto.TodoCreateResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrForbidden
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -371,8 +372,8 @@ func (s *todoService) Complete(ctx context.Context, actor *ctxs.Principal, id st
 // ArchiveDue 把本人过期未处理的待办归档（Node routes/workspace.ts:826-832）。
 // 返回归档的整条列表（Node 返回数组，不是计数）。
 func (s *todoService) ArchiveDue(ctx context.Context, actor *ctxs.Principal) (*dto.TodoArchiveDueResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return &dto.TodoArchiveDueResponse{Archived: []dto.TodoResponse{}}, nil
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return &dto.TodoArchiveDueResponse{Archived: []dto.TodoResponse{}}, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -452,8 +453,8 @@ func (s *todoService) Restore(ctx context.Context, actor *ctxs.Principal, id str
 // Reorder 按给定顺序重排（Node routes/workspace.ts:947-972）：
 // 逐个按 ids 顺序写 sortOrder=index+1；manual 清全部置顶，top/bottom 给 targetId 打标。
 func (s *todoService) Reorder(ctx context.Context, actor *ctxs.Principal, req dto.TodoReorderRequest) (*dto.TodoReorderResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrForbidden
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {

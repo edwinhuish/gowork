@@ -10,6 +10,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
@@ -56,7 +57,7 @@ func (s *websiteOpportunityService) List(ctx context.Context, actor *ctxs.Princi
 	list := make([]dto.WebsiteOpportunity, 0, len(all))
 	for i := range all {
 		item := all[i]
-		if !canSeeOwner(actor, item.OwnerID, item.TeamID) {
+		if !authz.CanSeeOwner(actor, item.OwnerID, item.TeamID) {
 			continue
 		}
 		list = append(list, websiteOpportunityFromModel(&item))

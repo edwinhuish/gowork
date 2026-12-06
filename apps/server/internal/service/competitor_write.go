@@ -8,6 +8,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/server/ctxs"
 )
@@ -21,8 +22,8 @@ const (
 
 // Create 新建竞品：company 必填；threatLevel ∈ high/medium/low 缺省 medium，其余缺省 ""。
 func (s *competitorService) Create(ctx context.Context, actor *ctxs.Principal, req dto.CompetitorCreateRequest) (*dto.CompetitorWriteResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrForbidden
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -87,7 +88,7 @@ func (s *competitorService) ownCompetitor(ctx context.Context, actor *ctxs.Princ
 		}
 		return nil, err
 	}
-	if !canSeeOwner(actor, c.OwnerID, c.TeamID) {
+	if !authz.CanSeeOwner(actor, c.OwnerID, c.TeamID) {
 		return nil, errs.ErrNotFound.WithMsg(competitorNotFoundMsg)
 	}
 	return c, nil

@@ -8,6 +8,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
 )
@@ -68,8 +69,8 @@ func NewPlanTaskService(tasks repository.PlanTaskRepository, txs repository.TxMa
 //
 // 未登录 / 平台身份 / 没挂团队都返回空列表：个人数据只按 ownerId 匹配，团队只用来缩小取数范围。
 func (s *planTaskService) List(ctx context.Context, actor *ctxs.Principal) ([]dto.PlanTaskResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return []dto.PlanTaskResponse{}, nil
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {

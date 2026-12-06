@@ -6,6 +6,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/role"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
@@ -34,8 +35,8 @@ func NewWecomMessageService(messages repository.WecomMessageRepository) WecomMes
 // 未登录 / 平台身份 / 没挂团队都返回空列表：平台身份不属于任何公司业务数据，
 // 团队为空时仓储取不到全集，直接短路。
 func (s *wecomMessageService) List(ctx context.Context, actor *ctxs.Principal) ([]dto.WecomMessageResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return []dto.WecomMessageResponse{}, nil
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 
 	// super_admin 不受团队限制（canSeeOwner 对其恒真），其余身份只取本人团队。
@@ -57,7 +58,7 @@ func (s *wecomMessageService) List(ctx context.Context, actor *ctxs.Principal) (
 	out := make([]dto.WecomMessageResponse, 0, len(all))
 	for i := range all {
 		m := &all[i]
-		if !canSeeOwner(actor, m.OwnerID, m.TeamID) {
+		if !authz.CanSeeOwner(actor, m.OwnerID, m.TeamID) {
 			continue
 		}
 		out = append(out, dto.WecomMessageResponse{

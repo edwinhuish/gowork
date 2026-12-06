@@ -8,6 +8,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/role"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
@@ -18,7 +19,7 @@ import (
 // 对齐 GoodJob GET /api/reminders（packages/backend/src/routes/workspace.ts:2182-2188）：
 //
 //	const scoped = reminders.filter((reminder) =>
-//	  canSeeOwner(req.user!, reminder.ownerId, reminder.teamId),
+//	  authz.CanSeeOwner(req.user!, reminder.ownerId, reminder.teamId),
 //	);
 //	res.json({ reminders: scoped });
 //
@@ -43,7 +44,7 @@ func NewReminderService(reminders repository.ReminderRepository) ReminderService
 // 未登录 / 平台身份 / 没挂团队都返回空列表：平台身份不属于任何公司业务数据，
 // 团队为空时仓储取不到全集，直接短路。
 func (s *reminderService) List(ctx context.Context, actor *ctxs.Principal) ([]dto.ReminderResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
+	if actor == nil || actor.UserID == "" || authz.IsPlatformIdentity(actor) {
 		return []dto.ReminderResponse{}, nil
 	}
 	teamID := actor.TeamID()
@@ -66,7 +67,7 @@ func (s *reminderService) List(ctx context.Context, actor *ctxs.Principal) ([]dt
 	out := make([]dto.ReminderResponse, 0, len(all))
 	for i := range all {
 		reminder := &all[i]
-		if !canSeeOwner(actor, reminder.OwnerID, reminder.TeamID) {
+		if !authz.CanSeeOwner(actor, reminder.OwnerID, reminder.TeamID) {
 			continue
 		}
 		out = append(out, reminderToResponse(reminder))

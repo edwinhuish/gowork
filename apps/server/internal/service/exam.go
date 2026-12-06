@@ -8,6 +8,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
 )
@@ -408,7 +409,7 @@ func (s *ExamService) examWithRuntimeStats(actor *ctxs.Principal, exam model.Exa
 				if a.UserID != principalID(actor) {
 					continue
 				}
-			} else if owner, ok := ds.userByID(a.UserID); !ok || !canSeeOwner(actor, owner.ID, owner.TeamID) {
+			} else if owner, ok := ds.userByID(a.UserID); !ok || !authz.CanSeeOwner(actor, owner.ID, owner.TeamID) {
 				continue
 			}
 		}
@@ -557,7 +558,7 @@ func (s *ExamService) examReport(actor *ctxs.Principal, ds *dataset, canManage b
 				if a.UserID != actorID {
 					continue
 				}
-			} else if owner, ok := ds.userByID(a.UserID); !ok || !canSeeOwner(actor, owner.ID, owner.TeamID) {
+			} else if owner, ok := ds.userByID(a.UserID); !ok || !authz.CanSeeOwner(actor, owner.ID, owner.TeamID) {
 				continue
 			}
 		}

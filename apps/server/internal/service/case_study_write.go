@@ -8,6 +8,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/server/ctxs"
 )
@@ -18,8 +19,8 @@ const caseStudyNotFoundMsg = "成功案例不存在"
 
 // Create 新建案例：title 必填，status ∈ draft/published 缺省 draft，其余缺省 ""。
 func (s *caseStudyService) Create(ctx context.Context, actor *ctxs.Principal, req dto.CaseStudyCreateRequest) (*dto.CaseStudyCreateResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrForbidden
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -82,7 +83,7 @@ func (s *caseStudyService) ownCaseStudy(ctx context.Context, actor *ctxs.Princip
 		}
 		return nil, err
 	}
-	if !canSeeOwner(actor, c.OwnerID, c.TeamID) {
+	if !authz.CanSeeOwner(actor, c.OwnerID, c.TeamID) {
 		return nil, errs.ErrNotFound.WithMsg(caseStudyNotFoundMsg)
 	}
 	return c, nil

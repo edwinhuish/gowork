@@ -13,6 +13,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/pkg/role"
 	"example.com/app/internal/repository"
@@ -76,7 +77,7 @@ var leadActivityTypes = map[string]bool{
 //
 // 列表对齐 GoodJob GET /api/leads（packages/backend/src/routes/leads.ts:172-181）：
 //
-//	leads.filter(canSeeOwner(user, lead.ownerId, lead.teamId) &&
+//	leads.filter(authz.CanSeeOwner(user, lead.ownerId, lead.teamId) &&
 //	             (trash ? !!deletedAt : !deletedAt))
 //
 // 与客户端不同的是它没有派生字段，dto 直接映射库行。
@@ -135,7 +136,7 @@ func NewLeadService(leads repository.LeadRepository, customers repository.Custom
 // 非平台身份但 TeamID 为空（用户没挂团队）时返回空列表：团队查询本身会按空团队串取，
 // 这里显式短路，避免误把 team_id=” 的脏数据当成可见。
 func (s *leadService) List(ctx context.Context, actor *ctxs.Principal, trash bool) ([]dto.LeadResponse, error) {
-	if actor == nil || IsPlatformIdentity(actor) {
+	if actor == nil || authz.IsPlatformIdentity(actor) {
 		return []dto.LeadResponse{}, nil
 	}
 	teamID := actor.TeamID()
@@ -151,7 +152,7 @@ func (s *leadService) List(ctx context.Context, actor *ctxs.Principal, trash boo
 	out := make([]dto.LeadResponse, 0, len(all))
 	for i := range all {
 		lead := &all[i]
-		if !canSeeOwner(actor, lead.OwnerID, lead.TeamID) {
+		if !authz.CanSeeOwner(actor, lead.OwnerID, lead.TeamID) {
 			continue
 		}
 		if lead.IsDeleted() != trash {
@@ -650,7 +651,7 @@ func (s *leadService) findVisibleLead(ctx context.Context, actor *ctxs.Principal
 	if err != nil {
 		return nil, errs.ErrNotFound.WithMsg(notFoundMsg)
 	}
-	if !canSeeOwner(actor, lead.OwnerID, lead.TeamID) {
+	if !authz.CanSeeOwner(actor, lead.OwnerID, lead.TeamID) {
 		return nil, errs.ErrNotFound.WithMsg(notFoundMsg)
 	}
 	return lead, nil
@@ -987,7 +988,7 @@ func (s *leadService) BulkAssign(ctx context.Context, actor *ctxs.Principal, req
 		skipped := make([]dto.LeadBulkAssignSkipped, 0)
 		for _, id := range ids {
 			lead, err := s.leads.GetByID(ctx, id)
-			if err != nil || !canSeeOwner(actor, leadOwnerID(lead), leadTeamID(lead)) {
+			if err != nil || !authz.CanSeeOwner(actor, leadOwnerID(lead), leadTeamID(lead)) {
 				skipped = append(skipped, dto.LeadBulkAssignSkipped{LeadID: id, Reason: "线索不存在或无权访问"})
 				continue
 			}
@@ -1200,7 +1201,7 @@ func leadEmailOf(l *model.Lead) string {
 
 // leadCustomerMatches 复刻 Node findCustomerMatches：
 //
-//	候选 = 非 isPublicCustomer && canSeeOwner(user, customer.ownerId, customer.teamId)；
+//	候选 = 非 isPublicCustomer && authz.CanSeeOwner(user, customer.ownerId, customer.teamId)；
 //	documentContact 小写比对（company 相等 +80「公司名称一致」；含 leadEmail +100
 //	「联系邮箱一致」；否则含 @leadDomain +50「邮箱域名一致」）；
 //	activeDealCount = 未归档且 stage 不在 {丢单,成交} 的商机数；score>0 才入选，score 降序。
@@ -1245,7 +1246,7 @@ func (s *leadService) leadCustomerMatches(ctx context.Context, actor *ctxs.Princ
 		if IsPublicCustomer(c) {
 			continue
 		}
-		if !canSeeOwner(actor, c.OwnerID, c.TeamID) {
+		if !authz.CanSeeOwner(actor, c.OwnerID, c.TeamID) {
 			continue
 		}
 		reasons := make([]string, 0, 3)
@@ -1381,7 +1382,7 @@ func (s *leadService) Convert(ctx context.Context, actor *ctxs.Principal, id str
 		if err != nil || customer == nil || customer.TeamID != actor.TeamID() {
 			return errs.ErrNotFound.WithMsg(leadSocialTouchNotFound)
 		}
-		if !canSeeOwner(actor, customer.OwnerID, customer.TeamID) {
+		if !authz.CanSeeOwner(actor, customer.OwnerID, customer.TeamID) {
 			return errs.ErrNotFound.WithMsg(leadSocialTouchNotFound)
 		}
 

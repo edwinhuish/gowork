@@ -13,6 +13,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/pkg/role"
 	"example.com/app/internal/server/ctxs"
@@ -121,7 +122,7 @@ func (s *dealService) Update(ctx context.Context, actor *ctxs.Principal, id stri
 		if err != nil {
 			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
 		}
-		if !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+		if !authz.CanSeeOwner(actor, deal.OwnerID, deal.TeamID) {
 			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
 		}
 		if deal.ArchivedAt != nil {
@@ -216,7 +217,7 @@ func (s *dealService) findCustomerForDeal(ctx context.Context, actor *ctxs.Princ
 
 // dealTeamCustomers 取当前身份团队的全部客户（与 customerService.teamCustomers 同口径）。
 func (s *dealService) dealTeamCustomers(ctx context.Context, actor *ctxs.Principal) ([]model.Customer, error) {
-	if IsPlatformIdentity(actor) || actor.TeamID() == "" {
+	if authz.IsPlatformIdentity(actor) || actor.TeamID() == "" {
 		return nil, nil
 	}
 	list, err := s.customers.ListByTeam(ctx, actor.TeamID())
@@ -242,12 +243,12 @@ func findWritableCustomerIn(actor *ctxs.Principal, team []model.Customer, id str
 		}
 		c := &team[i]
 		if IsPublicCustomer(c) {
-			if !IsPlatformIdentity(actor) && c.TeamID == actor.TeamID() {
+			if !authz.IsPlatformIdentity(actor) && c.TeamID == actor.TeamID() {
 				return nil, errs.ErrConflict.WithMsg(customerPublicReadonly)
 			}
 			return nil, errs.ErrNotFound.WithMsg(customerNotFoundMsg)
 		}
-		if !canSeeOwner(actor, c.OwnerID, c.TeamID) {
+		if !authz.CanSeeOwner(actor, c.OwnerID, c.TeamID) {
 			return nil, errs.ErrNotFound.WithMsg(customerNotFoundMsg)
 		}
 		return c, nil
@@ -491,7 +492,7 @@ func (s *dealService) Stage(ctx context.Context, actor *ctxs.Principal, id strin
 		if err != nil {
 			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
 		}
-		if !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+		if !authz.CanSeeOwner(actor, deal.OwnerID, deal.TeamID) {
 			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
 		}
 		if err := s.ensureDealCustomerWritable(ctx, actor, deal.CustomerID); err != nil {
@@ -616,7 +617,7 @@ func (s *dealService) Lost(ctx context.Context, actor *ctxs.Principal, id string
 		if err != nil {
 			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
 		}
-		if !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+		if !authz.CanSeeOwner(actor, deal.OwnerID, deal.TeamID) {
 			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
 		}
 		if deal.ArchivedAt != nil {
@@ -724,7 +725,7 @@ func (s *dealService) dealScoped(ctx context.Context, actor *ctxs.Principal, id 
 	if err != nil {
 		return nil, errs.ErrNotFound.WithMsg(dealNotFoundMsg)
 	}
-	if !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+	if !authz.CanSeeOwner(actor, deal.OwnerID, deal.TeamID) {
 		return nil, errs.ErrNotFound.WithMsg(dealNotFoundMsg)
 	}
 	return deal, nil
@@ -925,7 +926,7 @@ func (s *dealService) ClosedList(ctx context.Context, actor *ctxs.Principal, q d
 	won, lost, revisit, archived := 0, 0, 0, 0
 	for i := range all {
 		d := &all[i]
-		if !canSeeOwner(actor, d.OwnerID, d.TeamID) {
+		if !authz.CanSeeOwner(actor, d.OwnerID, d.TeamID) {
 			continue
 		}
 		if d.Stage != "成交" && d.Stage != "丢单" {
@@ -1250,7 +1251,7 @@ func (s *dealService) AddEvent(ctx context.Context, actor *ctxs.Principal, id st
 		if err != nil {
 			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
 		}
-		if !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+		if !authz.CanSeeOwner(actor, deal.OwnerID, deal.TeamID) {
 			return errs.ErrNotFound.WithMsg(dealNotFoundMsg)
 		}
 		if err := s.ensureDealCustomerWritable(ctx, actor, deal.CustomerID); err != nil {
@@ -1317,7 +1318,7 @@ func (s *dealService) WinProbability(ctx context.Context, actor *ctxs.Principal,
 	if err != nil {
 		return nil, errs.ErrNotFound.WithMsg(dealNotFoundMsg)
 	}
-	if !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+	if !authz.CanSeeOwner(actor, deal.OwnerID, deal.TeamID) {
 		return nil, errs.ErrNotFound.WithMsg(dealNotFoundMsg)
 	}
 

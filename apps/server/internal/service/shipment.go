@@ -9,6 +9,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/role"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
@@ -33,8 +34,8 @@ func NewShipmentService(shipments repository.ShipmentRepository) ShipmentService
 }
 
 func (s *shipmentService) List(ctx context.Context, actor *ctxs.Principal) ([]dto.ShipmentResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return []dto.ShipmentResponse{}, nil
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 
 	// canSeeTeamShipments：非平台身份且角色为 super_admin/admin/manager。

@@ -66,7 +66,7 @@
 **客户列表已接真实查询**（不再是兼容层空数据）：`GET /api/customers?scope=mine|public|team`。
 `scope` 缺省 `mine`，`mine` 与 `team` 语义相同；非法值回 `400 {"message":"客户范围参数无效"}`。
 响应 `{customers:[...], mineCount, publicCount}`，两个计数恒为「我的 / 公池」口径、与 `scope` 无关。
-可见性：平台运营身份得空列表；其余按 `service/customer_scope.go` 的 legacy 角色规则
+可见性：平台运营身份得空列表；其余按 `internal/pkg/authz` 的 legacy 角色规则（客户域过滤在 `service/customer_scope.go`）
 （`super_admin` 全可见，`admin`/`manager` 同团队，其余本人）。入口在 `handler/customer.go`
 → `service/customer.go`，派生字段由 `service/customer_pipeline.go` 组装、`dto/customer.go`
 显式映射（**不要**直接序列化 `CustomerView`，原因见该文件头）。
@@ -77,7 +77,7 @@
 |---|---|---|
 | `POST /api/customers` | 创建。zod 缺省值逐字段补齐（country→未知、contact→待维护、stage→询盘、health→72、source→手动新增、grade→C、nextReminder→明天 10:00 等）；`companyFullName`/`billingName` 互推；`won` 补 `wonAt`；whatsapp 校验 `^\+[1-9]\d{6,14}$`（自定义 binding 标签 `whatsapp_phone`，注册在 `handler/handler.go`） | `409 code=CUSTOMER_DUPLICATE`（团队口径查重：公司名+国家 trim/压空白/忽略大小写） |
 | `PATCH /api/customers/{id}` | 全字段可选更新（指针区分未传）；互推与 won/open 痕迹同创建；**不查重** | 404「客户不存在」/ 公池 409「公池客户为只读…」 |
-| `POST /api/customers/bulk-delete` | ids 去重；删命中且**非公池**且 canSeeOwner 的客户；级联删跟进/建议/商机/商机事件；本人待办按客户名清理 related/title；回 `{deleted, customers}`（customers = 删除后「我的」列表） | 一条都删不到 → 404「未找到可删除的客户」 |
+| `POST /api/customers/bulk-delete` | ids 去重；删命中且**非公池**且 authz.CanSeeOwner 的客户；级联删跟进/建议/商机/商机事件；本人待办按客户名清理 related/title；回 `{deleted, customers}`（customers = 删除后「我的」列表） | 一条都删不到 → 404「未找到可删除的客户」 |
 | `POST /api/customers/{id}/activities` | 新增跟进（type 六选一，content trim 后非空 max2000）；`nextReminder` 非空时同步客户列；回 `{activity, customer}` | 404/409 同 PATCH |
 
 写端点的固定形状（事务包装）见本文第 3 节「写端点怎么写」；查重、缺省值、可见性实现在
@@ -86,7 +86,7 @@
 跟进 `ca_<UnixMilli>_<随机6位>`。
 
 **供应商端点已接真实查询**（契约 5c 节）。**口径与客户的关键差异：供应商是团队共享资产，
-全部读写只按 teamId 过滤，不做 ownerId / canSeeOwner / 公池那套**（ownerId 只是录入人）。
+全部读写只按 teamId 过滤，不做 ownerId / authz.CanSeeOwner / 公池那套**（ownerId 只是录入人）。
 四条：`GET /api/suppliers`（团队全量，`ORDER BY updated_at DESC`）、
 `POST /api/suppliers`、`PATCH /api/suppliers/{id}`、`POST /api/suppliers/bulk-delete`。
 要点：编码清洗 trim→大写→剔非法字符（自定义 binding 标签 `supplier_code`，注册在
@@ -106,7 +106,7 @@ grade/status 非法值清洗（→C / →active）而不是拒绝；`leadTimeDay
 **线索列表也已接真实查询**：`GET /api/leads`（回收站 `?trash=true`，只认字符串 `"true"`）。
 响应 `{leads:[...]}`，`Lead` 无派生字段、字段与 Node `Lead` 一一对应；空串按 Node 读库兜底
 （`intent→"中"`、`stage→"新线索"`、`status→"new"`、`sourceType→"outbound"`、`sourceChannel→"manual"`）。
-可见性复用客户列表的 `canSeeOwner`（见 `service/customer_scope.go`），平台身份得空列表。
+可见性复用 `authz.CanSeeOwner`（`internal/pkg/authz`；客户域过滤在 `service/customer_scope.go`），平台身份得空列表。
 入口 `handler/lead.go` → `service/lead.go` → `repository/lead.go`，`dto/lead.go` 显式映射。
 
 **线索写端点已接**（创建 / PATCH / 回收站 / 恢复 / 永久删除 / 跟进，共 6 条；批次 2
@@ -127,7 +127,7 @@ grade/status 非法值清洗（→C / →active）而不是拒绝；`leadTimeDay
   非空）→ 400「必须保留来源追溯」**；级联删来源事件与活动，回 `{ok, id, sourceEventsDeleted}`。
 - `POST /api/leads/{id}/activities`：type 缺省 `note`（非法值也回 note）、content 必填、
   `nextFollowAt` 有值时同步线索、status 为 new 时推进 following。
-  可见性一律 `canSeeOwner`，不可见或不存在 → 404「线索不存在或无权访问」。
+  可见性一律 `authz.CanSeeOwner`，不可见或不存在 → 404「线索不存在或无权访问」。
   写端点全部包事务（单表也包）。
 
 **线索写端点批次 2 已接**（指派 / 社交触达 / 转化，共 7 条；`send-email` 依赖出站邮件
@@ -152,7 +152,7 @@ grade/status 非法值清洗（→C / →active）而不是拒绝；`leadTimeDay
   活动 `type` 存渠道英文值，content「<电话|微信|WhatsApp|LinkedIn>触达：<message>」；
   status new→following；`nextFollowAt` 有值才同步线索与活动两处；`lastActivityAt`「刚刚」。
 - `GET /api/leads/{id}/conversion-preview`：候选 = 非 `IsPublicCustomer` 且
-  `canSeeOwner`；匹配（`documentContact` 小写比对）：公司归一相等 +80「公司名称一致」、
+  `authz.CanSeeOwner`；匹配（`documentContact` 小写比对）：公司归一相等 +80「公司名称一致」、
   含线索邮箱 +100「联系邮箱一致」、否则含 `@邮箱域名` +50「邮箱域名一致」；score>0 才入选、
   降序；`activeDealCount` = 未归档且 stage∉{丢单,成交} 的商机数。归一化
   `leadNormalizeMatchText`（小写去空白/标点/符号）与查重口径不同，不共用。
@@ -169,7 +169,7 @@ grade/status 非法值清洗（→C / →active）而不是拒绝；`leadTimeDay
   新客户分支**（Node 也没有——两端都只支持 existing）。
 
 **商机列表也已接真实查询**：`GET /api/deals` → `{deals:[...], events:[...]}`。`deals` 按团队取、
-`canSeeOwner` 过滤、**不排序**（对齐 Node 的 `SELECT *`）；`events` 只含可见商机的事件、按 `createdAt` 倒序、
+`authz.CanSeeOwner` 过滤、**不排序**（对齐 Node 的 `SELECT *`）；`events` 只含可见商机的事件、按 `createdAt` 倒序、
 补 `operatorName`（查不到回退「未知操作人」）。派生兜底与 Node 读库一致：`currency→"USD"`、
 `nextAction→"安排下一步跟进"`、`amountType` 空时按阶段推导（成交/已报价·样品·谈判/其它）、
 `stageChangedAt` 空→服务端当前时间、`items` 由 `items_json` 解析并过滤空 `product`。
@@ -185,7 +185,7 @@ quantity=Σitems、unitPrice=单条时取该条单价否则 0、amount 有 items
 （round2）、stage=询盘、amountType=estimate、**ownerId/teamId 取所选客户**、stageChangedAt=now；
 建事件 `type=created`、`创建商机并关联客户 <customer.company>`、toStage=询盘；响应 `{deal, recommendation}`。
 客户可写校验走 `findWritableCustomer`（404/409 文案见复用工具清单）。
-编辑：404「商机不存在」（查不到或 canSeeOwner 不过）→ 400「已归档商机不能编辑」→ 客户可写校验（新旧客户都查）→
+编辑：404「商机不存在」（查不到或 authz.CanSeeOwner 不过）→ 400「已归档商机不能编辑」→ 客户可写校验（新旧客户都查）→
 全量更新（`packagingPlanId` 仅明确传了才改，undefined=保持原值；ownerId/teamId 跟新客户）；变更快照
 customerId/amount/currency/nextAction/nextActionAt，有变化才建 `type=updated` 事件（三段文案 join「；」）；
 响应 `{deal}`。写路径包事务；入口 `handler/deal.go` → `service/deal.go`（写方法）→ `repository/deal.go`。
@@ -276,7 +276,7 @@ manual 清置顶，top/bottom 给 targetId 打标）、`DELETE /api/todos/{id}`�
 **计划任务写端点已接真实写入**（9 条）：`POST /api/plan-tasks`、`PATCH /api/plan-tasks/{id}`、
 `POST /api/plan-tasks/{id}/complete|cancel|reschedule`、`DELETE /api/plan-tasks/{id}`。
 实现 `service/plan_task_write.go`，写端点用 txs 包事务并注入 leads/customers/deals 仓储做引用校验：
-引用失败一律 **400**（线索与客户/商机互斥；引用须存在且 `canSeeOwner`；客户非公池；
+引用失败一律 **400**（线索与客户/商机互斥；引用须存在且 `authz.CanSeeOwner`；客户非公池；
 挂商机时 `customerId` 归一为 `deal.customerId`，两轮校验）；创建只允许 `status ∈ planned/active`；
 `dueAt` 格式 `YYYY-MM-DDTHH:mm`。终态冲突 **409**：cancelled 上 complete、done 上 cancel、
 done/cancelled 上 reschedule。非本人/不存在一律 404「计划任务不存在」。`id` 形如 `pt_<UnixMilli>`。
@@ -296,7 +296,7 @@ done/cancelled 上 reschedule。非本人/不存在一律 404「计划任务不�
 `ensurePlanTemplatesForUser` 种子逻辑（初始化数据，非契约行为）。
 
 **提醒列表也已接真实查询**：`GET /api/reminders` → `{reminders:[...]}`。它是**业务数据**（不是个人数据），
-可见性用 `canSeeOwner`：`sales` 只看本人、`admin`/`manager` 看同团队、`super_admin`（带 IAM）全量、
+可见性用 `authz.CanSeeOwner`：`sales` 只看本人、`admin`/`manager` 看同团队、`super_admin`（带 IAM）全量、
 平台身份不可见；super_admin 走 `ListAll`，其余只取本团队（`ListByTeam`）。**不排序**，保持库返回顺序
 （对齐 Node `SELECT * FROM reminders`）。序列化是**混合口径**（复刻 Node `||` 与 `|| undefined`）：
 恒有键且空值为 `""` 的 `id/title/rule/dueAt/channel/status/ownerId/teamId/targetCustomerIds/lastSkipReasons`；
@@ -341,11 +341,11 @@ reason）、回退需 reason 且 override（状态机错误先回、权限后查
 `ord_/oi_/oe_/ordf_`。模型四张表 `orders/order_items/order_events/order_files`，
 服务依赖 customer/deal/shipment/trade-document/knowledge/user 仓储 + TxManager。
 
-**同行池 / 竞争对手 / 案例也已接真实查询**（三个只读列表，可见性统一用 `canSeeOwner`）：
+**同行池 / 竞争对手 / 案例也已接真实查询**（三个只读列表，可见性统一用 `authz.CanSeeOwner`）：
 `GET /api/peers`（`?scope=mine|shared`，缺省 `mine`，非法值回 400）、`GET /api/competitors`、
 `GET /api/case-studies`。平台身份三者皆空。`scope=shared` 是**全公司共享池，不按团队过滤**。
 响应形状：`{peers, scope, mineCount, sharedCount, sharedByMeCount}`、`{competitors}`、`{caseStudies}`。
-计数与列表同源：`mineCount` 是 `canSeeOwner` 可见数（不是 `ownerId===我`），`sharedByMeCount` 只数
+计数与列表同源：`mineCount` 是 `authz.CanSeeOwner` 可见数（不是 `ownerId===我`），`sharedByMeCount` 只数
 可见且 `poolStatus="shared"` 且 `sharedBy===我` 的。排序：peers `updated_at DESC`；
 competitors `threat_level='high'` 优先；case-studies `status='published'` 优先，后两者同组内 `updated_at DESC`。
 序列化两类口径：`relations` 恒为数组（逗号拆分、丢空串）、`poolStatus` 只认 `"shared"` 其余 `"private"`、
@@ -365,7 +365,7 @@ share / share-bulk（`ids` 或 `all=true`，逐条进 skipped）、adopt、PATCH
 没有这条同行…」），落新行 `adoptedFromPeerId` 指源行；编辑/删除仅归属人本人（403）、
 跨团队不可见 404；id `peer_<UnixMilli>_<随机6位>`。
 
-**问题列表也已接真实查询**：`GET /api/problems` → `{problems:[...]}`。业务数据，可见性用 `canSeeOwner`
+**问题列表也已接真实查询**：`GET /api/problems` → `{problems:[...]}`。业务数据，可见性用 `authz.CanSeeOwner`
 （平台身份、带 IAM 权限的身份不可见；admin/manager 看同团队；sales 只看本人）。排序
 `status='resolved' ASC, created_at DESC`（未解决在前，同组内新→旧）。序列化为**混合口径**：
 `category`/`severity`/`status`/`relatedCustomer`/`rootCause`/`solution`/`nextAction` 可空列 NULL 输出 `null`；
@@ -380,7 +380,7 @@ share / share-bulk（`ids` 或 `all=true`，逐条进 skipped）、adopt、PATCH
 `status ∈ open/solving/resolved` 缺省 open、创建即 resolved 记 `resolvedAt`，`id` 形如 `p_<UnixMilli>`；
 编辑**至少改一个字段**（空 body 400「至少需要修改一个字段」），status 变更维护
 `resolvedAt`（→resolved 保留已有否则记 now，离开清空）；专用 status 端点 404 文案是
-「问题不存在」（其余「问题不存在或无权访问」）。可见性 `canSeeOwner`，不可见一律 404。
+「问题不存在」（其余「问题不存在或无权访问」）。可见性 `authz.CanSeeOwner`，不可见一律 404。
 
 **案例写端点已接真实写入**（2 条）：`POST /api/case-studies`、`PATCH /api/case-studies/{id}/publish`
 （实现 `service/case_study_write.go`）。创建 `title` 必填、`status ∈ draft/published` 缺省 draft、
@@ -388,7 +388,7 @@ share / share-bulk（`ids` 或 `all=true`，逐条进 skipped）、adopt、PATCH
 非本人或不存在一律 404「成功案例不存在」。
 
 **产品列表也已接真实查询**：`GET /api/tools/products` → `{products:[...], categories:[...]}`。
-产品按 `canSeeOwner` 过滤、`updated_at DESC`；字符串空值 `""`，`unit`/`currency` 缺省
+产品按 `authz.CanSeeOwner` 过滤、`updated_at DESC`；字符串空值 `""`，`unit`/`currency` 缺省
 `pcs`/`USD`，`price` 恒数字；`netWeight` 等重量/尺寸/装箱数为 `number|undefined`（未填**键缺失**，
 用指针+`omitempty`）；`hasBattery` 恒 bool；`tags` 恒数组。`categories` = 团队配置
 `team_system_settings.product_categories_json` ∪ 可见产品 `category`，`trim`+压缩空白后按小写去重、
@@ -397,7 +397,7 @@ share / share-bulk（`ids` 或 `all=true`，逐条进 skipped）、adopt、PATCH
 `model/product.go`、`model/team_system_settings.go`、响应 `dto/product.go`。
 
 **发货单列表也已接真实查询**：`GET /api/tools/shipments` → `{shipments:[...]}`。**可见性不同于
-`canSeeOwner`**：平台身份不可见；`super_admin`/`admin`/`manager` 看本团队全部，其余角色（含 sales）
+`authz.CanSeeOwner`**：平台身份不可见；`super_admin`/`admin`/`manager` 看本团队全部，其余角色（含 sales）
 只看 `ownerId` 为自己；`updatedAt` 倒序。序列化：字符串空值 `""`；`status` 缺省 `draft`、
 `statusSource` 缺省 `local`；`lastSyncedAt` 空串时**键缺失**（指针+`omitempty`）；`trackingEvents`/`items`
 恒为数组（JSON 解析，空/非法回 `[]`）。入口 `handler/shipment.go` → `service/shipment.go` →
@@ -421,7 +421,7 @@ share / share-bulk（`ids` 或 `all=true`，逐条进 skipped）、adopt、PATCH
 （`ListActiveByTeam`），响应 `dto/prospect_assignee.go`。
 
 **单证三个查询端点也已接真实查询**（表沿用迁移前的 Node 库，只读、不建表）：
-`GET /api/trade-documents`（可选 `?orderId=`）→ `{documents:[...]}`；取团队全集 → `canSeeOwner`
+`GET /api/trade-documents`（可选 `?orderId=`）→ `{documents:[...]}`；取团队全集 → `authz.CanSeeOwner`
 过滤 → 可选 `orderId` 精确过滤 → `updatedAt` 倒序 → 截断（无 `orderId` 9 条、有 `orderId` 100 条）。
 平台身份得空列表。序列化是**混合口径**（复刻 Node `||` 与 `|| undefined`）：`brandMarkText`/`sellerContact`/
 `sellerPhone`/`sellerEmail`/`sellerWebsite`/`sellerTaxNo` 空为 `""`，`language`/`templateStyle`/`status`
@@ -510,7 +510,7 @@ OCR 当前任务、知识库素材、网站商机）逐个列在下面的段落�
 **仪表盘摘要已接真实查询**：`GET /api/dashboard/summary`，响应形状与前端 `DashboardSummary`
 逐字段对应（`scope`、`scopeLabels`、`updatedAt`、`periods{today,week,month}`、`briefing`、
 `metrics`、`schedule`、`quality`、`leadFunnel`、`pipelineHealth`、`todoInsights`、`priorityTasks`），
-字段一个都不能少。聚合口径移植自 Node `reports.ts`：客户/商机/线索/提醒/企微走 `canSeeOwner`，
+字段一个都不能少。聚合口径移植自 Node `reports.ts`：客户/商机/线索/提醒/企微走 `authz.CanSeeOwner`，
 待办只有本人（`ownerId === userId`），知识库按 `published` + 归属判定，考试统计复用
 `ExamService.DashboardStats`；日期键统一 `Asia/Shanghai`。入口 `handler/dashboard.go`
 → `service/dashboard.go`，仓储用 `repository/knowledge_asset.go`、`repository/import_export.go`
@@ -518,15 +518,15 @@ OCR 当前任务、知识库素材、网站商机）逐个列在下面的段落�
 
 **企微消息列表已接真实查询**：`GET /api/wecom/messages` → `{messages:[{id,summary,status}]}`，
 空表为 `[]`。只透出这三个字段，`summary`/`status` 可空列兜底 `""`（无 `omitempty`）；不排序、
-不分页。可见性走 `canSeeOwner`（sales 只看本人、admin/manager 看同团队、super_admin 全量、
+不分页。可见性走 `authz.CanSeeOwner`（sales 只看本人、admin/manager 看同团队、super_admin 全量、
 平台身份空）。入口 `handler/wecom_message.go` → `service/wecom_message.go` →
 `repository/wecom_message.go`，DTO 在 `dto/wecom_message.go`。
 
 **知识库素材列表已接真实查询**：`GET /api/knowledge/assets` → `{assets:[...]}`，空为 `[]`。
 素材按 `created_at DESC` 取全集后逐条判定 `canSeeKnowledgeAsset`：平台身份不可见；先解析归属团队
 （`team_id` 非空且非 `"all"` 用它，否则反查归属人 `users.team_id`，查不到记 `"all"`），团队不符不可见；
-团队相符时 `status="published"` 可见，否则走 `canSeeOwner(ownerId)`。每个素材附
-`linkedOrders`（`order_files.asset_id=素材 id` → 取其 `orders` 行，再用 `canSeeOwner(order.ownerId,
+团队相符时 `status="published"` 可见，否则走 `authz.CanSeeOwner(ownerId)`。每个素材附
+`linkedOrders`（`order_files.asset_id=素材 id` → 取其 `orders` 行，再用 `authz.CanSeeOwner(order.ownerId,
 order.teamId)` 过滤，元素 `{id,orderNo,companyOrderNo,status,kind}`）与 `linkedOrderCount`（只数可见订单）。
 序列化：`teamId` 空输出 `"all"`（**库值兜底，不输出反查结果**）、`sourceType→"legacy"`、
 `fileType→"other"`、字符串空值 `""`、`tags` 恒数组、`accessCount` NULL→0、`verified` 恒 bool、
@@ -537,7 +537,7 @@ order.teamId)` 过滤，元素 `{id,orderNo,companyOrderNo,status,kind}`）与 `
 `team_id` 空或 `"all"` 按当前登录人团队处理）。
 
 **网站商机列表已接真实查询**：`GET /api/tools/website-opportunities` → `{opportunities:[...]}`，
-空表为 `[]`。取 `website_opportunities` 全集按 `created_at DESC`，逐条 `canSeeOwner(ownerId, teamId)`
+空表为 `[]`。取 `website_opportunities` 全集按 `created_at DESC`，逐条 `authz.CanSeeOwner(ownerId, teamId)`
 （平台身份不可见）。`ownerId`/`teamId` 不输出。八个 JSON 大块（`sourceEvidence`、
 `extractedContacts`、`contactEnrichmentAttempts`、`invalidContactChannels`、`websiteProbeAttempts`、
 `websiteDiscoveryAttempts`、`identityBootstrapAttempts`）原样透传库文本、空值 `[]`；
@@ -555,7 +555,7 @@ order.teamId)` 过滤，元素 `{id,orderNo,companyOrderNo,status,kind}`）与 `
 
 **AI 配置已接真实查询（只读）**：`GET /api/tools/ai-config` →
 `{config: AiModelConfig|null, configs:[AiModelConfig...]}`，空库 `config=null`、`configs=[]`。
-只取 `owner_id = 当前用户` 的配置（**本人配置，不是 `canSeeOwner`**），排序
+只取 `owner_id = 当前用户` 的配置（**本人配置，不是 `authz.CanSeeOwner`**），排序
 `enabled DESC, updated_at DESC`；`config` 取「第一条 enabled 且 apiKey 非空」，否则 `configs[0]`，
 无配置则 `null`。`apiKey` 打码为 `****` + 后 4 位、空值 `""`，并给 `hasApiKey`；其余可空列按
 Node `publicAiConfig` 兜底（`protocol` 空回 `openai-compatible`、`temperature` 空回 `0.1`、
@@ -574,7 +574,7 @@ Node `publicAiConfig` 兜底（`protocol` 空回 `openai-compatible`、`temperat
 入口 `handler/ocr_job.go` → `service/ocr_job.go` → `repository/ocr_job.go`，
 模型 `model/ocr_job.go`，DTO `dto/ocr_job.go`。
 
-**导入导出任务列表已接真实查询**：`GET /api/import-export/jobs` → `{jobs:[...]}`，空表为 `[]`。先取全量账号按 `canSeeOwner` 得到可见操作人，再按 `operator_id` 过滤任务；库列 `rows_count → rows`，
+**导入导出任务列表已接真实查询**：`GET /api/import-export/jobs` → `{jobs:[...]}`，空表为 `[]`。先取全量账号按 `authz.CanSeeOwner` 得到可见操作人，再按 `operator_id` 过滤任务；库列 `rows_count → rows`，
 `operator_id` 只用于可见性、不出现在响应里，`created_at` 是字符串原样返回（Node 写的是「刚刚」这类文案）。
 入口同为 `handler/dashboard.go` → `service/import_export.go` → `repository/import_export.go`。
 
@@ -638,7 +638,7 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 字符串去 import ORM，换持久化实现时 `ctxs` 也得跟着改。
 
 `SeesAllData` 只回答「能否看全部」，**不是「能否看同团队」**：`manager` 不在其中。
-按业务口径要「同团队可见」的地方（例如客户列表的归属过滤，见 `service/customer_scope.go`）
+按业务口径要「同团队可见」的地方（例如客户列表的归属过滤，见 `internal/pkg/authz` 与 `service/customer_scope.go`）
 自己判 `Admin`/`Manager`，别拿 `IsAdmin()` 顶替——那会让主管退化成只看本人。
 
 反向 import 一定是设计错了：要么这段逻辑放错了层，要么该用 Option 注入。

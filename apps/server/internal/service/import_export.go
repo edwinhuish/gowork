@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"example.com/app/internal/dto"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
@@ -46,7 +47,7 @@ func (s *importExportService) Jobs(ctx context.Context, actor *ctxs.Principal) (
 	}
 	visible := make(map[string]struct{}, len(users))
 	for i := range users {
-		if canSeeOwner(actor, users[i].ID, users[i].TeamID) {
+		if authz.CanSeeOwner(actor, users[i].ID, users[i].TeamID) {
 			visible[users[i].ID] = struct{}{}
 		}
 	}

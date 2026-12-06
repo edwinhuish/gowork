@@ -8,6 +8,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/server/ctxs"
 )
@@ -26,8 +27,8 @@ const (
 // Create 新建备忘：title 必填；category 缺省「客户备忘」；dealId/customerId 引用校验
 // （挂商机时 customerId 归一为 deal.customerId，两轮校验同计划任务但无公池检查）。
 func (s *memoService) Create(ctx context.Context, actor *ctxs.Principal, req dto.MemoCreateRequest) (*dto.MemoCreateResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrForbidden
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -223,7 +224,7 @@ func (s *memoService) ownMemoTrashed(ctx context.Context, actor *ctxs.Principal,
 func (s *memoService) resolveMemoRefs(ctx context.Context, actor *ctxs.Principal, customerID, dealID string) (string, string, error) {
 	if dealID != "" {
 		deal, err := s.deals.GetByID(ctx, dealID)
-		if err != nil || !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+		if err != nil || !authz.CanSeeOwner(actor, deal.OwnerID, deal.TeamID) {
 			return "", "", errs.BadRequest(memoDealNotFoundMsg)
 		}
 		if customerID != "" && customerID != deal.CustomerID {
@@ -233,7 +234,7 @@ func (s *memoService) resolveMemoRefs(ctx context.Context, actor *ctxs.Principal
 	}
 	if customerID != "" {
 		customer, err := s.customers.GetByID(ctx, customerID)
-		if err != nil || !canSeeOwner(actor, customer.OwnerID, customer.TeamID) {
+		if err != nil || !authz.CanSeeOwner(actor, customer.OwnerID, customer.TeamID) {
 			return "", "", errs.BadRequest(memoCustNotFoundMsg)
 		}
 	}

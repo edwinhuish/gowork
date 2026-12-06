@@ -10,6 +10,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
@@ -45,7 +46,7 @@ func (s *tradeDocumentService) List(ctx context.Context, actor *ctxs.Principal, 
 		return nil, errs.ErrUnauthorized
 	}
 	resp := &dto.TradeDocumentsListResponse{Documents: []dto.TradeDocumentResponse{}}
-	if IsPlatformIdentity(actor) {
+	if authz.IsPlatformIdentity(actor) {
 		return resp, nil
 	}
 
@@ -63,7 +64,7 @@ func (s *tradeDocumentService) List(ctx context.Context, actor *ctxs.Principal, 
 	visible := make([]model.TradeDocument, 0, len(all))
 	for i := range all {
 		doc := &all[i]
-		if !canSeeOwner(actor, doc.OwnerID, doc.TeamID) {
+		if !authz.CanSeeOwner(actor, doc.OwnerID, doc.TeamID) {
 			continue
 		}
 		if orderID != "" && derefString(doc.OrderID) != orderID {

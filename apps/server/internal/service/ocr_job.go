@@ -8,6 +8,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
 )
@@ -35,8 +36,8 @@ func NewOcrJobService(jobs repository.OcrJobRepository) OcrJobService {
 
 // Current 按个人 id 与旧版 id 依次查找；平台身份或空用户返回 nil。
 func (s *ocrJobService) Current(ctx context.Context, actor *ctxs.Principal) (*dto.OcrJobResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, nil
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 
 	for _, id := range []string{"ocr_" + actor.UserID, "ocr1"} {

@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -282,3 +283,87 @@ func TestPeerOwnership(t *testing.T) {
 }
 
 func ptrSeedString(s string) *string { return &s }
+
+func ptrSeedTime() *time.Time {
+	now := time.Now().UTC()
+	return &now
+}
+
+// TestPeerSalesForbiddenOnOthers 验证 sales 角色的写端点越权与读端点对拍（authz.CanSeeOwner）：
+// 同团队他人名下的同行，sales 编辑/删除走「归属人本人」校验回 403；
+// 读端点行为不变——sales 列表只含本人名下数据，他人的行按可见性过滤掉。
+func TestPeerSalesForbiddenOnOthers(t *testing.T) {
+	srv, app, adminToken, _, teamID := seedPeerTeam(t, "sales403")
+
+	// 造一个同团队的 manager 账号：manager 同团队可见他人名下同行（不 404），
+	// 但「归属人本人」校验会拦下 → 403；这是写端点越权的主断言。
+	mgrEmail := "peer-mgr-" + fmt.Sprint(time.Now().UnixNano()) + "@example.com"
+	if err := app.DB.Create(&model.User{
+		ID: "user-peer-mgr", Email: mgrEmail, Name: "同行主管",
+		PasswordHash: passwordHash(t, "mgr123456"), Role: "manager",
+		TeamID: teamID, Status: "active", CreatedAt: time.Now().UTC(),
+	}).Error; err != nil {
+		t.Fatalf("创建 manager 账号: %v", err)
+	}
+	mgrToken, _ := login(t, srv, mgrEmail, "mgr123456")
+
+	// 再造一个同团队的 sales 账号，用于读端点行为对拍（列表只含本人）。
+	salesEmail := "peer-sales-" + fmt.Sprint(time.Now().UnixNano()) + "@example.com"
+	if err := app.DB.Create(&model.User{
+		ID: "user-peer-sales", Email: salesEmail, Name: "同行销售",
+		PasswordHash: passwordHash(t, "sales123"), Role: "sales",
+		TeamID: teamID, Status: "active", CreatedAt: time.Now().UTC(),
+	}).Error; err != nil {
+		t.Fatalf("创建 sales 账号: %v", err)
+	}
+	salesToken, _ := login(t, srv, salesEmail, "sales123")
+
+	// sales 本人名下一行。
+	status, _, doc := call(t, srv, http.MethodPost, "/api/peers", `{"company":"OwnTrade"}`, salesToken)
+	if status != http.StatusOK {
+		t.Fatalf("sales 创建状态码 = %d，响应 %v", status, doc)
+	}
+	ownID, _ := doc["peer"].(map[string]any)["id"].(string)
+
+	// 同团队 admin 名下一行：sales 可见（同团队）但非归属人。
+	other := &model.Peer{
+		ID: "peer-sales-mate", Company: "MateTrade", OwnerID: "u-mate", TeamID: teamID,
+		Relations: ptrSeedString(""), CreatedAt: ptrSeedTime(), UpdatedAt: ptrSeedTime(),
+	}
+	if err := app.DB.Create(other).Error; err != nil {
+		t.Fatalf("造数: %v", err)
+	}
+
+	// 写端点越权：manager 编辑/删除他人（admin）名下同行 → 403（可见但非归属人）。
+	status, _, _ = call(t, srv, http.MethodPatch, "/api/peers/peer-sales-mate", `{"company":"x"}`, mgrToken)
+	if status != http.StatusForbidden {
+		t.Errorf("manager 编辑他人同行应 403，实际 %d", status)
+	}
+	status, _, _ = call(t, srv, http.MethodDelete, "/api/peers/peer-sales-mate", "", mgrToken)
+	if status != http.StatusForbidden {
+		t.Errorf("manager 删除他人同行应 403，实际 %d", status)
+	}
+
+	// 读端点行为不变：sales 的 mine 列表只含本人名下（OwnTrade），不含 admin 的行。
+	status, _, doc = call(t, srv, http.MethodGet, "/api/peers?scope=mine", "", salesToken)
+	if status != http.StatusOK {
+		t.Fatalf("mine 列表状态码 = %d", status)
+	}
+	list, _ := doc["peers"].([]any)
+	if len(list) != 1 {
+		t.Fatalf("sales mine 列表应只有本人 1 条，实际 %d 条: %v", len(list), doc)
+	}
+	got, _ := list[0].(map[string]any)
+	if got["id"] != ownID {
+		t.Errorf("sales mine 列表应只含本人行 %q，实际 %v", ownID, got["id"])
+	}
+
+	// admin 视角不变：admin（管理角色）能同团队看到两条。
+	status, _, doc = call(t, srv, http.MethodGet, "/api/peers?scope=mine", "", adminToken)
+	if status != http.StatusOK {
+		t.Fatalf("admin mine 列表状态码 = %d", status)
+	}
+	if list, _ = doc["peers"].([]any); len(list) != 2 {
+		t.Errorf("admin mine 列表应含同团队 2 条，实际 %d 条: %v", len(list), doc)
+	}
+}

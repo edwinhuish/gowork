@@ -5,6 +5,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/role"
 	"example.com/app/internal/server/ctxs"
 )
@@ -81,8 +82,8 @@ func TestIsPlatformIdentity(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := IsPlatformIdentity(tc.actor); got != tc.want {
-				t.Fatalf("IsPlatformIdentity() = %v, want %v", got, tc.want)
+			if got := authz.IsPlatformIdentity(tc.actor); got != tc.want {
+				t.Fatalf("authz.IsPlatformIdentity() = %v, want %v", got, tc.want)
 			}
 		})
 	}

@@ -6,6 +6,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
 )
@@ -37,8 +38,8 @@ func NewAiConfigService(configs repository.AiModelConfigRepository) AiConfigServ
 
 // Get 返回本人配置列表与选中项。未登录 / 平台身份 / 无用户 id 一律返回空结果（config=null）。
 func (s *aiConfigService) Get(ctx context.Context, actor *ctxs.Principal) (dto.AiConfigResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return dto.AiConfigResponse{Config: nil, Configs: []dto.AiModelConfigResponse{}}, nil
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return dto.AiConfigResponse{}, err
 	}
 
 	rows, err := s.configs.ListByOwner(ctx, actor.UserID)

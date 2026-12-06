@@ -9,6 +9,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
 )
@@ -17,7 +18,7 @@ import (
 //
 // 对齐 GoodJob GET /api/deals（packages/backend/src/routes/deals.ts:208-220）：
 //
-//	scoped = deals.filter(canSeeOwner(user, d.ownerId, d.teamId))
+//	scoped = deals.filter(authz.CanSeeOwner(user, d.ownerId, d.teamId))
 //	events = dealEvents.filter(e => ids.has(e.dealId)).sort(createdAt desc)
 //	         .map(e => ({...e, operatorName: users[e.operatorId]?.name || "未知操作人"}))
 //
@@ -70,7 +71,7 @@ func NewDealService(deals repository.DealRepository, users repository.UserReposi
 func (s *dealService) List(ctx context.Context, actor *ctxs.Principal) ([]dto.DealResponse, []dto.DealEventResponse, error) {
 	emptyDeals := []dto.DealResponse{}
 	emptyEvents := []dto.DealEventResponse{}
-	if actor == nil || IsPlatformIdentity(actor) {
+	if actor == nil || authz.IsPlatformIdentity(actor) {
 		return emptyDeals, emptyEvents, nil
 	}
 	teamID := actor.TeamID()
@@ -87,7 +88,7 @@ func (s *dealService) List(ctx context.Context, actor *ctxs.Principal) ([]dto.De
 	ids := make([]string, 0, len(all))
 	for i := range all {
 		d := &all[i]
-		if !canSeeOwner(actor, d.OwnerID, d.TeamID) {
+		if !authz.CanSeeOwner(actor, d.OwnerID, d.TeamID) {
 			continue
 		}
 		visible = append(visible, *d)

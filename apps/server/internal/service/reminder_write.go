@@ -10,6 +10,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
@@ -642,7 +643,7 @@ func (s *reminderWriteService) ownReminder(ctx context.Context, actor *ctxs.Prin
 		}
 		return nil, err
 	}
-	if !canSeeOwner(actor, reminder.OwnerID, reminder.TeamID) {
+	if !authz.CanSeeOwner(actor, reminder.OwnerID, reminder.TeamID) {
 		return nil, errs.ErrNotFound.WithMsg(notFoundMsg)
 	}
 	return reminder, nil
@@ -655,8 +656,8 @@ func (s *reminderWriteService) ownReminder(ctx context.Context, actor *ctxs.Prin
 //   - targetOwnerId 只能指派给自己，否则 400「提醒规则目标负责人无效」；
 //   - generatedCount 创建时即按当前数据算一次。
 func (s *reminderWriteService) Create(ctx context.Context, actor *ctxs.Principal, req dto.ReminderCreateRequest) (*dto.ReminderResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrUnauthorized
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	targetOwnerID, err := s.resolveReminderTargetOwner(ctx, actor, derefString(req.TargetOwnerID))
 	if err != nil {
@@ -705,8 +706,8 @@ func (s *reminderWriteService) Create(ctx context.Context, actor *ctxs.Principal
 //   - targetOwnerId 未传时保持旧值（旧值为空回落 ownerId），传了且不是本人 → 400；
 //   - 编辑后重新算 generatedCount。
 func (s *reminderWriteService) Update(ctx context.Context, actor *ctxs.Principal, id string, req dto.ReminderUpdateRequest) (*dto.ReminderResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrUnauthorized
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	var out *dto.ReminderResponse
 	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
@@ -756,8 +757,8 @@ func (s *reminderWriteService) Update(ctx context.Context, actor *ctxs.Principal
 // 对齐 Node GET /api/reminders/:id/preview（routes/workspace.ts:1703-1718）：
 // matched 前 5 条 + creatableCount（去掉会被跳过的）+ skippedCount。
 func (s *reminderWriteService) Preview(ctx context.Context, actor *ctxs.Principal, id string) (*dto.ReminderPreviewResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrUnauthorized
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	if !hasIamPermission(actor, "reminder.manage") {
 		return nil, errs.ErrForbidden.WithMsg("当前账号没有维护提醒规则的权限")
@@ -817,8 +818,8 @@ func (s *reminderWriteService) Preview(ctx context.Context, actor *ctxs.Principa
 //   - 客户无负责人 → failed + lastError「<公司> 未分配负责人」；
 //   - 无论建没建，统计全部回写（persistWhenNoChanges=true）。
 func (s *reminderWriteService) Run(ctx context.Context, actor *ctxs.Principal, id string) (*dto.ReminderRunResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrUnauthorized
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	if !hasIamPermission(actor, "reminder.manage") {
 		return nil, errs.ErrForbidden.WithMsg("当前账号没有维护提醒规则的权限")
@@ -923,8 +924,8 @@ func (s *reminderWriteService) Run(ctx context.Context, actor *ctxs.Principal, i
 // 对齐 Node POST /api/reminders/:id/toggle（routes/workspace.ts:1746-1761）：
 // enabled 取反，status 同步；找不到/不可见 404「提醒不存在」（注意文案与其它端点不同）。
 func (s *reminderWriteService) Toggle(ctx context.Context, actor *ctxs.Principal, id string) (*dto.ReminderResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrUnauthorized
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	if !hasIamPermission(actor, "reminder.manage") {
 		return nil, errs.ErrForbidden.WithMsg("当前账号没有维护提醒规则的权限")

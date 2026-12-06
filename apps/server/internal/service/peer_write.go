@@ -9,6 +9,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/server/ctxs"
 )
@@ -34,8 +35,8 @@ func peerDuplicateErr(format string, args ...any) error {
 // Create 新建同行：company 必填；团队口径「公司名+国家」查重 409 PEER_DUPLICATE；
 // relations 枚举校验后去重落库；source 缺省「手动新增」。
 func (s *peerService) Create(ctx context.Context, actor *ctxs.Principal, req dto.PeerCreateRequest) (*dto.PeerWriteResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrForbidden
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -83,8 +84,8 @@ func (s *peerService) Create(ctx context.Context, actor *ctxs.Principal, req dto
 // Import 批量导入：逐行查重（团队口径 + 批内 seen 集合）；skipDuplicates=true 跳过
 // 重复行，false 时整体中止回 409 并携带已创建数；source 缺省「批量导入」。
 func (s *peerService) Import(ctx context.Context, actor *ctxs.Principal, req dto.PeerImportRequest) (*dto.PeerImportResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrForbidden
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -219,7 +220,7 @@ func (s *peerService) ShareBulk(ctx context.Context, actor *ctxs.Principal, req 
 	}
 	for _, id := range targetIDs {
 		p := byID[id]
-		if p == nil || !canSeeOwner(actor, p.OwnerID, p.TeamID) {
+		if p == nil || !authz.CanSeeOwner(actor, p.OwnerID, p.TeamID) {
 			resp.Skipped = append(resp.Skipped, dto.PeerShareSkippedRow{ID: id, Reason: "不存在或无权访问"})
 			continue
 		}
@@ -248,8 +249,8 @@ func (s *peerService) ShareBulk(ctx context.Context, actor *ctxs.Principal, req 
 
 // Adopt 收录：从共享池复制一份到自己名下（原记录保留）。
 func (s *peerService) Adopt(ctx context.Context, actor *ctxs.Principal, id string) (*dto.PeerAdoptResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrForbidden
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -331,6 +332,9 @@ func (s *peerService) Update(ctx context.Context, actor *ctxs.Principal, id stri
 	if p.OwnerID != actor.UserID {
 		return nil, errs.ErrForbidden.WithMsg("只有归属人可以修改同行资料")
 	}
+	if actor.TeamID() != p.TeamID {
+		return nil, errs.ErrForbidden
+	}
 	if err := validatePeerRelations(req.Relations); err != nil {
 		return nil, err
 	}
@@ -408,6 +412,9 @@ func (s *peerService) Delete(ctx context.Context, actor *ctxs.Principal, id stri
 	if p.OwnerID != actor.UserID {
 		return nil, errs.ErrForbidden.WithMsg("只有归属人可以删除同行")
 	}
+	if actor.TeamID() != p.TeamID {
+		return nil, errs.ErrForbidden
+	}
 	if err := s.peers.Delete(ctx, p.ID); err != nil {
 		return nil, err
 	}
@@ -430,7 +437,7 @@ func (s *peerService) ownPeerVisible(ctx context.Context, actor *ctxs.Principal,
 		}
 		return nil, err
 	}
-	if !canSeeOwner(actor, p.OwnerID, p.TeamID) {
+	if !authz.CanSeeOwner(actor, p.OwnerID, p.TeamID) {
 		return nil, errs.ErrNotFound.WithMsg(peerNotFoundMsg)
 	}
 	return p, nil
@@ -438,7 +445,7 @@ func (s *peerService) ownPeerVisible(ctx context.Context, actor *ctxs.Principal,
 
 // canSharePeer：自己名下的同行人人可推；推别人的要有 peer.pool.share（主管及以上）。
 func canSharePeer(actor *ctxs.Principal, ownerID, teamID string) bool {
-	if !canSeeOwner(actor, ownerID, teamID) {
+	if !authz.CanSeeOwner(actor, ownerID, teamID) {
 		return false
 	}
 	return ownerID == actor.UserID || hasIamPermission(actor, "peer.pool.share")

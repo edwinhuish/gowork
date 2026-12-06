@@ -10,6 +10,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
@@ -99,7 +100,7 @@ func (s *customerService) List(ctx context.Context, actor *ctxs.Principal, scope
 // 平台身份最终看不到任何客户，因此直接返回空集，省掉一次客户查询：
 // 按定义 OwnedCustomersFor / PublicPoolCustomersFor 对平台身份都返回空切片。
 func (s *customerService) listUniverse(ctx context.Context, actor *ctxs.Principal) ([]model.Customer, error) {
-	if IsPlatformIdentity(actor) {
+	if authz.IsPlatformIdentity(actor) {
 		return nil, nil
 	}
 	teamID := actor.TeamID()
@@ -461,7 +462,7 @@ func (s *customerService) BulkDelete(ctx context.Context, actor *ctxs.Principal,
 			if _, ok := hit[customer.ID]; !ok {
 				continue
 			}
-			if IsPublicCustomer(&customer) || !canSeeOwner(actor, customer.OwnerID, customer.TeamID) {
+			if IsPublicCustomer(&customer) || !authz.CanSeeOwner(actor, customer.OwnerID, customer.TeamID) {
 				continue
 			}
 			deleted = append(deleted, customer)
@@ -595,7 +596,7 @@ func (s *customerService) CreateActivity(ctx context.Context, actor *ctxs.Princi
 // teamCustomers 取当前身份团队的全部客户；平台身份与无团队返回空集
 // （与 List 的 listUniverse 同口径）。
 func (s *customerService) teamCustomers(ctx context.Context, actor *ctxs.Principal) ([]model.Customer, error) {
-	if IsPlatformIdentity(actor) || actor.TeamID() == "" {
+	if authz.IsPlatformIdentity(actor) || actor.TeamID() == "" {
 		return nil, nil
 	}
 	list, err := s.customers.ListByTeam(ctx, actor.TeamID())
@@ -830,12 +831,12 @@ func (s *customerService) findWritableCustomer(ctx context.Context, actor *ctxs.
 		}
 		c := team[i]
 		if IsPublicCustomer(&c) {
-			if !IsPlatformIdentity(actor) && c.TeamID == actor.TeamID() {
+			if !authz.IsPlatformIdentity(actor) && c.TeamID == actor.TeamID() {
 				return nil, errs.ErrConflict.WithMsg(customerPublicReadonly)
 			}
 			return nil, errs.ErrNotFound.WithMsg(customerNotFoundMsg)
 		}
-		if !canSeeOwner(actor, c.OwnerID, c.TeamID) {
+		if !authz.CanSeeOwner(actor, c.OwnerID, c.TeamID) {
 			return nil, errs.ErrNotFound.WithMsg(customerNotFoundMsg)
 		}
 		return &team[i], nil

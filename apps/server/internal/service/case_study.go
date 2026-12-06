@@ -6,6 +6,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
 )
@@ -34,8 +35,8 @@ func NewCaseStudyService(caseStudies repository.CaseStudyRepository) CaseStudySe
 }
 
 func (s *caseStudyService) List(ctx context.Context, actor *ctxs.Principal) ([]dto.CaseStudyResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return []dto.CaseStudyResponse{}, nil
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -50,7 +51,7 @@ func (s *caseStudyService) List(ctx context.Context, actor *ctxs.Principal) ([]d
 	out := make([]dto.CaseStudyResponse, 0, len(all))
 	for i := range all {
 		item := &all[i]
-		if !canSeeOwner(actor, item.OwnerID, item.TeamID) {
+		if !authz.CanSeeOwner(actor, item.OwnerID, item.TeamID) {
 			continue
 		}
 		out = append(out, caseStudyToResponse(item))

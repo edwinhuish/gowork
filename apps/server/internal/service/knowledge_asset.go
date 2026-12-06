@@ -9,6 +9,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server/ctxs"
@@ -43,7 +44,7 @@ func (s *knowledgeAssetService) List(ctx context.Context, actor *ctxs.Principal)
 	if actor == nil || actor.UserID == "" {
 		return dto.KnowledgeAssetList{}, errs.ErrUnauthorized
 	}
-	if IsPlatformIdentity(actor) {
+	if authz.IsPlatformIdentity(actor) {
 		return dto.KnowledgeAssetList{Assets: []dto.KnowledgeAsset{}}, nil
 	}
 
@@ -97,7 +98,7 @@ func (s *knowledgeAssetService) List(ctx context.Context, actor *ctxs.Principal)
 			if !ok {
 				continue
 			}
-			if !canSeeOwner(actor, order.OwnerID, order.TeamID) {
+			if !authz.CanSeeOwner(actor, order.OwnerID, order.TeamID) {
 				continue
 			}
 			linked = append(linked, dto.KnowledgeAssetLinkedOrder{
@@ -167,7 +168,7 @@ func knowledgeAssetTeamIDs(
 //
 // teamID 是已解析出的素材归属团队（见 knowledgeAssetTeamIDs）。
 func canSeeKnowledgeAsset(actor *ctxs.Principal, asset *model.KnowledgeAsset, teamID string) bool {
-	if actor == nil || IsPlatformIdentity(actor) {
+	if actor == nil || authz.IsPlatformIdentity(actor) {
 		return false
 	}
 	if teamID != actor.TeamID() {
@@ -176,7 +177,7 @@ func canSeeKnowledgeAsset(actor *ctxs.Principal, asset *model.KnowledgeAsset, te
 	if derefString(asset.Status) == "published" {
 		return true
 	}
-	return canSeeOwner(actor, asset.OwnerID, teamID)
+	return authz.CanSeeOwner(actor, asset.OwnerID, teamID)
 }
 
 // knowledgeAssetFromModel 映射成对外形状，默认值对齐 Node loadKnowledgeAssets。

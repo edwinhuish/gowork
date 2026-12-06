@@ -11,6 +11,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/pkg/role"
 	"example.com/app/internal/repository"
@@ -120,14 +121,14 @@ func (s *dashboardService) Summary(ctx context.Context, actor *ctxs.Principal) (
 	// ── 作用域过滤 ──────────────────────────────────────────────────────────
 	scopedCustomers := make([]model.Customer, 0, len(customers))
 	for i := range customers {
-		if canSeeOwner(actor, customers[i].OwnerID, customers[i].TeamID) {
+		if authz.CanSeeOwner(actor, customers[i].OwnerID, customers[i].TeamID) {
 			scopedCustomers = append(scopedCustomers, customers[i])
 		}
 	}
 
 	scopedLeads := make([]model.Lead, 0, len(leads))
 	for i := range leads {
-		if canSeeOwner(actor, leads[i].OwnerID, leads[i].TeamID) {
+		if authz.CanSeeOwner(actor, leads[i].OwnerID, leads[i].TeamID) {
 			scopedLeads = append(scopedLeads, leads[i])
 		}
 	}
@@ -168,7 +169,7 @@ func (s *dashboardService) Summary(ctx context.Context, actor *ctxs.Principal) (
 	scopedDeals := make([]model.Deal, 0, len(deals))
 	for i := range deals {
 		deal := deals[i]
-		if !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+		if !authz.CanSeeOwner(actor, deal.OwnerID, deal.TeamID) {
 			continue
 		}
 		if deal.ArchivedAt != nil || deal.Stage == "成交" || deal.Stage == "丢单" {
@@ -179,7 +180,7 @@ func (s *dashboardService) Summary(ctx context.Context, actor *ctxs.Principal) (
 
 	scopedReminders := make([]model.Reminder, 0, len(reminders))
 	for i := range reminders {
-		if canSeeOwner(actor, reminders[i].OwnerID, reminders[i].TeamID) {
+		if authz.CanSeeOwner(actor, reminders[i].OwnerID, reminders[i].TeamID) {
 			scopedReminders = append(scopedReminders, reminders[i])
 		}
 	}
@@ -193,7 +194,7 @@ func (s *dashboardService) Summary(ctx context.Context, actor *ctxs.Principal) (
 
 	scopedMessages := make([]model.WecomMessage, 0, len(messages))
 	for i := range messages {
-		if canSeeOwner(actor, messages[i].OwnerID, messages[i].TeamID) {
+		if authz.CanSeeOwner(actor, messages[i].OwnerID, messages[i].TeamID) {
 			scopedMessages = append(scopedMessages, messages[i])
 		}
 	}

@@ -8,6 +8,7 @@ import (
 
 	"example.com/app/internal/dto"
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/server/ctxs"
 )
@@ -42,8 +43,8 @@ func ptrStrNonEmpty(s string) *string {
 // explicitRefError → normalizedPlanTaskRefs → refError 流程）：挂商机时 customerId
 // 以商机的为准（normalizedPlanTaskRefs），且客户必须非公池可访问。
 func (s *planTaskService) Create(ctx context.Context, actor *ctxs.Principal, req dto.PlanTaskCreateRequest) (*dto.PlanTaskCreateResponse, error) {
-	if actor == nil || actor.UserID == "" || IsPlatformIdentity(actor) {
-		return nil, errs.ErrForbidden
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
 	}
 	teamID := actor.TeamID()
 	if teamID == "" {
@@ -334,7 +335,7 @@ func (s *planTaskService) resolvePlanTaskRefs(ctx context.Context, actor *ctxs.P
 	// normalizedPlanTaskRefs：挂商机时 customerId 以商机的为准。
 	if dealID != "" {
 		deal, err := s.deals.GetByID(ctx, dealID)
-		if err == nil && canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+		if err == nil && authz.CanSeeOwner(actor, deal.OwnerID, deal.TeamID) {
 			if deal.CustomerID != "" {
 				customerID = deal.CustomerID
 			}
@@ -353,21 +354,21 @@ func (s *planTaskService) validatePlanTaskRefs(ctx context.Context, actor *ctxs.
 	}
 	if leadID != "" {
 		lead, err := s.leads.GetByID(ctx, leadID)
-		if err != nil || lead.DeletedAt != nil || !canSeeOwner(actor, lead.OwnerID, lead.TeamID) {
+		if err != nil || lead.DeletedAt != nil || !authz.CanSeeOwner(actor, lead.OwnerID, lead.TeamID) {
 			return errs.BadRequest(planTaskLeadNotFoundMsg)
 		}
 		return nil
 	}
 	if dealID != "" {
 		deal, err := s.deals.GetByID(ctx, dealID)
-		if err != nil || !canSeeOwner(actor, deal.OwnerID, deal.TeamID) {
+		if err != nil || !authz.CanSeeOwner(actor, deal.OwnerID, deal.TeamID) {
 			return errs.BadRequest(planTaskDealNotFoundMsg)
 		}
 		if customerID != "" && customerID != deal.CustomerID {
 			return errs.BadRequest(planTaskDealMismatchMsg)
 		}
 		customer, err := s.customers.GetByID(ctx, deal.CustomerID)
-		if err != nil || !canSeeOwner(actor, customer.OwnerID, customer.TeamID) {
+		if err != nil || !authz.CanSeeOwner(actor, customer.OwnerID, customer.TeamID) {
 			return errs.BadRequest(planTaskCustNotFoundMsg)
 		}
 		if IsPublicCustomer(customer) {
@@ -377,7 +378,7 @@ func (s *planTaskService) validatePlanTaskRefs(ctx context.Context, actor *ctxs.
 	}
 	if customerID != "" {
 		customer, err := s.customers.GetByID(ctx, customerID)
-		if err != nil || !canSeeOwner(actor, customer.OwnerID, customer.TeamID) {
+		if err != nil || !authz.CanSeeOwner(actor, customer.OwnerID, customer.TeamID) {
 			return errs.BadRequest(planTaskCustNotFoundMsg)
 		}
 		if IsPublicCustomer(customer) {
