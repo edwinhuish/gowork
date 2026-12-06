@@ -251,6 +251,18 @@
   `POST /api/case-studies`（`title` 必填，`status ∈ draft/published` 缺省 draft，其余文本列
   缺省 null）与 `PATCH /api/case-studies/{id}/publish`（幂等，`updatedAt` 恒刷新）。
   不可见或不存在一律 404「成功案例不存在」。
+  同行写端点已接（契约 6g.3，响应里的 `peer` 同 `Peer` 形状）：
+  `POST /api/peers`（`company` 必填 max200，`relations` 枚举互补/竞争/互相推荐非法 400，
+  `source` 缺省「手动新增」）、`POST /api/peers/import`（1..500 行，
+  `skipDuplicates` 缺省 true 跳过重复行，false 时撞重整体 409）、
+  `POST /api/peers/{id}/share` 与 `share-bulk`（推送不改归属；推他人需主管权限，
+  已共享 409；share-bulk 用 `ids` 或 `all=true`，逐条进 `skipped`）、
+  `POST /api/peers/{id}/adopt`（收录共享池行，落新行 `adoptedFromPeerId`）、
+  `PATCH /api/peers/{id}` 与 `DELETE /api/peers/{id}`（仅归属人，他人 403）。
+  团队内「公司名+国家」重复回 `409 code=PEER_DUPLICATE`。
+  竞品写端点已接：`POST /api/competitors`（`company` 必填，`threatLevel ∈
+  high/medium/low` 缺省 medium）与 `PATCH /api/competitors/{id}/threat`；
+  不可见一律 404「竞争公司不存在」。
 - 单证三端点已接真实数据（后端表沿用迁移前的 Node 库，只读）：
   `GET /api/trade-documents`（可选 `?orderId=`）响应 `{ documents: TradeDocument[] }`，可见性按
   `canSeeOwner`；不带 `orderId` 取按 `updatedAt` 倒序的最近 9 条、带 `orderId` 取该订单最近 100 条。

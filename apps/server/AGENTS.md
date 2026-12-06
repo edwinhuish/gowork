@@ -317,6 +317,19 @@ competitors `threat_level='high'` 优先；case-studies `status='published'` 优
 共享四列与 `sharedAt` 恒为字符串（NULL → `""`）；其余可空列 Node 不兜底，用 `*string` 输出 `null`。
 入口 `handler/{peer,competitor,case_study}.go` → `service/*.go` → `repository/*.go`。
 
+**同行与竞品写端点已接真实写入**（契约 6g.3；实现 `service/peer_write.go`、
+`service/competitor_write.go`）。竞品 2 条：`POST /api/competitors`（company 必填、
+threatLevel ∈ high/medium/low 缺省 medium、id `cp_<UnixMilli>`）与
+`PATCH /api/competitors/{id}/threat`；不可见 404「竞争公司不存在」。
+同行 7 条：POST / import（1..500 行，skipDuplicates 缺省 true，false 时撞重整体 409）、
+share / share-bulk（`ids` 或 `all=true`，逐条进 skipped）、adopt、PATCH、DELETE。
+要点：查重复用 `entityDuplicateKey` → 409 code=PEER_DUPLICATE；relations 枚举
+互补/竞争/互相推荐，去重落库；source 缺省「手动新增」（导入「批量导入」）；
+推送不打归属、只打共享标记，自己名下人人可推、推他人需 `peer.pool.share`（403），
+已共享 409，不可见 404「同行不存在或无权访问」；收录只认共享池行（404「共享池里
+没有这条同行…」），落新行 `adoptedFromPeerId` 指源行；编辑/删除仅归属人本人（403）、
+跨团队不可见 404；id `peer_<UnixMilli>_<随机6位>`。
+
 **问题列表也已接真实查询**：`GET /api/problems` → `{problems:[...]}`。业务数据，可见性用 `canSeeOwner`
 （平台身份、带 IAM 权限的身份不可见；admin/manager 看同团队；sales 只看本人）。排序
 `status='resolved' ASC, created_at DESC`（未解决在前，同组内新→旧）。序列化为**混合口径**：

@@ -564,6 +564,46 @@ func registerRoutes(
 	fuego.Get(s, "/api/competitors", h.Competitor.List,
 		slices.Concat(doc("listCompetitors", "竞争对手", "competitor"), secured)...,
 	)
+	// 竞品写端点（契约 6g.3）：threatLevel ∈ high/medium/low 缺省 medium；不可见 404。
+	fuego.Post(s, "/api/competitors", h.Competitor.Create,
+		slices.Concat(doc("createCompetitor", "新建竞争对手", "competitor"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusForbidden))...,
+	)
+	fuego.Patch(s, "/api/competitors/{id}/threat", h.Competitor.UpdateThreat,
+		slices.Concat(doc("updateCompetitorThreat", "修改竞品威胁等级", "competitor"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+
+	// 同行写端点（契约 6g.3）：查重 409 PEER_DUPLICATE；推送 404/403/409；
+	// 收录 404「共享池里没有这条同行…」；编辑与删除仅归属人（403）。
+	fuego.Post(s, "/api/peers", h.Peer.Create,
+		slices.Concat(doc("createPeer", "新建同行", "peer"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusConflict, http.StatusForbidden))...,
+	)
+	fuego.Post(s, "/api/peers/import", h.Peer.Import,
+		slices.Concat(doc("importPeers", "批量导入同行", "peer"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusConflict, http.StatusForbidden))...,
+	)
+	fuego.Post(s, "/api/peers/share-bulk", h.Peer.ShareBulk,
+		slices.Concat(doc("sharePeersBulk", "批量推送同行", "peer"),
+			secured, errorResponses(http.StatusBadRequest))...,
+	)
+	fuego.Post(s, "/api/peers/{id}/share", h.Peer.Share,
+		slices.Concat(doc("sharePeer", "推送同行到共享池", "peer"),
+			secured, errorResponses(http.StatusNotFound, http.StatusForbidden, http.StatusConflict))...,
+	)
+	fuego.Post(s, "/api/peers/{id}/adopt", h.Peer.Adopt,
+		slices.Concat(doc("adoptPeer", "收录共享池同行", "peer"),
+			secured, errorResponses(http.StatusNotFound, http.StatusConflict, http.StatusForbidden))...,
+	)
+	fuego.Patch(s, "/api/peers/{id}", h.Peer.Update,
+		slices.Concat(doc("updatePeer", "编辑同行", "peer"),
+			secured, errorResponses(http.StatusNotFound, http.StatusForbidden, http.StatusConflict))...,
+	)
+	fuego.Delete(s, "/api/peers/{id}", h.Peer.Delete,
+		slices.Concat(doc("deletePeer", "删除同行", "peer"),
+			secured, errorResponses(http.StatusNotFound, http.StatusForbidden))...,
+	)
 
 	// 案例列表已接上真实查询：按 canSeeOwner 过滤团队全集。
 	fuego.Get(s, "/api/case-studies", h.CaseStudy.List,

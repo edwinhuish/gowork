@@ -686,6 +686,48 @@ manual/top/bottom（缺省 manual）。可见集按 ids 逐个找，任一缺失
 - **可见性**：个人数据，非本人一律 404。响应含 `ownerId`/`teamId`。
 - 错误码：校验 400 / 非本人与回收站边界 404 / 未登录 401。
 
+## 6g.3 同行 / 竞品写端点（已接真实写入）
+
+竞品（对齐 Node routes/workspace.ts:1227-1266，业务数据 `canSeeOwner`）：
+
+| 端点 | 语义 |
+|---|---|
+| `POST /api/competitors` | 新建，返回 `{competitor}` |
+| `PATCH /api/competitors/{id}/threat` | 只改威胁等级，返回 `{competitor}` |
+
+- 创建入参：`company` 必填；`threatLevel ∈ high/medium/low` 缺省 `medium`（非法 400）；
+  其余字段缺省 `""`；`id` 形如 `cp_<UnixMilli>`。查不到或不可见 404「竞争公司不存在」。
+- 专有错误：threat 端点非法枚举 400「threatLevel 无效」。
+
+同行（对齐 Node routes/workspace.ts:1274-1568，业务数据 `canSeeOwner`；共享池跨团队可见）：
+
+| 端点 | 语义 |
+|---|---|
+| `POST /api/peers` | 新建，返回 `{peer}` |
+| `POST /api/peers/import` | 批量导入（1..500 行），返回 `{created, skipped, peers}` |
+| `POST /api/peers/{id}/share` | 单条推送共享池，返回 `{peer, mineCount, sharedCount, sharedByMeCount}` |
+| `POST /api/peers/share-bulk` | 批量 / 整池推送（`ids` 或 `all=true`），返回 `{pushedCount, pushedIds, skipped, ...计数}` |
+| `POST /api/peers/{id}/adopt` | 收录共享池同行到自己名下（复制新行），返回 `{peer, peers, ...计数}` |
+| `PATCH /api/peers/{id}` | 编辑（仅归属人），返回 `{peer}` |
+| `DELETE /api/peers/{id}` | 删除（仅归属人，物理删除），返回 `{deleted, peers}` |
+
+- 查重：团队口径「公司名+国家」（`entityDuplicateKey`，大小写/空白不敏感）→
+  `409 code=PEER_DUPLICATE`「同行已存在：「X」（Y）已在同行列表中，不能重复添加」；
+  国家空兜底「国家未知」。编辑时 `company`/`country` 传了任一个就重查重（排除自身）。
+- 创建入参：`company` 必填 max200；`relations` 枚举 `互补/竞争/互相推荐`（非法 400），
+  去重落库；`source` 缺省「手动新增」；导入行 `source` 缺省「批量导入」。
+  `id` 形如 `peer_<UnixMilli>_<随机6位>`。
+- 推送：不改归属，只打共享标记（`poolStatus=shared`、`sharedBy`、`sharedAt`、
+  `shareReason`、`sharedFromTeamId`）。自己名下人人可推；推别人的需 `peer.pool.share`
+  权限（主管及以上），否则 403「只能推送自己名下的同行，或由主管推送团队成员名下的同行」；
+  已共享 409「该同行已在共享池中」；不可见 404「同行不存在或无权访问」。
+  share-bulk 空 `ids` 且非 `all` → 400；逐条处理，不可见/已共享/无权进 `skipped`。
+- 收录：只允许共享池行（否则 404「共享池里没有这条同行，可能已被原主人撤回」）；
+  团队查重撞车 409「你的同行列表里已有「X」…，无需重复收录」；落**新行**，
+  `adoptedFromPeerId` 指向源行，原行保留。
+- 编辑与删除仅归属人本人：他人行 403「只有归属人可以修改/删除同行」；跨团队不可见 404。
+- 错误码：校验 400 / 查重与已共享 409 / 不可见 404 / 无权 403 / 未登录 401。
+
 ## 6h. 提醒列表（已接真实查询）
 
 `GET /api/reminders`

@@ -25,6 +25,27 @@ const peerScopeInvalidMsg = "同行范围参数无效"
 type PeerService interface {
 	// List 返回当前身份在指定 scope 下可见的同行，以及三个池计数。
 	List(ctx context.Context, actor *ctxs.Principal, scope string) (*dto.PeerListResponse, error)
+
+	// Create 新建同行（契约 6g.3）。
+	Create(ctx context.Context, actor *ctxs.Principal, req dto.PeerCreateRequest) (*dto.PeerWriteResponse, error)
+
+	// Import 批量导入。
+	Import(ctx context.Context, actor *ctxs.Principal, req dto.PeerImportRequest) (*dto.PeerImportResponse, error)
+
+	// Share 单条推送共享池。
+	Share(ctx context.Context, actor *ctxs.Principal, id string, req dto.PeerShareRequest) (*dto.PeerShareResponse, error)
+
+	// ShareBulk 批量 / 整池推送。
+	ShareBulk(ctx context.Context, actor *ctxs.Principal, req dto.PeerShareBulkRequest) (*dto.PeerShareBulkResponse, error)
+
+	// Adopt 从共享池收录一份到自己名下。
+	Adopt(ctx context.Context, actor *ctxs.Principal, id string) (*dto.PeerAdoptResponse, error)
+
+	// Update 编辑同行（仅归属人）。
+	Update(ctx context.Context, actor *ctxs.Principal, id string, req dto.PeerUpdateRequest) (*dto.PeerWriteResponse, error)
+
+	// Delete 删除同行（仅归属人，物理删除）。
+	Delete(ctx context.Context, actor *ctxs.Principal, id string) (*dto.PeerDeleteResponse, error)
 }
 
 type peerService struct {

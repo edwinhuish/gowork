@@ -16,6 +16,12 @@ import (
 // 团队全集上按 canSeeOwner 过滤。平台身份看不到任何公司业务数据。
 type CompetitorService interface {
 	List(ctx context.Context, actor *ctxs.Principal) ([]dto.CompetitorResponse, error)
+
+	// Create 新建竞品（契约 6g.3）。
+	Create(ctx context.Context, actor *ctxs.Principal, req dto.CompetitorCreateRequest) (*dto.CompetitorWriteResponse, error)
+
+	// UpdateThreat 只改威胁等级。
+	UpdateThreat(ctx context.Context, actor *ctxs.Principal, id string, req dto.CompetitorThreatRequest) (*dto.CompetitorWriteResponse, error)
 }
 
 type competitorService struct {

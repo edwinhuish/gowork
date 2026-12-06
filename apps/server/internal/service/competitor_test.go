@@ -18,6 +18,14 @@ func (f *fakeCompetitorRepo) ListByTeam(_ context.Context, teamID string) ([]mod
 	return f.byTeam[teamID], nil
 }
 
+func (f *fakeCompetitorRepo) GetByID(context.Context, string) (*model.Competitor, error) {
+	return nil, errs.ErrNotFound
+}
+
+func (f *fakeCompetitorRepo) Create(context.Context, *model.Competitor) error { return nil }
+
+func (f *fakeCompetitorRepo) Update(context.Context, *model.Competitor) error { return nil }
+
 type fakeCaseStudyRepo struct{ byTeam map[string][]model.CaseStudy }
 
 func (f *fakeCaseStudyRepo) ListByTeam(_ context.Context, teamID string) ([]model.CaseStudy, error) {

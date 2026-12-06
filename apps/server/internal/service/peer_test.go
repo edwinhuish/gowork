@@ -25,6 +25,50 @@ func (f *fakePeerRepo) ListByTeam(_ context.Context, teamID string) ([]model.Pee
 
 func (f *fakePeerRepo) ListShared(context.Context) ([]model.Peer, error) { return f.shared, nil }
 
+func (f *fakePeerRepo) ListAll(context.Context) ([]model.Peer, error) {
+	out := make([]model.Peer, 0, len(f.byTeam)+len(f.shared))
+	for _, list := range f.byTeam {
+		out = append(out, list...)
+	}
+	return append(out, f.shared...), nil
+}
+
+func (f *fakePeerRepo) GetByID(_ context.Context, id string) (*model.Peer, error) {
+	for _, list := range f.byTeam {
+		for i := range list {
+			if list[i].ID == id {
+				return &list[i], nil
+			}
+		}
+	}
+	for i := range f.shared {
+		if f.shared[i].ID == id {
+			return &f.shared[i], nil
+		}
+	}
+	return nil, errs.ErrNotFound
+}
+
+func (f *fakePeerRepo) Create(_ context.Context, p *model.Peer) error {
+	f.byTeam[p.TeamID] = append([]model.Peer{*p}, f.byTeam[p.TeamID]...)
+	return nil
+}
+
+func (f *fakePeerRepo) Update(context.Context, *model.Peer) error { return nil }
+
+func (f *fakePeerRepo) Delete(_ context.Context, id string) error {
+	for team, list := range f.byTeam {
+		out := list[:0]
+		for _, p := range list {
+			if p.ID != id {
+				out = append(out, p)
+			}
+		}
+		f.byTeam[team] = out
+	}
+	return nil
+}
+
 func strPtr(s string) *string { return &s }
 
 func peerServiceFixture() *peerService {
