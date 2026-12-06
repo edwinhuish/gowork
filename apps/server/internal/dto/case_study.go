@@ -28,3 +28,35 @@ type CaseStudyResponse struct {
 type CaseStudyListResponse struct {
 	CaseStudies []CaseStudyResponse `json:"caseStudies"`
 }
+
+// ---- 写端点入参与响应（契约 6g.2，Node routes/workspace.ts:1575-1612）----
+
+// caseStudyStatusEnum 是案例状态的合法值集合（Node z.enum(["draft","published"])）。
+var caseStudyStatusEnum = map[string]bool{"draft": true, "published": true}
+
+// ValidateCaseStudyStatus 校验案例状态。
+func ValidateCaseStudyStatus(s string) bool { return caseStudyStatusEnum[s] }
+
+// CaseStudyCreateRequest 是 POST /api/case-studies 的入参：title 必填，其余缺省 ""；
+// status ∈ draft/published 缺省 draft。
+type CaseStudyCreateRequest struct {
+	Title          string  `json:"title" binding:"required,min=1"`
+	Customer       *string `json:"customer,omitempty"`
+	Country        *string `json:"country,omitempty"`
+	Product        *string `json:"product,omitempty"`
+	Industry       *string `json:"industry,omitempty"`
+	Result         *string `json:"result,omitempty"`
+	Story          *string `json:"story,omitempty"`
+	ReusablePoints *string `json:"reusablePoints,omitempty"`
+	Status         *string `json:"status,omitempty"`
+}
+
+// CaseStudyCreateResponse 是 POST /api/case-studies 的响应体。
+type CaseStudyCreateResponse struct {
+	CaseStudy CaseStudyResponse `json:"caseStudy"`
+}
+
+// CaseStudyPublishResponse 是 PATCH /api/case-studies/{id}/publish 的响应体。
+type CaseStudyPublishResponse struct {
+	CaseStudy CaseStudyResponse `json:"caseStudy"`
+}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/pkg/role"
 )
 
@@ -22,6 +23,14 @@ type fakeCaseStudyRepo struct{ byTeam map[string][]model.CaseStudy }
 func (f *fakeCaseStudyRepo) ListByTeam(_ context.Context, teamID string) ([]model.CaseStudy, error) {
 	return f.byTeam[teamID], nil
 }
+
+func (f *fakeCaseStudyRepo) GetByID(context.Context, string) (*model.CaseStudy, error) {
+	return nil, errs.ErrNotFound
+}
+
+func (f *fakeCaseStudyRepo) Create(context.Context, *model.CaseStudy) error { return nil }
+
+func (f *fakeCaseStudyRepo) Update(context.Context, *model.CaseStudy) error { return nil }
 
 func TestCompetitorListScope(t *testing.T) {
 	svc := &competitorService{competitors: &fakeCompetitorRepo{byTeam: map[string][]model.Competitor{

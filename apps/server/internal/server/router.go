@@ -547,6 +547,15 @@ func registerRoutes(
 	fuego.Get(s, "/api/case-studies", h.CaseStudy.List,
 		slices.Concat(doc("listCaseStudies", "案例", "caseStudy"), secured)...,
 	)
+	// 案例写端点（契约 6g.2）：非本人 404「成功案例不存在」。
+	fuego.Post(s, "/api/case-studies", h.CaseStudy.Create,
+		slices.Concat(doc("createCaseStudy", "新建案例", "caseStudy"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusForbidden))...,
+	)
+	fuego.Patch(s, "/api/case-studies/{id}/publish", h.CaseStudy.Publish,
+		slices.Concat(doc("publishCaseStudy", "发布案例", "caseStudy"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
 
 	// ---- 首屏 refreshAll 的端点：一律需要登录 ----
 	//
@@ -601,6 +610,23 @@ func registerRoutes(
 	// 问题列表已接上真实查询：按 canSeeOwner 过滤团队全集，未解决的排前面。
 	fuego.Get(s, "/api/problems", h.Problem.List,
 		slices.Concat(doc("listProblems", "问题列表", "problem"), secured)...,
+	)
+	// 问题写端点（契约 6g.1）：PATCH 空体 400「至少需要修改一个字段」；非本人 404。
+	fuego.Post(s, "/api/problems", h.Problem.Create,
+		slices.Concat(doc("createProblem", "新建问题", "problem"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusForbidden))...,
+	)
+	fuego.Patch(s, "/api/problems/{id}", h.Problem.Update,
+		slices.Concat(doc("updateProblem", "编辑问题", "problem"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Patch(s, "/api/problems/{id}/status", h.Problem.UpdateStatus,
+		slices.Concat(doc("updateProblemStatus", "变更问题状态", "problem"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Delete(s, "/api/problems/{id}", h.Problem.Delete,
+		slices.Concat(doc("deleteProblem", "删除问题", "problem"),
+			secured, errorResponses(http.StatusNotFound))...,
 	)
 	// 提成模块的三条查询端点已接上真实数据（见 handler/commission.go），
 	// 因此挂在 commission 标签下，而不再走兼容层。

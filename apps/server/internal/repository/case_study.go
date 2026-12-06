@@ -2,17 +2,28 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"gorm.io/gorm"
 
 	"example.com/app/internal/model"
+	"example.com/app/internal/pkg/errs"
 )
 
-// CaseStudyRepository 是案例读模型的数据访问接口（仅服务 GET /api/case-studies）。
+// CaseStudyRepository 是案例的数据访问接口（GET /api/case-studies + 写端点，契约 6g.2）。
 type CaseStudyRepository interface {
 	// ListByTeam 取某团队的全部案例，顺序对齐 Node loadCaseStudies。
 	ListByTeam(ctx context.Context, teamID string) ([]model.CaseStudy, error)
+
+	// GetByID 按 id 取一条；不存在返回 gorm.ErrRecordNotFound 包装。
+	GetByID(ctx context.Context, id string) (*model.CaseStudy, error)
+
+	// Create 插入一条案例。
+	Create(ctx context.Context, c *model.CaseStudy) error
+
+	// Update 整行覆盖更新。
+	Update(ctx context.Context, c *model.CaseStudy) error
 }
 
 type caseStudyRepository struct {
@@ -38,4 +49,32 @@ func (r *caseStudyRepository) ListByTeam(ctx context.Context, teamID string) ([]
 		return nil, fmt.Errorf("查询团队 %s 的案例: %w", teamID, err)
 	}
 	return list, nil
+}
+
+// GetByID 按 id 取一条案例。
+func (r *caseStudyRepository) GetByID(ctx context.Context, id string) (*model.CaseStudy, error) {
+	var c model.CaseStudy
+	if err := r.conn(ctx).Where("id = ?", id).First(&c).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errs.ErrNotFound
+		}
+		return nil, err
+	}
+	return &c, nil
+}
+
+// Create 插入一条案例。
+func (r *caseStudyRepository) Create(ctx context.Context, c *model.CaseStudy) error {
+	if err := r.conn(ctx).Create(c).Error; err != nil {
+		return fmt.Errorf("插入案例: %w", err)
+	}
+	return nil
+}
+
+// Update 整行覆盖更新。
+func (r *caseStudyRepository) Update(ctx context.Context, c *model.CaseStudy) error {
+	if err := r.conn(ctx).Save(c).Error; err != nil {
+		return fmt.Errorf("更新案例: %w", err)
+	}
+	return nil
 }

@@ -16,6 +16,18 @@ import (
 // 团队全集上按 canSeeOwner 过滤。平台身份看不到任何公司业务数据。
 type ProblemService interface {
 	List(ctx context.Context, actor *ctxs.Principal) ([]dto.ProblemResponse, error)
+
+	// Create 新建问题（契约 6g.1）。
+	Create(ctx context.Context, actor *ctxs.Principal, req dto.ProblemCreateRequest) (*dto.ProblemCreateResponse, error)
+
+	// Update 编辑问题（契约 6g.1）。
+	Update(ctx context.Context, actor *ctxs.Principal, id string, req dto.ProblemUpdateRequest) (*dto.ProblemUpdateResponse, error)
+
+	// UpdateStatus 专用状态端点（契约 6g.1）。
+	UpdateStatus(ctx context.Context, actor *ctxs.Principal, id string, req dto.ProblemStatusRequest) (*dto.ProblemUpdateResponse, error)
+
+	// Delete 删除问题（契约 6g.1）。
+	Delete(ctx context.Context, actor *ctxs.Principal, id string) (*dto.ProblemDeleteResponse, error)
 }
 
 type problemService struct {
@@ -65,6 +77,8 @@ func problemToResponse(p *model.Problem) dto.ProblemResponse {
 		Solution:        p.Solution,
 		NextAction:      p.NextAction,
 		DueAt:           derefString(p.DueAt),
+		OwnerID:         p.OwnerID,
+		TeamID:          p.TeamID,
 		CreatedAt:       formatOptionalTime(p.CreatedAt),
 		// Node：Date → toISOString，否则 `|| ""`；无值即空串。
 		ResolvedAt: formatOptionalTimeOrEmpty(p.ResolvedAt),

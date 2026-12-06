@@ -31,3 +31,33 @@ func (h *CaseStudyHandler) List(c fuego.ContextNoBody) (dto.CaseStudyListRespons
 	}
 	return dto.CaseStudyListResponse{CaseStudies: list}, nil
 }
+
+// Create 处理 POST /api/case-studies。
+func (h *CaseStudyHandler) Create(c fuego.ContextWithBody[dto.CaseStudyCreateRequest]) (dto.CaseStudyCreateResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.CaseStudyCreateResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.CaseStudyCreateResponse{}, err
+	}
+	result, err := h.caseStudies.Create(c.Request().Context(), actor, body)
+	if err != nil {
+		return dto.CaseStudyCreateResponse{}, err
+	}
+	return *result, nil
+}
+
+// Publish 处理 PATCH /api/case-studies/{id}/publish。
+func (h *CaseStudyHandler) Publish(c fuego.ContextNoBody) (dto.CaseStudyPublishResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.CaseStudyPublishResponse{}, errs.ErrUnauthorized
+	}
+	result, err := h.caseStudies.Publish(c.Request().Context(), actor, c.PathParam("id"))
+	if err != nil {
+		return dto.CaseStudyPublishResponse{}, err
+	}
+	return *result, nil
+}

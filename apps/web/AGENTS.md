@@ -241,6 +241,10 @@
   `sharedBy`/`shareReason`/`sharedFromTeamId`/`adoptedFromPeerId`/`sharedAt` 恒为字符串（无值为 `""`）；
   其余可空列（`country`/`industry`/`contact`…、竞争对手与案例除 `company`/`title` 外的字符串列）无值为 `null`；
   时间有值为 ISO 字符串、无值为 `null`。库列改名：`result_text → result`、`reusable_points → reusablePoints`。
+  案例写端点已接（契约 6g.2，响应里的 `caseStudy` 同 `CaseStudy` 形状）：
+  `POST /api/case-studies`（`title` 必填，`status ∈ draft/published` 缺省 draft，其余文本列
+  缺省 null）与 `PATCH /api/case-studies/{id}/publish`（幂等，`updatedAt` 恒刷新）。
+  不可见或不存在一律 404「成功案例不存在」。
 - 单证三端点已接真实数据（后端表沿用迁移前的 Node 库，只读）：
   `GET /api/trade-documents`（可选 `?orderId=`）响应 `{ documents: TradeDocument[] }`，可见性按
   `canSeeOwner`；不带 `orderId` 取按 `updatedAt` 倒序的最近 9 条、带 `orderId` 取该订单最近 100 条。
@@ -263,6 +267,12 @@
   `nextAction` 无值为 `null`；`dueAt` 是字符串（可为自然语言）；`createdAt` 无值为 `null`；
   `resolvedAt` **恒为字符串**（未解决为 `""`）。库列改名：`related_customer → relatedCustomer`、
   `root_cause → rootCause`、`next_action → nextAction`、`due_at → dueAt`。
+  写端点已接（契约 6g.1，响应里的 `problem` 同 `ProblemItem` 形状）：`POST /api/problems`
+  （`title` 必填，`category` 缺省「其它」，`severity ∈ high/medium/low` 缺省 medium，
+  `status ∈ open/solving/resolved` 缺省 open）；`PATCH /api/problems/{id}`（全可选但**至少改一个
+  字段**，空 body 400「至少需要修改一个字段」）；`PATCH /api/problems/{id}/status`（body
+  `{status}` 必填）；`DELETE /api/problems/{id}`（`{ok, id}`）。状态离开 resolved 时
+  `resolvedAt` 会被清空。不可见或不存在一律 404。
 - 产品列表已接真实数据：`GET /api/tools/products` 响应 `{ products: Product[], categories: string[] }`，
   对应 `src/modules/models.ts` 的 `Product`。可见性由服务端按 `canSeeOwner` 决定，服务端已按
   `updatedAt` 倒序排好。序列化：字符串列空值 `""`；`unit`/`currency` 缺省 `pcs`/`USD`；`price`

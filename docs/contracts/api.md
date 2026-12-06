@@ -621,6 +621,44 @@ manual/top/bottom（缺省 manual）。可见集按 ids 逐个找，任一缺失
   种子逻辑（缺 execution 段时补种子模板），Go 未实现，属初始化数据而非契约行为。
 - 响应字段 `ownerId`/`teamId` 随写端点返回（列表正本仍见 6f 节字段表）。
 
+## 6g.1 问题写端点（已接真实写入）
+
+| 端点 | 语义 |
+|---|---|
+| `POST /api/problems` | 新建，返回 `{problem}` |
+| `PATCH /api/problems/{id}` | 编辑，返回 `{problem}` |
+| `PATCH /api/problems/{id}/status` | 专用状态端点，返回 `{problem}` |
+| `DELETE /api/problems/{id}` | 物理删除，返回 `{ok, id}` |
+
+约定（对齐 Node routes/workspace.ts:997-1076）：
+
+- **创建入参**：`title` 必填；`category` 缺省「其它」（min 1）；`severity ∈ high/medium/low`
+  缺省 `medium`；`status ∈ open/solving/resolved` 缺省 `open`；
+  `relatedCustomer/rootCause/solution/nextAction/dueAt` 缺省 `""`（响应里为 null/空串，
+  同 6g 节不兜底口径）。创建即 resolved 时 `resolvedAt=now`。`id` 形如 `p_<UnixMilli>`。
+- **编辑入参**：全可选但**至少改一个字段**（空 body 400「至少需要修改一个字段」）；
+  `status` 变更时维护 `resolvedAt`（→resolved 保留已有否则记 now；离开 resolved 清空）。
+- **专用状态端点**：`status` 必填且枚举合法，404 文案是「问题不存在」（其余端点
+  「问题不存在或无权访问」）；`resolvedAt` 维护同上。
+- **可见性**：业务数据 `canSeeOwner`（本人或同团队可看），查不到或不可见一律 404。
+- 错误码：校验 400 / 不可见与不存在 404 / 未登录 401。
+
+## 6g.2 案例写端点（已接真实写入）
+
+| 端点 | 语义 |
+|---|---|
+| `POST /api/case-studies` | 新建，返回 `{caseStudy}` |
+| `PATCH /api/case-studies/{id}/publish` | 发布，返回 `{caseStudy}` |
+
+约定（对齐 Node routes/workspace.ts:1575-1612）：
+
+- **创建入参**：`title` 必填；`customer/country/product/industry/result/story/reusablePoints`
+  缺省 `""`（响应 null，同 6g 节）；`status ∈ draft/published` 缺省 `draft`。
+  `id` 形如 `cs_<UnixMilli>`，`updatedAt=now`。
+- **发布**：`status=published`、`updatedAt=now`，幂等可重复调用；非本人或不存在
+  一律 404「成功案例不存在」。
+- 可见性同 6g.1（`canSeeOwner`）。错误码：校验 400 / 404 / 未登录 401。
+
 ## 6h. 提醒列表（已接真实查询）
 
 `GET /api/reminders`
@@ -1154,6 +1192,10 @@ manual/top/bottom（缺省 manual）。可见集按 ids 逐个找，任一缺失
 | 计划任务写端点实现 | `apps/server/internal/handler/plan_task.go`、`service/plan_task.go`、`service/plan_task_write.go`（resolvePlanTaskRefs/validatePlanTaskRefs）、`repository/plan_task.go`、`dto/plan_task.go`、`server/plan_task_write_test.go` |
 | 计划模板列表实现 | `apps/server/internal/handler/plan_template.go`、`service/plan_template.go`、`repository/plan_template.go`、`model/plan_template.go` |
 | 计划模板写端点实现 | `apps/server/internal/handler/plan_template.go`、`service/plan_template.go`、`service/plan_template_write.go`、`repository/plan_template.go`、`dto/plan_template.go`、`server/plan_task_write_test.go` |
+| 问题列表实现 | `apps/server/internal/handler/problem.go`、`service/problem.go`、`repository/problem.go`、`model/problem.go` |
+| 问题写端点实现 | `apps/server/internal/handler/problem.go`、`service/problem.go`、`service/problem_write.go`、`repository/problem.go`、`dto/problem.go`、`server/problem_write_test.go` |
+| 案例列表实现 | `apps/server/internal/handler/case_study.go`、`service/case_study.go`、`repository/case_study.go`、`model/case_study.go` |
+| 案例写端点实现 | `apps/server/internal/handler/case_study.go`、`service/case_study.go`、`service/case_study_write.go`、`repository/case_study.go`、`dto/case_study.go`、`server/problem_write_test.go` |
 | 同行池 / 竞争对手 / 案例实现 | `apps/server/internal/handler/{peer,competitor,case_study}.go`、`service/{peer,competitor,case_study}.go`、`repository/{peer,competitor,case_study}.go`、`model/{peer,competitor,case_study}.go` |
 | 提成实现 | `apps/server/internal/handler/commission.go`、`service/commission.go`、`repository/commission.go`、`model/commission.go`、`dto/commission.go` |
 | 考试列表实现 | `apps/server/internal/handler/exam.go`、`service/exam.go`、`repository/exam.go`、`model/exam.go`、`dto/exam.go` |

@@ -317,6 +317,19 @@ competitors `threat_level='high'` 优先；case-studies `status='published'` 优
 `next_action → nextAction`、`due_at → dueAt`。入口 `handler/problem.go` → `service/problem.go` →
 `repository/problem.go`，模型 `model/problem.go`、响应 `dto/problem.go`。
 
+**问题写端点已接真实写入**（4 条）：`POST /api/problems`、`PATCH /api/problems/{id}`、
+`PATCH /api/problems/{id}/status`、`DELETE /api/problems/{id}`（实现 `service/problem_write.go`）。
+创建时 `title` 必填、`category` 缺省「其它」、`severity ∈ high/medium/low` 缺省 medium、
+`status ∈ open/solving/resolved` 缺省 open、创建即 resolved 记 `resolvedAt`，`id` 形如 `p_<UnixMilli>`；
+编辑**至少改一个字段**（空 body 400「至少需要修改一个字段」），status 变更维护
+`resolvedAt`（→resolved 保留已有否则记 now，离开清空）；专用 status 端点 404 文案是
+「问题不存在」（其余「问题不存在或无权访问」）。可见性 `canSeeOwner`，不可见一律 404。
+
+**案例写端点已接真实写入**（2 条）：`POST /api/case-studies`、`PATCH /api/case-studies/{id}/publish`
+（实现 `service/case_study_write.go`）。创建 `title` 必填、`status ∈ draft/published` 缺省 draft、
+其余文本列缺省 ""（响应 null），`id` 形如 `cs_<UnixMilli>`；发布幂等，`updatedAt` 恒刷新；
+非本人或不存在一律 404「成功案例不存在」。
+
 **产品列表也已接真实查询**：`GET /api/tools/products` → `{products:[...], categories:[...]}`。
 产品按 `canSeeOwner` 过滤、`updated_at DESC`；字符串空值 `""`，`unit`/`currency` 缺省
 `pcs`/`USD`，`price` 恒数字；`netWeight` 等重量/尺寸/装箱数为 `number|undefined`（未填**键缺失**，

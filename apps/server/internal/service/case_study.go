@@ -16,6 +16,12 @@ import (
 // 团队全集上按 canSeeOwner 过滤。平台身份看不到任何公司业务数据。
 type CaseStudyService interface {
 	List(ctx context.Context, actor *ctxs.Principal) ([]dto.CaseStudyResponse, error)
+
+	// Create 新建案例（契约 6g.2）。
+	Create(ctx context.Context, actor *ctxs.Principal, req dto.CaseStudyCreateRequest) (*dto.CaseStudyCreateResponse, error)
+
+	// Publish 发布案例（契约 6g.2）。
+	Publish(ctx context.Context, actor *ctxs.Principal, id string) (*dto.CaseStudyPublishResponse, error)
 }
 
 type caseStudyService struct {
