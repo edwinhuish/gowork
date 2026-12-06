@@ -1386,6 +1386,35 @@ validUntil 额外接受无时区 ISO 串按 UTC 解释；写端点沿用角色�
 **实现入口**：`apps/server/internal/service/iam_grants.go`（求值正本 + 业务）、
 `handler/iam_mgmt.go`、`repository/iam_mgmt.go`、`server/iam_grants_test.go`。
 
+## 6v. 审批流（已接真实写入）
+
+18 条端点，前缀 `/api/v1`，全部需登录。可见性约定：workflow 定义端点无 admin 门禁；
+实例详情可见性是「我发起的或我是审批人」（否则 404）；任务列表只看 assignee=我。
+成员身份由登录身份经 tenant_memberships 解析，缺失回 `403 {"message":"当前账号没有有效公司成员身份"}`。
+
+| 组 | 端点 | 响应形状 |
+|---|---|---|
+| workflows | `GET/POST /api/v1/approval-workflows`、`GET/PATCH /api/v1/approval-workflows/{id}`、`POST .../{id}/validate`、`POST .../{id}/publish`、`POST /api/v1/approval-workflows/resolve` | `{workflows}` / `{workflow}` / `{valid, issues, workflow}` / `{matched, workflow}` |
+| instances | `GET/POST /api/v1/approval-instances`、`GET /api/v1/approval-instances/{id}`、`POST .../{id}/withdraw`、`POST .../{id}/remind` | `{instances}` / `{instance, tasks, actions}` / `{ok}` |
+| tasks | `GET /api/v1/approval-tasks`、`POST /api/v1/approval-tasks/{id}/approve`、`/reject`、`/transfer`、`/add-approver`、`/comment` | `{tasks}` / `{instance, tasks, actions}`（approve/reject/withdraw）/ `{ok}` |
+
+状态机显式建模在 `service/approval.go`：草稿→（校验 `{valid,issues}`）→发布→发起→
+`running → approved/rejected/withdrawn`，终态不可流转；single/any 策略通过后取消同节点其余任务；
+approved 落 outbox 事件。关键失败文案（逐字对拍 Node）：任务状态已变化 409「审批任务状态已变化，
+请刷新后重试」、乐观锁 409「审批任务已被更新，请刷新后重试」、节点无审批人 400「节点“X”未解析到
+有效审批人」、重复发起 409「相同审批申请已提交，请勿重复创建」、重复操作 409「该操作已提交，请勿
+重复点击」、终态撤回 400「当前审批不可撤回」、终态催办 409「审批已结束，无需催办」、
+重复发布 409、无草稿版本 400「当前没有待发布的草稿版本」。
+
+与 Node 的登记差异：① workflow 管理端点不套 admin 门禁（Node 亦无）；② `permission_holder`
+审批人策略退化为全部 active 成员（Go 无成员→权限码反查）；③ nodes/edges 持久化为版本
+`snapshot_json` + `approval_nodes` 节点副本；④ id 为 `prefix_`+24 位短 id；⑤ 乐观锁 `version`
+显式传入且不匹配才冲突（兼容不传）。
+
+**实现入口**：`apps/server/internal/service/approval.go`（状态机）、`service/approval_graph.go`
+（图规范化/校验/条件求值）、`repository/approval.go`、`handler/approval.go`、
+`model/approval.go`、`dto/approval.go`、`server/approval_test.go`。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -1465,6 +1494,7 @@ validUntil 额外接受无时区 ISO 串按 UTC 解释；写端点沿用角色�
 | 成员与组织端点实现 | `apps/server/internal/handler/iam_mgmt.go`、`service/iam_mgmt.go`、`repository/iam_mgmt.go`、`model/iam_mgmt.go`、`dto/iam_mgmt.go`、`server/iam_mgmt_test.go` |
 | 角色与权限端点实现 | 同上文件（C2 追加）+ `service/iam_catalog.go`、`server/iam_roles_test.go` |
 | 临时授权与审计实现 | 同上文件（C3 追加）+ `service/iam_grants.go`（求值正本）、`server/iam_grants_test.go` |
+| 审批流实现 | `apps/server/internal/service/approval.go`、`service/approval_graph.go`、`repository/approval.go`、`handler/approval.go`、`model/approval.go`、`dto/approval.go`、`server/approval_test.go` |
 
 前端消费点（只读参考，不修改）：`apps/web/src/modules/ui.ts`（`api()`）、
 `apps/web/src/modules/dashboard.ts`（`refreshAll`）、`apps/web/src/modules/auth.ts`、

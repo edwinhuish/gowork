@@ -121,6 +121,13 @@ var models = []any{
 	&model.AuthorizationAuditEvent{},
 	&model.PlatformOperator{},
 	&model.ApprovalTask{},
+	// 审批域（TODO C4）：流程定义/版本/节点、实例、任务、动作留痕与出站事件。
+	&model.ApprovalWorkflowDefinition{},
+	&model.ApprovalWorkflowVersion{},
+	&model.ApprovalNode{},
+	&model.ApprovalInstance{},
+	&model.ApprovalAction{},
+	&model.ApprovalOutboxEvent{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -294,6 +301,11 @@ func New(cfg *config.Config, version string) (*App, error) {
 	iamMgmtSvc := service.NewIamMgmtService(iamMgmtRepo, txs, authSvc)
 	iamMgmtHandler := handler.NewIamMgmtHandler(iamMgmtSvc)
 
+	// 审批域（TODO C4）：流程/实例/任务读写，与 IAM 共用 txs。
+	approvalRepo := repository.NewApprovalRepository(db)
+	approvalSvc := service.NewApprovalService(approvalRepo, txs)
+	approvalHandler := handler.NewApprovalHandler(approvalSvc)
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数与幂等重放缓存：登录接口按 IP 分桶、
 	// 带幂等键的写请求按用户隔离，计数与会话共享同一套存储，
@@ -329,6 +341,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		WebsiteOpportunity: handler.NewWebsiteOpportunityHandler(websiteOpportunitySvc),
 		Order:              handler.NewOrderHandler(orderSvc),
 		IamMgmt:            iamMgmtHandler,
+		Approval:           approvalHandler,
 	}, version)
 
 	app := &App{

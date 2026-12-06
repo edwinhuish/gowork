@@ -43,13 +43,15 @@ type OrganizationMembership struct {
 	ID string `gorm:"column:id;primaryKey" json:"id"`
 	// 唯一索引对齐 Node 的 uk(tenant_id, membership_id, org_unit_id, relation_type)，
 	// upsert 语义靠它支撑。
-	TenantID     string     `gorm:"column:tenant_id;uniqueIndex:uk_org_membership;index" json:"tenantId"`
-	MembershipID string     `gorm:"column:membership_id;uniqueIndex:uk_org_membership;index" json:"membershipId"`
-	OrgUnitID    string     `gorm:"column:org_unit_id;uniqueIndex:uk_org_membership;index" json:"orgUnitId"`
-	RelationType string     `gorm:"column:relation_type;uniqueIndex:uk_org_membership" json:"relationType"`
-	ValidFrom    time.Time  `gorm:"column:valid_from" json:"validFrom"`
-	ValidUntil   *time.Time `gorm:"column:valid_until" json:"validUntil"`
-	CreatedAt    time.Time  `gorm:"column:created_at" json:"createdAt"`
+	TenantID     string `gorm:"column:tenant_id;uniqueIndex:uk_org_membership;index" json:"tenantId"`
+	MembershipID string `gorm:"column:membership_id;uniqueIndex:uk_org_membership;index" json:"membershipId"`
+	OrgUnitID    string `gorm:"column:org_unit_id;uniqueIndex:uk_org_membership;index" json:"orgUnitId"`
+	RelationType string `gorm:"column:relation_type;uniqueIndex:uk_org_membership" json:"relationType"`
+	// IsLeader：该成员是否是组织节点的负责人（审批人解析 requester_manager 用）。
+	IsLeader   bool       `gorm:"column:is_leader" json:"isLeader"`
+	ValidFrom  time.Time  `gorm:"column:valid_from" json:"validFrom"`
+	ValidUntil *time.Time `gorm:"column:valid_until" json:"validUntil"`
+	CreatedAt  time.Time  `gorm:"column:created_at" json:"createdAt"`
 }
 
 func (OrganizationMembership) TableName() string { return "organization_memberships" }
@@ -189,17 +191,7 @@ type PlatformOperator struct {
 
 func (PlatformOperator) TableName() string { return "platform_operators" }
 
-// ApprovalTask 映射 approval_tasks 表：审批任务。
-// 成员删除前要检查待处理任务数。
-type ApprovalTask struct {
-	ID        string    `gorm:"column:id;primaryKey" json:"id"`
-	TenantID  string    `gorm:"column:tenant_id;index" json:"tenantId"`
-	Assignee  string    `gorm:"column:assignee_id;index" json:"assigneeId"`
-	Status    string    `gorm:"column:status" json:"status"`
-	CreatedAt time.Time `gorm:"column:created_at" json:"createdAt"`
-}
-
-func (ApprovalTask) TableName() string { return "approval_tasks" }
+// ApprovalTask 已随 TODO C4 移到 approval.go，按 Node 正本扩成全列模型。
 
 // OrganizationUnit 映射 organization_units 表：组织树节点。
 // root 节点 parent_id 为空串，path 形如 /<id>/（根）或 <父path><id>/。

@@ -428,11 +428,21 @@
   （event 含 `actorIdentityId`/`actionCode`/`impactSummary`/`resultStatus` 等）；
   `POST /api/v1/access/evaluate-preview` → `{data: {allowed, permissionCode, requestedScope,
   matchedScopes, tenantId, reason}}`，预览与真实求值同一函数。
+- 审批流（已接真实读写，18 条端点前缀 `/api/v1`）。`approval-workflows` 组：
+  `GET/POST /api/v1/approval-workflows`、`GET/PATCH /api/v1/approval-workflows/{id}`、
+  `POST .../{id}/validate`（`{valid, issues, workflow}`）、`POST .../{id}/publish`、
+  `POST /api/v1/approval-workflows/resolve`（`{matched, workflow}`）。`approval-instances` 组：
+  `GET/POST /api/v1/approval-instances`、`GET /api/v1/approval-instances/{id}`（可见性：
+  我发起的或我是审批人，否则 404）、`POST .../{id}/withdraw`（终态 400「当前审批不可撤回」）、
+  `POST .../{id}/remind`（终态 409「审批已结束，无需催办」）。`approval-tasks` 组：
+  `GET /api/v1/approval-tasks`（只看 assignee=我）、`POST /api/v1/approval-tasks/{id}/approve`
+  与 `/reject`（回 `{instance, tasks, actions}`；任务状态已变化 409「审批任务状态已变化，
+  请刷新后重试」）、`/transfer`、`/add-approver`、`/comment`（回 `{ok}`）。
+  无有效成员身份 403「当前账号没有有效公司成员身份」。
 - 账号目录：`GET /api/accounts` 返回 `{ accounts: user[] }`；当前账号资料是 `GET /api/profile`
   返回 `{ user }`（比 `me` 多账号状态字段）。
 - 未实现端点（访问对应页面才会调用，不属于首屏）：`/api/accounts/*` 写操作、
-  `/api/profile/*`（改密 / 主题 / 邮箱绑定）、`/api/v1/approval-*` 等
-  （审批，见 `docs/TODO.md` C4）、
+  `/api/profile/*`（改密 / 主题 / 邮箱绑定）、
   `/api/platform/v1/*`（平台运营台）。后端当前对这些返回 404，页面按自身错误提示兜底；
   它们属于后续逐模块补齐的范围。
 

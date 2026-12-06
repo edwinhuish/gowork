@@ -264,7 +264,7 @@ func (r *iamMgmtRepository) CountPlatformOperator(ctx context.Context, userID st
 func (r *iamMgmtRepository) CountPendingApprovals(ctx context.Context, tenantID, membershipID string) (int64, error) {
 	var n int64
 	err := r.conn(ctx).Model(&model.ApprovalTask{}).
-		Where("tenant_id = ? AND assignee_id = ? AND status = ?", tenantID, membershipID, "pending").
+		Where("tenant_id = ? AND assignee_membership_id = ? AND status = ?", tenantID, membershipID, "pending").
 		Count(&n).Error
 	if isMissingTable(err) {
 		return 0, nil

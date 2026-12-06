@@ -59,6 +59,7 @@ type Handlers struct {
 	WebsiteOpportunity *handler.WebsiteOpportunityHandler
 	Order              *handler.OrderHandler
 	IamMgmt            *handler.IamMgmtHandler
+	Approval           *handler.ApprovalHandler
 }
 
 const (
@@ -356,6 +357,68 @@ func registerRoutes(
 	)
 	fuego.Post(s, "/api/v1/access/evaluate-preview", h.IamMgmt.EvaluatePreview,
 		slices.Concat(doc("evaluateAccessPreview", "权限求值预览", "iam"), secured)...,
+	)
+
+	// ---- 审批域（TODO C4）----
+	// 全部端点挂 secured（鉴权 + 幂等）；可见性是「我的任务 / 我发起的」，
+	// 不套 admin 门禁。写端点声明 400 / 403 / 404 / 409。
+	approvalWrite := slices.Concat(
+		secured,
+		errorResponses(http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict),
+	)
+	fuego.Get(s, "/api/v1/approval-workflows", h.Approval.WorkflowList,
+		slices.Concat(doc("listApprovalWorkflows", "审批流程列表", "approval"), secured, iamWrite)...,
+	)
+	fuego.Post(s, "/api/v1/approval-workflows/resolve", h.Approval.WorkflowResolve,
+		slices.Concat(doc("resolveApprovalWorkflow", "按业务类型解析审批流程", "approval"), secured)...,
+	)
+	fuego.Post(s, "/api/v1/approval-workflows", h.Approval.WorkflowCreate,
+		slices.Concat(doc("createApprovalWorkflow", "创建审批流程草稿", "approval"), approvalWrite)...,
+	)
+	fuego.Get(s, "/api/v1/approval-workflows/{id}", h.Approval.WorkflowGet,
+		slices.Concat(doc("getApprovalWorkflow", "审批流程详情", "approval"), secured, iamWrite)...,
+	)
+	fuego.Patch(s, "/api/v1/approval-workflows/{id}", h.Approval.WorkflowUpdate,
+		slices.Concat(doc("updateApprovalWorkflow", "更新审批流程草稿", "approval"), approvalWrite)...,
+	)
+	fuego.Post(s, "/api/v1/approval-workflows/{id}/validate", h.Approval.WorkflowValidate,
+		slices.Concat(doc("validateApprovalWorkflow", "校验审批流程", "approval"), secured, iamWrite)...,
+	)
+	fuego.Post(s, "/api/v1/approval-workflows/{id}/publish", h.Approval.WorkflowPublish,
+		slices.Concat(doc("publishApprovalWorkflow", "发布审批流程", "approval"), approvalWrite)...,
+	)
+	fuego.Get(s, "/api/v1/approval-instances", h.Approval.InstanceList,
+		slices.Concat(doc("listApprovalInstances", "审批实例列表", "approval"), secured, iamWrite)...,
+	)
+	fuego.Post(s, "/api/v1/approval-instances", h.Approval.InstanceCreate,
+		slices.Concat(doc("createApprovalInstance", "发起审批", "approval"), approvalWrite)...,
+	)
+	fuego.Get(s, "/api/v1/approval-instances/{id}", h.Approval.InstanceGet,
+		slices.Concat(doc("getApprovalInstance", "审批实例详情", "approval"), secured, iamWrite)...,
+	)
+	fuego.Post(s, "/api/v1/approval-instances/{id}/withdraw", h.Approval.InstanceWithdraw,
+		slices.Concat(doc("withdrawApprovalInstance", "撤回审批", "approval"), approvalWrite)...,
+	)
+	fuego.Post(s, "/api/v1/approval-instances/{id}/remind", h.Approval.InstanceRemind,
+		slices.Concat(doc("remindApprovalInstance", "催办审批", "approval"), approvalWrite)...,
+	)
+	fuego.Get(s, "/api/v1/approval-tasks", h.Approval.TaskList,
+		slices.Concat(doc("listApprovalTasks", "我的审批任务", "approval"), secured, iamWrite)...,
+	)
+	fuego.Post(s, "/api/v1/approval-tasks/{id}/approve", h.Approval.TaskApprove,
+		slices.Concat(doc("approveApprovalTask", "同意审批任务", "approval"), approvalWrite)...,
+	)
+	fuego.Post(s, "/api/v1/approval-tasks/{id}/reject", h.Approval.TaskReject,
+		slices.Concat(doc("rejectApprovalTask", "拒绝审批任务", "approval"), approvalWrite)...,
+	)
+	fuego.Post(s, "/api/v1/approval-tasks/{id}/transfer", h.Approval.TaskTransfer,
+		slices.Concat(doc("transferApprovalTask", "转交审批任务", "approval"), approvalWrite)...,
+	)
+	fuego.Post(s, "/api/v1/approval-tasks/{id}/add-approver", h.Approval.TaskAddApprover,
+		slices.Concat(doc("addApprovalApprover", "加签审批任务", "approval"), approvalWrite)...,
+	)
+	fuego.Post(s, "/api/v1/approval-tasks/{id}/comment", h.Approval.TaskComment,
+		slices.Concat(doc("commentApprovalTask", "评论审批任务", "approval"), approvalWrite)...,
 	)
 
 	// 客户列表已经接上真实查询：?scope=mine|public|team，非法值回 400。

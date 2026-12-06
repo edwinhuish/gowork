@@ -631,6 +631,21 @@ reason 必填、scopeMode 须在目录 scopeModes 内）、`DELETE /api/v1/membe
 登记差异：平台身份快照简化为 tenant 全范围；validUntil 额外接受无时区 ISO 串按 UTC 解释。
 测试 `server/iam_grants_test.go`。
 
+### 审批流（approval）
+
+18 条端点前缀 `/api/v1`（契约 6v 节），分三组：`approval-workflows`（列表/详情/草稿 PATCH/
+validate/publish/resolve）、`approval-instances`（列表/发起/详情/withdraw/remind）、
+`approval-tasks`（我的任务/approve/reject/transfer/add-approver/comment）。可见性：实例
+「我发起的或我是审批人」否则 404、任务只看 assignee=我、成员身份由 user_id 经
+tenant_memberships 解析（缺失 403「当前账号没有有效公司成员身份」）。**状态机显式建模在
+`service/approval.go`**：running→approved/rejected/withdrawn，终态不可流转；single/any
+通过后取消同节点任务；approved 落 outbox 事件。图规范化/校验/条件求值在
+`service/approval_graph.go`（issues 文案逐字对拍 Node）。模型 `model/approval.go`
+（7 张表，nodes/edges 存版本 snapshot_json + approval_nodes 节点副本）。
+登记差异：permission_holder 策略退化为全部 active 成员、id 24 位短 id、
+乐观锁 version 显式传入且不匹配才冲突。测试 `server/approval_test.go`
+（主链路/拒绝/撤回/转交/加签/评论/催办/越权/重复发起与发布）。
+
 ### 登录锁定、写端点幂等与兼容层
 
 - **登录失败锁定**：同一邮箱连续失败达到 5 次后，下一次尝试返回 `429`，期间不再比对密码；
