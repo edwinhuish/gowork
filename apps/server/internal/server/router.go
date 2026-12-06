@@ -58,6 +58,7 @@ type Handlers struct {
 	KnowledgeAsset     *handler.KnowledgeAssetHandler
 	WebsiteOpportunity *handler.WebsiteOpportunityHandler
 	Order              *handler.OrderHandler
+	IamMgmt            *handler.IamMgmtHandler
 }
 
 const (
@@ -286,6 +287,38 @@ func registerRoutes(
 
 	fuego.Get(s, "/api/iam/capabilities", h.Iam.Capabilities,
 		slices.Concat(doc("getIamCapabilities", "权限能力快照", "iam"), secured)...,
+	)
+
+	// ---- 成员与组织（TODO C1）----
+	// 8 条端点统一挂 iam 标签；mutation 额外声明 403 / 404 / 409。
+	iamWrite := slices.Concat(
+		errorResponses(http.StatusForbidden, http.StatusNotFound, http.StatusConflict),
+	)
+	iamMutation := slices.Concat(secured, iamWrite)
+
+	fuego.Get(s, "/api/v1/members", h.IamMgmt.MemberOverview,
+		slices.Concat(doc("listMembers", "成员总览", "iam"), secured, iamWrite)...,
+	)
+	fuego.Post(s, "/api/v1/members", h.IamMgmt.MemberCreate,
+		slices.Concat(doc("createMember", "新增成员", "iam"), iamMutation)...,
+	)
+	fuego.Patch(s, "/api/v1/members/{id}", h.IamMgmt.MemberUpdate,
+		slices.Concat(doc("updateMember", "更新成员", "iam"), iamMutation)...,
+	)
+	fuego.Delete(s, "/api/v1/members/{id}", h.IamMgmt.MemberDelete,
+		slices.Concat(doc("deleteMember", "删除成员", "iam"), iamMutation)...,
+	)
+	fuego.Put(s, "/api/v1/members/{id}/organization-memberships", h.IamMgmt.MemberAssignOrg,
+		slices.Concat(doc("assignMemberOrg", "调整成员组织归属", "iam"), iamMutation)...,
+	)
+	fuego.Get(s, "/api/v1/organization-units", h.IamMgmt.OrgList,
+		slices.Concat(doc("listOrganizationUnits", "组织节点列表", "iam"), secured, iamWrite)...,
+	)
+	fuego.Post(s, "/api/v1/organization-units", h.IamMgmt.OrgCreate,
+		slices.Concat(doc("createOrganizationUnit", "新增组织节点", "iam"), iamMutation)...,
+	)
+	fuego.Patch(s, "/api/v1/organization-units/{id}", h.IamMgmt.OrgUpdate,
+		slices.Concat(doc("updateOrganizationUnit", "更新组织节点", "iam"), iamMutation)...,
 	)
 
 	// 客户列表已经接上真实查询：?scope=mine|public|team，非法值回 400。

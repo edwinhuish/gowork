@@ -395,10 +395,26 @@
 - `GET /api/prospect-list/assignees` 已接真实数据：返回 `{ assignees: ProspectAssignee[] }`，
   每行只有 `id`/`name`/`role`/`teamId` 四个字符串字段（camelCase，恒存在）。只含本团队在职账号；
   当前身份无 `lead.assign` 权限时返回 `{ assignees: [] }`（200），前端据此隐藏分配入口。
+- 成员与组织（IAM 管理端点，已接真实读写；前端「访问控制」页依赖）。这是**唯一**前缀带
+  版本段的域：`/api/v1/...`，仅 `admin`/`super_admin` 可访问（其余 403
+  「权限管理仅管理员和超级管理员可访问」）。读端点：`GET /api/v1/members?tenantId=` →
+  `{data: Member[], metrics}`（Member 含 `membershipId`/`roleCode`/`organizationUnitName`/
+  `secondaryOrganizationUnitIds`/`temporaryGrants` 等，`organizationUnitName` 未挂组织为
+  「未分配组织」）、`GET /api/v1/organization-units?tenantId=` → `{data: OrgUnit[]}`
+  （含 `memberCount`）。写端点统一成功响应 `{ok, data, auditId, authorizationRevision, requestId}`：
+  `POST /api/v1/members`（`name/email/password(min8)/roleId` 必填；邮箱重复 409
+  「邮箱已被使用」）、`PATCH /api/v1/members/{id}`（`status` ∈ active/suspended、
+  `organizationUnitId`）、`DELETE /api/v1/members/{id}`（body `confirmName` 必须与成员姓名一致，
+  否则 400；有业务引用时转 `identity-retained` 而非物理删除）、
+  `POST /api/v1/organization-units`（层级最多 8 层）、`PATCH /api/v1/organization-units/{id}`
+  （停用被占用 409）、`PUT /api/v1/members/{id}/organization-memberships`
+  （`organizationUnitId` + `secondaryOrganizationUnitIds` 最多 20 个）。
+  写方法同样支持 `Idempotency-Key` 幂等重放。
 - 账号目录：`GET /api/accounts` 返回 `{ accounts: user[] }`；当前账号资料是 `GET /api/profile`
   返回 `{ user }`（比 `me` 多账号状态字段）。
 - 未实现端点（访问对应页面才会调用，不属于首屏）：`/api/accounts/*` 写操作、
-  `/api/profile/*`（改密 / 主题 / 邮箱绑定）、`/api/v1/*`（IAM 成员/角色/组织/审批）、
+  `/api/profile/*`（改密 / 主题 / 邮箱绑定）、`/api/v1/roles`、`/api/v1/approval-*` 与
+  `temporary-grants` 等（角色 / 审批 / 临时授权，见 `docs/TODO.md` C2–C4）、
   `/api/platform/v1/*`（平台运营台）。后端当前对这些返回 404，页面按自身错误提示兜底；
   它们属于后续逐模块补齐的范围。
 

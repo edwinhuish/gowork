@@ -1284,6 +1284,60 @@ shipped → delivered → completed`，各段（除 completed 外）均可转 `c
 `service/website_opportunity.go` → `repository/website_opportunity.go`；模型
 `model/website_opportunity.go`、DTO `dto/website_opportunity.go`。
 
+## 6s. 成员与组织（IAM 管理端点，已接真实写入）
+
+前端「访问控制」页整页依赖的 8 条端点，全部需登录且仅 `admin` / `super_admin`
+可访问（其余身份 `403 {"message":"权限管理仅管理员和超级管理员可访问"}`）。
+路径前缀是 `/api/v1/`（仅此域带版本段，与前端访问控制模块一致）；写方法支持
+`Idempotency-Key` 幂等重放（第 4.4 节）。
+
+`tenantId` 一律取登录身份的团队（`teamId`）；请求里传了其它值 → `404 {"message":"公司上下文不存在或不可访问"}`。
+
+### 读端点
+
+| 端点 | 响应形状 |
+|---|---|
+| `GET /api/v1/members?tenantId=` | `{data: Member[], metrics}` |
+| `GET /api/v1/organization-units?tenantId=` | `{data: OrgUnit[]}` |
+
+`Member` 字段（camelCase）：`id`（user_id）、`membershipId`、`name`、`email`、`avatar`、
+`status`（`active/disabled`）、`roleId`、`roleCode`、`roleName`、`employeeNo`、`title`、
+`organizationUnitId`（主组织，缺省 `"未分配组织"`）、`organizationUnitName`、
+`organizationUnitIds`、`secondaryOrganizationUnitIds`、`secondaryOrganizationUnitNames`、
+`roleIds`、`temporaryGrants[]`（`member_permission_grants` 中 status=active 且未过期的：
+`{id, permissionCode, scopeMode, validUntil, reason}`）。
+角色来自 `member_role_assignments`（第一条 active）+ `roles`；无绑定时回退 legacy 角色。
+
+`OrgUnit` 字段：`id`、`parentId`（根为空串）、`name`、`type`（`unit_type`）、
+`memberCount`（organization_memberships 有效关系去重成员数）、`status`、`code`。
+
+`metrics`：`{memberCount, activeMemberCount, roleCount, organizationUnitCount, unassignedMemberCount}`。
+
+### 写端点（mutation 通用响应）
+
+所有写端点成功返回
+`{ok: true, data, auditId, authorizationRevision, requestId}`；写事务内同步提升
+租户授权版本（`tenants.authz_revision+1`、`tenant_memberships.membership_auth_version+1`、
+`authorization_revisions`）并落一条 `authorization_audit_events` 审计事件。
+
+| 端点 | 语义 | 关键失败 |
+|---|---|---|
+| `POST /api/v1/members` | 创建成员（`name/email/password(min8)/roleId/reason` 必填校验 400；角色须 active 存在） | 邮箱全局重复 `409 {"message":"邮箱已被使用"}` |
+| `PATCH /api/v1/members/{id}` | 更新状态（`active/disabled`，同步 users.status 且 auth_version+1）与主组织（须 active 存在 400） | `404 {"message":"成员不存在或不属于当前公司"}` |
+| `DELETE /api/v1/members/{id}` | 删除成员；`confirmName`（请求体）必须与成员姓名一致 | 确认姓名不符 400「删除确认姓名不一致…」；删自己 400「不能删除当前登录账号」；平台运维账号 409；有 pending 审批任务 409；最后一个管理员 409；有业务引用/他租户身份时转 `identity-retained`（email 改写 `deleted+<id>@removed.invalid`），干净则物理删除并级联清 grants/assignments/org 关系/修订行 |
+| `POST /api/v1/organization-units` | 创建组织节点（`code` 缺省由 name 归一化；有 parentId 则 depth=父+1） | 层级超 8 层 400「组织层级最多 8 层」；父无效 400 |
+| `PATCH /api/v1/organization-units/{id}` | 改名 / 改父（重写自身与子树 path/depth，超 8 层 400）/ 改状态 | `404 {"message":"组织节点不存在"}`；公司根禁停用/移动 400；停用时有成员或 active 子节点 `409 {"message":"请先转移该组织的成员和下级组织，再停用该节点"}` |
+| `PUT /api/v1/members/{id}/organization-memberships` | 挂主组织 + 次组织（`secondaryOrganizationUnitIds` 去重、排除主组织、最多 20 个，须 active 存在） | 成员或主组织不属于当前公司 400「成员或组织节点不属于当前公司」 |
+
+**与 Node 的已知差异**（实现入口 `service/iam_mgmt.go`）：① 密码摘要用本服务 scrypt
+而非 bcrypt；② 权限门禁简化为角色判断（`admin/super_admin`），不做权限码逐条求值；
+③ id 前缀 + 32 位 hex（Node 40 位）；④ 审计 impact 摘要与 session/ip 源取值按本服务
+上下文生成。返回形状与错误文案保持一致。
+
+**实现入口**：`apps/server/internal/handler/iam_mgmt.go`、`service/iam_mgmt.go`、
+`repository/iam_mgmt.go`、`model/iam_mgmt.go`、`dto/iam_mgmt.go`、
+`server/iam_mgmt_test.go`。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
@@ -1360,6 +1414,7 @@ shipped → delivered → completed`，各段（除 completed 外）均可转 `c
 | cookie / CSRF / 令牌来源 | `apps/server/internal/server/middleware/auth.go`、`handler/auth.go` |
 | 用户形状 | `apps/server/internal/dto/user.go`、`service/user_mapper.go` |
 | IAM 快照 | `apps/server/internal/service/iam.go`、`repository/iam.go` |
+| 成员与组织端点实现 | `apps/server/internal/handler/iam_mgmt.go`、`service/iam_mgmt.go`、`repository/iam_mgmt.go`、`model/iam_mgmt.go`、`dto/iam_mgmt.go`、`server/iam_mgmt_test.go` |
 
 前端消费点（只读参考，不修改）：`apps/web/src/modules/ui.ts`（`api()`）、
 `apps/web/src/modules/dashboard.ts`（`refreshAll`）、`apps/web/src/modules/auth.ts`、

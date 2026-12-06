@@ -1,0 +1,128 @@
+package dto
+
+// 本文件是成员与组织端点（TODO C1）的对外形状。
+//
+// 字段名对齐 Node 参考实现 iam-management-service.ts 的返回体：
+// GET 端点回 {data, metrics?}，mutation 回 {ok, data, auditId, authorizationRevision, requestId}。
+// 这些端点带自己的信封（不是全局裸 JSON 那一套），是刻意保持与 Node 原形状一致。
+
+// ---- 公共信封 ----
+
+// IamMutationResponse 是成员与组织全部 mutation 的统一响应体。
+// Data 字段用 map 承载：各操作的 after 形状不同且前端只做展示消费。
+type IamMutationResponse struct {
+	OK                    bool           `json:"ok"`
+	Data                  map[string]any `json:"data"`
+	AuditID               string         `json:"auditId"`
+	AuthorizationRevision int            `json:"authorizationRevision"`
+	RequestID             string         `json:"requestId"`
+}
+
+// ---- 成员 ----
+
+// MemberOverviewItem 是 GET /api/v1/members 里 data 数组的元素。
+type MemberOverviewItem struct {
+	ID                             string   `json:"id"`
+	MembershipID                   string   `json:"membershipId"`
+	Name                           string   `json:"name"`
+	Email                          string   `json:"email"`
+	Avatar                         string   `json:"avatar"`
+	Status                         string   `json:"status"`
+	RoleID                         string   `json:"roleId"`
+	RoleCode                       string   `json:"roleCode"`
+	RoleName                       string   `json:"roleName"`
+	EmployeeNo                     string   `json:"employeeNo"`
+	Title                          string   `json:"title"`
+	OrganizationUnitID             string   `json:"organizationUnitId"`
+	OrganizationUnitName           string   `json:"organizationUnitName"`
+	OrganizationUnitIDs            []string `json:"organizationUnitIds"`
+	SecondaryOrganizationUnitIDs   []string `json:"secondaryOrganizationUnitIds"`
+	SecondaryOrganizationUnitNames []string `json:"secondaryOrganizationUnitNames"`
+	RoleIDs                        []string `json:"roleIds"`
+	TemporaryGrants                []any    `json:"temporaryGrants"`
+}
+
+// IamMemberMetrics 是 GET /api/v1/members 的 metrics。
+type IamMemberMetrics struct {
+	MemberCount           int `json:"memberCount"`
+	ActiveMemberCount     int `json:"activeMemberCount"`
+	RoleCount             int `json:"roleCount"`
+	OrganizationUnitCount int `json:"organizationUnitCount"`
+	UnassignedMemberCount int `json:"unassignedMemberCount"`
+}
+
+// IamMemberOverviewResponse 是 GET /api/v1/members 的响应体。
+type IamMemberOverviewResponse struct {
+	Data    []MemberOverviewItem `json:"data"`
+	Metrics IamMemberMetrics     `json:"metrics"`
+}
+
+// IamMemberCreateRequest 是 POST /api/v1/members 的入参。
+type IamMemberCreateRequest struct {
+	TenantID string `json:"tenantId" binding:"omitempty,max=64"`
+	Name     string `json:"name" binding:"required,max=120"`
+	Email    string `json:"email" binding:"required,email,max=160"`
+	// 密码与角色是否非空由 service 校验（文案要逐字对齐 Node，binding 只管格式）。
+	Password string `json:"password" binding:"max=128"`
+	RoleID   string `json:"roleId" binding:"max=64"`
+	Reason   string `json:"reason" binding:"omitempty,max=500"`
+}
+
+// IamMemberUpdateRequest 是 PATCH /api/v1/members/{id} 的入参：字段全部可选。
+type IamMemberUpdateRequest struct {
+	TenantID           *string `json:"tenantId" binding:"omitempty,max=64"`
+	Status             *string `json:"status" binding:"omitempty,oneof=active suspended"`
+	OrganizationUnitID *string `json:"organizationUnitId" binding:"omitempty,max=64"`
+	Reason             *string `json:"reason" binding:"omitempty,max=500"`
+}
+
+// IamMemberDeleteRequest 是 DELETE /api/v1/members/{id} 的入参。
+type IamMemberDeleteRequest struct {
+	TenantID    *string `json:"tenantId" binding:"omitempty,max=64"`
+	ConfirmName string  `json:"confirmName" binding:"required,max=120"`
+	Reason      *string `json:"reason" binding:"omitempty,max=500"`
+}
+
+// IamAssignOrgRequest 是 PUT /api/v1/members/{id}/organization-memberships 的入参。
+type IamAssignOrgRequest struct {
+	TenantID                     *string  `json:"tenantId" binding:"omitempty,max=64"`
+	OrganizationUnitID           string   `json:"organizationUnitId" binding:"required,max=64"`
+	SecondaryOrganizationUnitIDs []string `json:"secondaryOrganizationUnitIds" binding:"omitempty,max=20,dive,max=64"`
+	Reason                       *string  `json:"reason" binding:"omitempty,max=500"`
+}
+
+// ---- 组织 ----
+
+// OrgUnitItem 是 GET /api/v1/organization-units 里 data 数组的元素。
+type OrgUnitItem struct {
+	ID          string `json:"id"`
+	ParentID    string `json:"parentId"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	MemberCount int    `json:"memberCount"`
+	Status      string `json:"status"`
+	Code        string `json:"code"`
+}
+
+// IamOrgUnitListResponse 是 GET /api/v1/organization-units 的响应体。
+type IamOrgUnitListResponse struct {
+	Data []OrgUnitItem `json:"data"`
+}
+
+// IamOrgCreateRequest 是 POST /api/v1/organization-units 的入参。
+type IamOrgCreateRequest struct {
+	TenantID string  `json:"tenantId" binding:"omitempty,max=64"`
+	ParentID *string `json:"parentId" binding:"omitempty,max=64"`
+	Name     string  `json:"name" binding:"required,max=120"`
+	Code     *string `json:"code" binding:"omitempty,max=120"`
+	Reason   *string `json:"reason" binding:"omitempty,max=500"`
+}
+
+// IamOrgUpdateRequest 是 PATCH /api/v1/organization-units/{id} 的入参：字段全部可选。
+type IamOrgUpdateRequest struct {
+	TenantID *string `json:"tenantId" binding:"omitempty,max=64"`
+	Name     *string `json:"name" binding:"omitempty,max=120"`
+	ParentID *string `json:"parentId" binding:"omitempty,max=64"`
+	Status   *string `json:"status" binding:"omitempty,oneof=active disabled"`
+	Reason   *string `json:"reason" binding:"omitempty,max=500"`
+}

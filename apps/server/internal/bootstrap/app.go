@@ -106,6 +106,17 @@ var models = []any{
 	// 线索写端点（契约 6a 节）：跟进留痕与来源事件两张表。
 	&model.LeadActivity{},
 	&model.LeadSourceEvent{},
+	// 成员与组织域（TODO C1）：租户、成员身份、组织树、角色与授权审计。
+	&model.Tenant{},
+	&model.TenantMembership{},
+	&model.OrganizationUnit{},
+	&model.OrganizationMembership{},
+	&model.Role{},
+	&model.MemberRoleAssignment{},
+	&model.AuthorizationRevision{},
+	&model.AuthorizationAuditEvent{},
+	&model.PlatformOperator{},
+	&model.ApprovalTask{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -266,6 +277,11 @@ func New(cfg *config.Config, version string) (*App, error) {
 	websiteOpportunityRepo := repository.NewWebsiteOpportunityRepository(db)
 	websiteOpportunitySvc := service.NewWebsiteOpportunityService(websiteOpportunityRepo)
 
+	// 成员与组织（TODO C1）：成员/组织读写 + 授权版本 bump 与审计；密码摘要复用 authSvc。
+	iamMgmtRepo := repository.NewIamMgmtRepository(db)
+	iamMgmtSvc := service.NewIamMgmtService(iamMgmtRepo, txs, authSvc)
+	iamMgmtHandler := handler.NewIamMgmtHandler(iamMgmtSvc)
+
 	// ---- HTTP 层 ----
 	// 缓存同时交给 HTTP 层做限流计数与幂等重放缓存：登录接口按 IP 分桶、
 	// 带幂等键的写请求按用户隔离，计数与会话共享同一套存储，
@@ -300,6 +316,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		KnowledgeAsset:     handler.NewKnowledgeAssetHandler(knowledgeAssetSvc),
 		WebsiteOpportunity: handler.NewWebsiteOpportunityHandler(websiteOpportunitySvc),
 		Order:              handler.NewOrderHandler(orderSvc),
+		IamMgmt:            iamMgmtHandler,
 	}, version)
 
 	app := &App{

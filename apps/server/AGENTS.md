@@ -578,6 +578,30 @@ Node `publicAiConfig` 兜底（`protocol` 空回 `openai-compatible`、`temperat
 `operator_id` 只用于可见性、不出现在响应里，`created_at` 是字符串原样返回（Node 写的是「刚刚」这类文案）。
 入口同为 `handler/dashboard.go` → `service/import_export.go` → `repository/import_export.go`。
 
+### 成员与组织（IAM 管理端点）
+
+前端「访问控制」页依赖的 8 条端点已接真实读写，路径前缀 `/api/v1/`（全服务唯一带版本段的域）：
+
+| 端点 | 说明 |
+|---|---|
+| `GET /api/v1/members` | `{data: Member[], metrics}`；Member 含 membershipId/roleCode/organizationUnitName/secondaryOrganizationUnitIds/temporaryGrants 等，角色取 member_role_assignments+roles，无绑定回退 legacy |
+| `GET /api/v1/organization-units` | `{data: OrgUnit[]}`；memberCount 是有效组织关系去重成员数 |
+| `POST /api/v1/members` | 创建成员；邮箱全局唯一 409、密码 min8 400 |
+| `PATCH /api/v1/members/{id}` | 状态与主组织；同步 users.status 与 auth_version |
+| `DELETE /api/v1/members/{id}` | confirmName 校验 400、删自己 400、平台运维/待审批/最后管理员 409；干净则级联物理删，有引用转 `identity-retained`（email 改写 removed.invalid） |
+| `POST /api/v1/organization-units` | depth=父+1，超 8 层 400 |
+| `PATCH /api/v1/organization-units/{id}` | 移动重写子树 path/depth；公司根禁停用/移动；有占用停用 409 |
+| `PUT /api/v1/members/{id}/organization-memberships` | 主+次组织（次组织去重、max20） |
+
+门禁：仅 `admin`/`super_admin`（其余 403「权限管理仅管理员和超级管理员可访问」）；
+`tenantId` 恒取登录身份 teamId，传别的 404。写端点统一事务 + bumpRevision
+（租户授权版本 +1、成员版本 +1、authorization_revisions）+ authorization_audit_events 审计事件，
+成功回 `{ok, data, auditId, authorizationRevision, requestId}`。
+实现：`handler/iam_mgmt.go` → `service/iam_mgmt.go` → `repository/iam_mgmt.go`，
+模型在 `model/iam_mgmt.go`（10 张 IAM 表；organization_memberships 用 OnConflict upsert），
+测试 `server/iam_mgmt_test.go`。与 Node 的登记差异：密码摘要 scrypt、权限门禁按角色简化、
+id 32 位 hex。
+
 ### 登录锁定、写端点幂等与兼容层
 
 - **登录失败锁定**：同一邮箱连续失败达到 5 次后，下一次尝试返回 `429`，期间不再比对密码；
