@@ -429,6 +429,10 @@ func registerRoutes(
 		slices.Concat(doc("listClosedDeals", "关闭商机列表", "deal"),
 			secured)...,
 	)
+	fuego.Delete(s, "/api/deals/{id}", h.Deal.Delete,
+		slices.Concat(doc("deleteDeal", "删除商机", "deal"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
 
 	// 待办列表已接上真实查询：只返回本人待办（canSeePersonalData）。
 	fuego.Get(s, "/api/todos", h.Todo.List,

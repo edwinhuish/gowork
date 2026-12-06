@@ -231,3 +231,16 @@ type DealClosedListResponse struct {
 	PageSize int              `json:"pageSize"`
 	Counts   DealClosedCounts `json:"counts"`
 }
+
+// DealRemovedCounts 是 DELETE /api/deals/{id} 响应里的级联删除计数。
+type DealRemovedCounts struct {
+	Events       int `json:"events"`
+	Todos        int `json:"todos"`
+	QuoteHistory int `json:"quoteHistory"`
+}
+
+// DealDeleteResponse 是 DELETE /api/deals/{id} 的响应体。
+type DealDeleteResponse struct {
+	OK      bool              `json:"ok"`
+	Removed DealRemovedCounts `json:"removed"`
+}

@@ -191,3 +191,16 @@ func (h *DealHandler) ClosedList(c fuego.ContextNoBody) (dto.DealClosedListRespo
 	}
 	return *result, nil
 }
+
+// Delete 处理 DELETE /api/deals/{id}（有关联单据 400，级联清事件与待办）。
+func (h *DealHandler) Delete(c fuego.ContextNoBody) (dto.DealDeleteResponse, error) {
+	p, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.DealDeleteResponse{}, errs.ErrUnauthorized
+	}
+	result, err := h.deals.Delete(c.Request().Context(), p, c.PathParam("id"))
+	if err != nil {
+		return dto.DealDeleteResponse{}, err
+	}
+	return *result, nil
+}

@@ -178,6 +178,9 @@
     `{ deals[], total, page, pageSize, counts{won,lost,revisit,archived} }`。
     status ∈ all/成交/丢单/archived；month 格式 YYYY-MM（按 closedAt||archivedAt）；
     pageSize 会被夹到 5..50；counts 基于过滤后的全集。
+  - `DELETE /api/deals/{id}` → `{ ok: true, removed: { events, todos, quoteHistory } }`。
+    有关联单据回 400（文案列出前 3 份单据 type+编号），需先处理单据；删除成功后商机、
+    事件流与挂商机待办一并消失，前端需同步清空本地缓存态。
 - 待办列表：`GET /api/todos`，响应 `{ todos: Todo[] }`。`Todo` 逐字段对应 `src/modules/models.ts` 的 `Todo`。
   **只返回当前登录用户本人的待办**（与角色/团队无关）；排序 `done ASC, created_at DESC`；
   `status` 空兜底 `"pending"`；`dueAt` 是字符串（可为自然语言）。`impactAmount` 为 NULL、

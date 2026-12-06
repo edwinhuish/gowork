@@ -45,6 +45,8 @@ type DealService interface {
 	Duplicate(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealActionResponse, error)
 	// ClosedList 关闭商机列表（契约 6b.5）。
 	ClosedList(ctx context.Context, actor *ctxs.Principal, q dto.DealClosedQuery) (*dto.DealClosedListResponse, error)
+	// Delete 删除商机（契约 6b.6）；有关联单据 400，级联清事件与待办。
+	Delete(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealDeleteResponse, error)
 }
 
 type dealService struct {

@@ -412,6 +412,16 @@
 | closed 排序分页 | 按 `closedAt||archivedAt` 倒序（RFC3339 字符串比较，对齐 Node localeCompare）；分页切片 |
 | closed 响应 | `{deals[], total, page, pageSize, counts{won,lost,revisit,archived}}`；counts 基于过滤后全集（revisit=丢单且有 revisitAt） |
 
+## 6b.6 商机删除（已接真实实现）
+
+`DELETE /api/deals/{id}`
+
+| 项 | 约定 |
+|---|---|
+| 校验 | 404「商机不存在」→ 有关联单据 400「该商机关联了 N 份单据（PI xxx、CI yyy[、zzz][ 等]），请先处理关联单据再删除商机」（列前 3 份 type+编号） |
+| 级联 | 删除商机本体 + 事件流 + 挂在该商机上的待办，同一事务 |
+| 响应 | `{ok: true, removed: {events, todos, quoteHistory}}`；quoteHistory 本库无对应表恒为 0（登记差异），events 计数当前恒 0（前端事件流随商机消失，计数展示可忽略） |
+
 ## 6c. 待办列表（已接真实查询）
 
 `GET /api/todos`

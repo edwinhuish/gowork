@@ -34,6 +34,18 @@ type DealRepository interface {
 	// Update 按主键整行覆盖（写路径先查后改；不用 Updates 是避免零值被吞，
 	// 与 Node 的 Object.assign 语义一致）。
 	Update(ctx context.Context, deal *model.Deal) error
+
+	// Delete 删除商机行（DELETE /api/deals/{id} 前置校验在 service 层）。
+	Delete(ctx context.Context, id string) error
+
+	// DeleteEventsByDeal 删除商机的事件流。
+	DeleteEventsByDeal(ctx context.Context, dealID string) error
+
+	// DeleteTodosByDeal 删除挂在商机上的待办，返回删除行数（对齐 Node 响应里的 removed.todos）。
+	DeleteTodosByDeal(ctx context.Context, dealID string) (int64, error)
+
+	// TradeDocumentsByDeal 取商机关联的单据（删除前置校验：有关联单据先 400）。
+	TradeDocumentsByDeal(ctx context.Context, dealID string) ([]model.TradeDocument, error)
 }
 
 type dealRepository struct {
@@ -94,4 +106,34 @@ func (r *dealRepository) Update(ctx context.Context, deal *model.Deal) error {
 		return fmt.Errorf("更新商机 %s: %w", deal.ID, err)
 	}
 	return nil
+}
+
+func (r *dealRepository) Delete(ctx context.Context, id string) error {
+	if err := r.conn(ctx).Where("id = ?", id).Delete(&model.Deal{}).Error; err != nil {
+		return fmt.Errorf("删除商机 %s: %w", id, err)
+	}
+	return nil
+}
+
+func (r *dealRepository) DeleteEventsByDeal(ctx context.Context, dealID string) error {
+	if err := r.conn(ctx).Where("deal_id = ?", dealID).Delete(&model.DealEvent{}).Error; err != nil {
+		return fmt.Errorf("删除商机事件 %s: %w", dealID, err)
+	}
+	return nil
+}
+
+func (r *dealRepository) DeleteTodosByDeal(ctx context.Context, dealID string) (int64, error) {
+	res := r.conn(ctx).Where("deal_id = ?", dealID).Delete(&model.Todo{})
+	if res.Error != nil {
+		return 0, fmt.Errorf("删除商机待办 %s: %w", dealID, res.Error)
+	}
+	return res.RowsAffected, nil
+}
+
+func (r *dealRepository) TradeDocumentsByDeal(ctx context.Context, dealID string) ([]model.TradeDocument, error) {
+	var list []model.TradeDocument
+	if err := r.conn(ctx).Where("deal_id = ?", dealID).Find(&list).Error; err != nil {
+		return nil, fmt.Errorf("查询商机关联单据 %s: %w", dealID, err)
+	}
+	return list, nil
 }

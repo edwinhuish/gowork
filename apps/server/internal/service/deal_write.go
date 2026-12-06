@@ -1027,6 +1027,60 @@ func truncateRunes(s string, n int) string {
 	return string(r[:n])
 }
 
+// Delete 删除商机（Node deals.ts:602-628）。校验：404 → 有关联单据 400
+// （列出前 3 份的「type 编号」）；级联删除事件流与挂在该商机上的待办；
+// quote_history 在本库无对应表（登记差异），removed 里不含 quoteHistory。
+func (s *dealService) Delete(ctx context.Context, actor *ctxs.Principal, id string) (*dto.DealDeleteResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	var out *dto.DealDeleteResponse
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		deal, err := s.dealScoped(ctx, actor, id)
+		if err != nil {
+			return err
+		}
+		docs, err := s.deals.TradeDocumentsByDeal(ctx, deal.ID)
+		if err != nil {
+			return err
+		}
+		if len(docs) > 0 {
+			labels := make([]string, 0, 3)
+			for i := 0; i < len(docs) && i < 3; i++ {
+				labels = append(labels, docs[i].DocType+" "+docs[i].DocNumber)
+			}
+			more := ""
+			if len(docs) > 3 {
+				more = " 等"
+			}
+			return errs.BadRequest(fmt.Sprintf(
+				"该商机关联了 %d 份单据（%s%s），请先处理关联单据再删除商机",
+				len(docs), strings.Join(labels, "、"), more))
+		}
+		if err := s.deals.DeleteEventsByDeal(ctx, deal.ID); err != nil {
+			return err
+		}
+		todos, err := s.deals.DeleteTodosByDeal(ctx, deal.ID)
+		if err != nil {
+			return err
+		}
+		if err := s.deals.Delete(ctx, deal.ID); err != nil {
+			return err
+		}
+		out = &dto.DealDeleteResponse{
+			OK: true,
+			Removed: dto.DealRemovedCounts{
+				Events: 0, Todos: int(todos), QuoteHistory: 0,
+			},
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ---- 进展记录（POST /:id/events）与胜率（GET /:id/win-probability） ----
 
 // AddEvent 记录商机进展（Node deals.ts:450-484）。校验：404 → 客户可写 →
