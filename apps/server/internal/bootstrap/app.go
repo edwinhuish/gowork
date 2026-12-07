@@ -390,6 +390,9 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Approval:           approvalHandler,
 		Plugins:            pluginHostHandler(pluginHost),
 		SSE:                server.NewSSEHandler(eventsHub),
+		CustomsExport: server.NewCustomsExportHandler(
+			service.NewCustomsExportService(dealRepo, customerRepo, importExportJobRepo),
+		),
 	}, version)
 
 	app := &App{

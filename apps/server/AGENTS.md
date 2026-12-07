@@ -50,6 +50,7 @@
 |---|---|
 | 前缀 | 业务接口直接挂在 `/api` 下（无版本段），如 `/api/auth/login`、`/api/customers` |
 | 事件流 | `GET /api/events/stream`，SSE 长连接（`text/event-stream`），详见下文「SSE 事件流」 |
+| 文件下载 | `POST /api/customs-documents/export`，xlsx 字节流（`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`），详见下文「报关资料导出」 |
 | 插件路由 | `/x/<plugin>/...`；`x` 是保留段，核心资源不得占用。宿主在同一前缀下统一裁决：public/ 静态、manifest.routes 动作分派、httpProxy 插件整段反代（见本端 `docs/plugins.md` 第 10 节）。未启用 / 未安装 / 已隔离 / 降级一律 404 |
 | 方法 | `GET` / `POST` / `PUT` / `PATCH` / `DELETE` |
 | 鉴权 | 令牌来源：`Authorization: Bearer <token>` 优先，`gj_session` cookie 兜底；缺失或失效返回 401 |
@@ -991,6 +992,33 @@ E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → �
   收到后拉列表）→ 本节与契约的 SSE 一节各补一行 → `internal/server/sse_test.go` 补用例。
 - 测试：`internal/server/sse_test.go` 钉住流式格式、行序、过滤、心跳、401 与断开清理；
   测试会把 `hub.Heartbeat` 调小再还原。
+
+## 5.7. 报关资料导出（TODO D2）
+
+服务端 Excel 生成：excelize 构建器在 `internal/infra/excel`（`ExportCustomsWorkbook`
+生成 7 个 sheet 的报关资料包，`ExportIssues` 是缺项校验），文件端点在
+`internal/server/customs_export.go`，业务校验与任务记录在
+`internal/service/customs_export.go`。
+
+- **端点**：`POST /api/customs-documents/export`，需登录（与 SSE 同法：装配处单独包
+  `middleware.Auth`，Bearer/cookie 口径一致）。**不走 Fuego**：响应体是 xlsx 字节流，
+  序列化钩子只认识 JSON——与 SSE 共用 router.go 的旁路中间件链（去 RequestTimeout，
+  分流器按路径挑分支）。
+- **请求/校验**：body `{customsDocument:{...}}`（`model/customs_export.go`，数值列
+  `json.Number` 承接弱类型）。400「报关资料数据不完整」（无 customsDocument/dealId）、
+  404「商机不存在」（不存在或 `authz.CanSeeOwner` 不过）、404「客户不存在」
+  （id 与报关资料及商机三方一致且可见才算找到）、422 `code=CUSTOMS_EXPORT_INCOMPLETE`
+  （缺项文案「请先补齐：前 4 项[ 等N项]」与 Node 逐字一致）。
+- **成功响应**：`Content-Disposition` 双文件名（ASCII 兜底 + `filename*=UTF-8''`
+  encodeURIComponent 中文），契约 8c 节。副作用：`import_export_jobs` 写一条
+  type=export 记录（repository `Create`，任务列表端点可见）。
+- **内容保真**：7 个 sheet（报关单/申报要素/发票/箱单/合同/委托书/填制规范）逐单元格
+  对照 Node customs-export.ts——纯值无公式（总价/合计/净重=毛重×0.9 预计算）、
+  样式常量与 `#,##0.00` 千分位同源、合并/列宽/行高/斑马纹/页面设置一致。
+  **导入端点不发明**：Node 服务端无真实 xlsx 导入实现（analyze 属 OCR 欠账）；
+  高级模板/预览的像素级保真属独立服务欠账，均登记在契约 8c.4，不在本服务实现。
+- 测试：`internal/server/customs_export_test.go` 用 excelize 读回导出文件逐单元格
+  断言（表头/明细/合计/预计算/格式/文件名），另钉 401/400/404（含团队外商机）/422。
 
 ## 6. 数据与存储约定
 

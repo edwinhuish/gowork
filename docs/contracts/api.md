@@ -1447,6 +1447,7 @@ approved 落 outbox 事件。关键失败文案（逐字对拍 Node）：任务�
 |---|---|
 | `GET /api/dashboard/summary` | 6k |
 | `GET /api/import-export/jobs` | 6l |
+| `POST /api/customs-documents/export` | 8c |
 | `GET /api/wecom/messages` | 6n |
 | `GET /api/tools/ai-config` | 6o |
 | `GET /api/tools/ocr/jobs/current` | 6p |
@@ -1511,6 +1512,67 @@ agent plan / WhatsApp QR 四个端点，事件写入随动作落库，terminal �
 续传——`id` 只用于客户端识别断线期间丢了多少事件，重连后由客户端刷新
 列表接口兜底。`retry`、心跳间隔、行格式保持与 Node 一致。
 
+## 8c. 报关资料导出（TODO D2，Go 后端改进项）
+
+`POST /api/customs-documents/export`，响应体是 xlsx 字节流（与 SSE 同理不走
+裸 JSON 序列化钩子；鉴权口径与第 3 节一致）。Node 端唯一的真实服务端 Excel
+生成是同一个端点（`customs-export.ts`，xlsx-js-style 生成 7 个 sheet 的报关
+资料包），本节契约与 Node 逐单元格对齐；Node 的 `/api/import-export/*` 客户
+导出/导入是 JSON 任务协议（xlsx 由前端拼装），不在服务端文件范围内。
+
+### 8c.1 请求
+
+```
+POST /api/customs-documents/export
+Content-Type: application/json
+
+{"customsDocument": { ...报关资料, dealId, customerId, items[] }}
+```
+
+报关资料字段对齐 Node 的 `CustomsDocument`（只含文件内容用得到的键：shipper/
+shipperAddress/shipperTaxNo/consignee/consigneeAddress/manufacturer/
+manufacturerTaxNo/transportMode/vesselName/exitPort/exitDate/issueDate/
+tradeMode/supervisionMode/tradeCountry/destinationCountry/packageType/
+packageCount/grossWeight/netWeight/tradeMethod/contractNo/currency/incoterm/
+paymentTerm/items）；items 每行对齐 `TradeDocumentItem` 的导出键（product/
+productEnglish/model/hsCode/inspectionCode/brand/brandType/exportBenefit/
+quantity/unit/unitPrice/originCountry/weightKg/packageCount）。数值列承接
+JSON 弱类型（字符串数字也能解析，对齐 JS `Number()`）。
+
+### 8c.2 校验与错误
+
+| 状态 | 场景 | 响应 |
+|---|---|---|
+| 400 | 无 `customsDocument` 或无 `dealId` | `{message:"报关资料数据不完整"}` |
+| 401 | 未登录 | 第 3 节标准 401 |
+| 404 | 商机不存在**或** `canSeeOwner` 不过（含团队外商机） | `{message:"商机不存在"}` |
+| 404 | 客户不存在（`customer.id === customsDocument.customerId && === deal.customerId && canSeeOwner` 三条同时成立才算找到） | `{message:"客户不存在"}` |
+| 422 | 必填字段缺失（11 个文本字段 + 包装件数/总毛重/总净重 > 0 + items 每行 6 项） | `{message:"请先补齐：〈前 4 项顿号拼接〉[ 等N项]", code:"CUSTOMS_EXPORT_INCOMPLETE"}` |
+
+422 文案与 Node 一致：缺项超 4 项时前 4 项顿号拼接后追加「 等N项」。
+
+### 8c.3 成功响应
+
+- `Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`
+- `Content-Disposition: attachment; filename="customs-{issueDate}.xlsx"; filename*=UTF-8''{encodeURIComponent(companyFullName-报关资料-issueDate.xlsx)}`
+- 文件内容：7 个 sheet，顺序固定——报关单、申报要素、发票、箱单、合同、
+  委托书、填制规范。所有单元格为预计算纯值（无公式），样式（配色/合并/
+  列宽/行高/斑马纹/`#,##0.00` 千分位）与 Node `customs-export.ts` 一致；
+  验收测试用 excelize 读回逐单元格断言（`server/customs_export_test.go`）。
+- 副作用：写一条 `import_export_jobs` 记录（id `io_customs_export_{毫秒时间戳}`、
+  name `报关资料导出：{customer.company}`、type `export`、rows = items 数、
+  status `done`），第 6l 节的任务列表端点能看到。
+
+### 8c.4 与 Node 端的差异与欠账（登记在案）
+
+- Node 的 7 个 sheet 由 xlsx-js-style 生成，Go 侧用 excelize 复刻内容与呈现
+  参数；字体渲染、打印边距等「像素级保真」细节（高级模板 export-xlsx/
+  preview-xlsx 的图片与 PDF、trade-document-import 的 xlsx/OCR 解析、
+  excel-preview）不在本期范围——这些属独立服务能力，登记为欠账，
+  不进宿主子进程（TODO D2 原则）。
+- Go 侧**不发明**导入端点：Node 服务端没有真实 xlsx 导入实现
+  （analyze 属 OCR 欠账），故不提供对应路由。
+
 ## 9. 契约在代码里的锚点
 
 | 契约要素 | 后端 |
@@ -1561,6 +1623,7 @@ agent plan / WhatsApp QR 四个端点，事件写入随动作落库，terminal �
 | 审批流实现 | `apps/server/internal/service/approval.go`、`service/approval_graph.go`、`repository/approval.go`、`handler/approval.go`、`model/approval.go`、`dto/approval.go`、`server/approval_test.go` |
 | IAM 快照三态实现 | `apps/server/internal/service/iam_snapshot.go`、`repository/iam.go`、`service/iam.go`、`server/iam_snapshot_test.go` |
 | SSE 事件流实现 | `apps/server/internal/infra/sse/sse.go`（事件总线）、`apps/server/internal/server/sse.go`（流式端点）、`apps/server/internal/server/router.go`（挂载与链路拆分）、`apps/server/internal/service/reminder_write.go`（`todo.created` 事件源）、`apps/server/internal/server/sse_test.go` |
+| 报关资料导出实现 | `apps/server/internal/infra/excel/customs_export.go`（excelize 构建器与缺项校验）、`apps/server/internal/service/customs_export.go`（校验/任务记录/文件名）、`apps/server/internal/server/customs_export.go`（文件端点，绕开 JSON 序列化）、`apps/server/internal/server/router.go`（挂载）、`apps/server/internal/model/customs_export.go`（请求体）、`apps/server/internal/repository/import_export.go`（任务写入）、`apps/server/internal/server/customs_export_test.go`（逐单元格对拍） |
 
 前端消费点（只读参考，不修改）：`apps/web/src/modules/ui.ts`（`api()`）、
 `apps/web/src/modules/dashboard.ts`（`refreshAll`）、`apps/web/src/modules/auth.ts`、

@@ -69,6 +69,10 @@ type Handlers struct {
 	// 它不走 Fuego（序列化钩子只认识 JSON，见 internal/server/sse.go），
 	// 鉴权由装配处单独包 middleware.Auth，与业务接口同一套 Bearer/cookie 口径。
 	SSE http.Handler
+	// CustomsExport 是报关资料 Excel 导出的下载端点（POST /api/customs-documents/export）；
+	// nil 表示不挂载（测试环境可省）。响应体是 xlsx 字节流，同样不走 Fuego，
+	// 见 internal/server/customs_export.go。
+	CustomsExport http.Handler
 }
 
 const (
@@ -145,7 +149,9 @@ func New(
 	// 也没人收到）。所以装配分两条链：业务链带全套中间件，SSE 链去掉了
 	// RequestTimeout、其余（RequestID/日志/恢复/CORS）保持一致。
 	var sseMux http.Handler = fg.Mux
-	if h.SSE != nil {
+	if h.SSE != nil || h.CustomsExport != nil {
+		// 文件/流式端点共用的旁路中间件链：去掉 RequestTimeout（30s 截止时间
+		// 对长连接和文件生成同样致命），其余与业务链一致。
 		sseChain := middleware.Chain(
 			middleware.RequestID(),
 			middleware.AccessLog(log),
@@ -153,14 +159,29 @@ func New(
 			middleware.CORS(cfg.HTTP.CORSOrigins),
 			middleware.BodyLimit(bodyLimitBytes),
 		)
-		sseBranch := sseChain(middleware.Auth(auth)(h.SSE))
+		var sseBranch, customsBranch http.Handler
+		if h.SSE != nil {
+			// GET 请求不需要 CSRF 校验（Auth 里只对 cookie 来源的写方法校验）。
+			sseBranch = sseChain(middleware.Auth(auth)(h.SSE))
+		}
+		if h.CustomsExport != nil {
+			customsBranch = sseChain(middleware.Auth(auth)(h.CustomsExport))
+		}
 
-		// 用一个轻量分流器挑出 SSE 路径：放在通用中间件之外而不是注册进
-		// fg.Mux，是为了让 SSE 请求绕开 RequestTimeout（注释见 sseChain）。
+		// 用一个轻量分流器挑出旁路路径：放在通用中间件之外而不是注册进
+		// fg.Mux，是为了让这些请求绕开 RequestTimeout（注释见 sseChain）。
 		sseMux = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == sseStreamPath {
-				sseBranch.ServeHTTP(w, r)
-				return
+			switch r.URL.Path {
+			case sseStreamPath:
+				if sseBranch != nil {
+					sseBranch.ServeHTTP(w, r)
+					return
+				}
+			case customsExportPath:
+				if customsBranch != nil {
+					customsBranch.ServeHTTP(w, r)
+					return
+				}
 			}
 			fg.Mux.ServeHTTP(w, r)
 		})
