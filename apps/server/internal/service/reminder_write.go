@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"example.com/app/internal/dto"
+	"example.com/app/internal/infra/sse"
 	"example.com/app/internal/model"
 	"example.com/app/internal/pkg/authz"
 	"example.com/app/internal/pkg/errs"
@@ -36,17 +37,24 @@ type reminderWriteService struct {
 	deals     repository.DealRepository
 	todos     repository.TodoRepository
 	txs       repository.TxManager
+	// events 是 SSE 事件总线（infra/sse）；nil 表示未装配（测试环境可省）。
+	// 放在 service 而不是 handler：事件产生于调度路径（无 HTTP 请求），
+	// 只有业务层知道「发生了什么」，HTTP 层只负责把它写出去。
+	events *sse.Hub
 }
 
 // NewReminderWriteService 构造提醒写服务；复用读服务的身份判断与映射。
+// hub 传 nil 表示不发事件。
 func NewReminderWriteService(base ReminderService, customers repository.CustomerRepository,
-	deals repository.DealRepository, todos repository.TodoRepository, txs repository.TxManager) ReminderWriteService {
+	deals repository.DealRepository, todos repository.TodoRepository, txs repository.TxManager,
+	hub *sse.Hub) ReminderWriteService {
 	return &reminderWriteService{
 		reminderService: base.(*reminderService),
 		customers:       customers,
 		deals:           deals,
 		todos:           todos,
 		txs:             txs,
+		events:          hub,
 	}
 }
 
@@ -980,6 +988,21 @@ func (s *reminderWriteService) RunRuleNow(ctx context.Context, rule *model.Remin
 	}
 	if createdCount > 0 {
 		s.logInfo("提醒规则调度生成待办", "rule", rule.ID, "created", createdCount)
+		// TODO D4：把「规则生成了待办」推给在线的负责人。负载只带定位字段，
+		// 客户端收到后按需拉列表，事件本身不重复列表接口的形状。
+		if s.events != nil {
+			s.events.Publish(sse.Event{
+				Type:    sse.EventTypeTodoCreated,
+				OwnerID: targetOwnerID,
+				TeamID:  rule.TeamID,
+				Data: map[string]any{
+					"ruleId":    rule.ID,
+					"count":     createdCount,
+					"source":    "reminder_rule",
+					"createdAt": now.Format(time.RFC3339),
+				},
+			})
+		}
 	}
 	return nil
 }

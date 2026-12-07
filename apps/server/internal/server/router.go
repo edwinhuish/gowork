@@ -65,6 +65,10 @@ type Handlers struct {
 	// 静态文件 / httpProxy 反代，挂进 OpenAPI 只会误导，见 apps/server/docs/plugins.md。
 	// 注意：新前缀是 /x/，与已废弃的旧段 /api/x/<plugin>/... 无关。
 	Plugins http.Handler
+	// SSE 是事件流的流式端点（/api/events/stream）；nil 表示不挂载（测试环境可省）。
+	// 它不走 Fuego（序列化钩子只认识 JSON，见 internal/server/sse.go），
+	// 鉴权由装配处单独包 middleware.Auth，与业务接口同一套 Bearer/cookie 口径。
+	SSE http.Handler
 }
 
 const (
@@ -132,6 +136,36 @@ func New(
 		fg.Mux.Handle("/x/", h.Plugins)
 	}
 
+	// SSE 流式端点（TODO D4）：同样不走 Fuego（见 Handlers.SSE）。鉴权在这里
+	// 单独包一次而不是走 Fuego 的 secured——Auth 本身是普通的 http 中间件，
+	// Bearer/cookie 口径完全一致；GET 请求不需要 CSRF 校验。
+	//
+	// RequestTimeout 必须绕开：它给每个请求的 ctx 加 30s 截止时间，而 SSE 的
+	// 生命周期就是这条长连接本身，30s 后必然被掐断（事件块写在超时的响应上
+	// 也没人收到）。所以装配分两条链：业务链带全套中间件，SSE 链去掉了
+	// RequestTimeout、其余（RequestID/日志/恢复/CORS）保持一致。
+	var sseMux http.Handler = fg.Mux
+	if h.SSE != nil {
+		sseChain := middleware.Chain(
+			middleware.RequestID(),
+			middleware.AccessLog(log),
+			middleware.Recovery(log),
+			middleware.CORS(cfg.HTTP.CORSOrigins),
+			middleware.BodyLimit(bodyLimitBytes),
+		)
+		sseBranch := sseChain(middleware.Auth(auth)(h.SSE))
+
+		// 用一个轻量分流器挑出 SSE 路径：放在通用中间件之外而不是注册进
+		// fg.Mux，是为了让 SSE 请求绕开 RequestTimeout（注释见 sseChain）。
+		sseMux = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == sseStreamPath {
+				sseBranch.ServeHTTP(w, r)
+				return
+			}
+			fg.Mux.ServeHTTP(w, r)
+		})
+	}
+
 	return &Server{
 		fg: fg,
 		handler: middleware.Chain(
@@ -146,7 +180,7 @@ func New(
 			middleware.CORS(cfg.HTTP.CORSOrigins),
 			middleware.BodyLimit(bodyLimitBytes),
 			middleware.RequestTimeout(requestTimeout),
-		)(fg.Mux),
+		)(sseMux),
 	}
 }
 

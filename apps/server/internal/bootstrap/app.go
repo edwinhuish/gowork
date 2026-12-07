@@ -20,6 +20,7 @@ import (
 	"example.com/app/internal/infra/database"
 	"example.com/app/internal/infra/logger"
 	"example.com/app/internal/infra/scheduler"
+	"example.com/app/internal/infra/sse"
 	"example.com/app/internal/model"
 	"example.com/app/internal/pkg/errs"
 	pluginbridge "example.com/app/internal/plugin/bridge"
@@ -46,7 +47,10 @@ type App struct {
 	Sched *scheduler.Scheduler
 	// PluginHost 是插件宿主（internal/plugin/host）；配置未启用时为 nil。
 	PluginHost *pluginhost.Host
-	Log        *slog.Logger
+	// Events 是进程内 SSE 事件总线（infra/sse）：测试与后续功能直接向它
+	// Publish，流式端点消费同一个实例。
+	Events *sse.Hub
+	Log    *slog.Logger
 }
 
 // models 是全部需要同步结构的模型。
@@ -259,8 +263,11 @@ func New(cfg *config.Config, version string) (*App, error) {
 	wecomMessageSvc := service.NewWecomMessageService(wecomMessageRepo)
 	memoReminderRepo := repository.NewReminderRepository(db)
 	// 提醒写端点（契约 6h.1）：匹配逻辑需要 customers/deals/todos 三个域的数据 + txs 包事务。
+	// SSE 总线（TODO D4）在服务构造之前创建：调度路径在这里发事件，
+	// HTTP 层拿同一个 hub 挂流式端点——进程内广播，一条总线就够。
+	eventsHub := sse.NewHub()
 	reminderSvc := service.NewReminderWriteService(
-		service.NewReminderService(memoReminderRepo), customerRepo, dealRepo, todoRepo, txs)
+		service.NewReminderService(memoReminderRepo), customerRepo, dealRepo, todoRepo, txs, eventsHub)
 	dashboardSvc := service.NewDashboardService(customerRepo, leadRepo, dealRepo, todoRepo,
 		memoReminderRepo, knowledgeAssetRepo, wecomMessageRepo, examSvc)
 	importExportJobRepo := repository.NewImportExportJobRepository(db)
@@ -382,11 +389,12 @@ func New(cfg *config.Config, version string) (*App, error) {
 		IamMgmt:            iamMgmtHandler,
 		Approval:           approvalHandler,
 		Plugins:            pluginHostHandler(pluginHost),
+		SSE:                server.NewSSEHandler(eventsHub),
 	}, version)
 
 	app := &App{
 		Config: cfg, Server: httpServer, DB: db, Cache: c, Tx: txs, Sched: sched,
-		PluginHost: pluginHost, Log: log,
+		PluginHost: pluginHost, Events: eventsHub, Log: log,
 	}
 
 	return app, nil

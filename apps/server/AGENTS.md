@@ -49,6 +49,7 @@
 | 项 | 约定 |
 |---|---|
 | 前缀 | 业务接口直接挂在 `/api` 下（无版本段），如 `/api/auth/login`、`/api/customers` |
+| 事件流 | `GET /api/events/stream`，SSE 长连接（`text/event-stream`），详见下文「SSE 事件流」 |
 | 插件路由 | `/x/<plugin>/...`；`x` 是保留段，核心资源不得占用。宿主在同一前缀下统一裁决：public/ 静态、manifest.routes 动作分派、httpProxy 插件整段反代（见本端 `docs/plugins.md` 第 10 节）。未启用 / 未安装 / 已隔离 / 降级一律 404 |
 | 方法 | `GET` / `POST` / `PUT` / `PATCH` / `DELETE` |
 | 鉴权 | 令牌来源：`Authorization: Bearer <token>` 优先，`gj_session` cookie 兜底；缺失或失效返回 401 |
@@ -965,6 +966,31 @@ E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → �
   `ReminderRuleTask`）；`bootstrap.New` 注册并在本节清单加一行；只操作尚未实现的域的任务
   登记欠账（TODO.md），不造空壳。
 - 无对外行为（不产生 HTTP 接口），契约不动。
+
+## 5.6. SSE 事件流（TODO D4）
+
+进程内 SSE 推送：事件总线在 `internal/infra/sse`（`Hub`，注册/退订/按身份过滤/广播），
+流式端点在 `internal/server/sse.go`，装配产物是 `bootstrap.App.Events`。
+
+- **端点**：`GET /api/events/stream`，需登录（鉴权与业务接口同一套 Bearer/cookie 口径，
+  在 router.go 的装配处单独包 `middleware.Auth`）。**不走 Fuego**：序列化钩子只认识
+  JSON（`envelope.go`），SSE 要按块写的长连接，两者互斥——端点像插件段一样独立挂载。
+- **RequestTimeout 必须绕开**：30s 截止时间会掐断长连接。`server.New` 里分两条中间件链：
+  业务链带全套，SSE 链去掉 RequestTimeout、其余（RequestID/日志/恢复/CORS/BodyLimit）一致，
+  由轻量分流器按路径挑分支。
+- **wire 格式**：连接建立先发 `retry: 3000`；事件块 `id:`/`event:`/`data:` 三行 + 空行；
+  心跳 `: ping` 注释行（15s，与 Node SSE 一致）。`id` 进程内单调递增，被可见性过滤掉的
+  事件不占流上编号；不支持 `Last-Event-ID` 续传（重连后客户端拉列表兜底），差异已登记契约。
+- **可见性**：本人（`ownerId` 相等）/ 同团队（`teamId` 相等）/ 管理员全量，与列表接口的
+  `canSeeOwner` 同口径；无归属事件不投递。订阅缓冲满丢事件不阻塞发布方。
+- **事件类型登记处在 `internal/infra/sse` 顶部常量**：接真实事件源的只有 `todo.created`
+  （`service.ReminderRuleTask` 调度生成待办时 Publish，见 `reminder_write.go` 的
+  `RunRuleNow`）；`todo.updated`/`reminder.run` 是骨架常量，接业务时引用常量并在契约补
+  负载定义，不要在调用点写字符串字面量。
+- **加新事件类别的清单**：hub 常量加一个 → 业务侧 Publish（负载只带定位字段，客户端
+  收到后拉列表）→ 本节与契约的 SSE 一节各补一行 → `internal/server/sse_test.go` 补用例。
+- 测试：`internal/server/sse_test.go` 钉住流式格式、行序、过滤、心跳、401 与断开清理；
+  测试会把 `hub.Heartbeat` 调小再还原。
 
 ## 6. 数据与存储约定
 

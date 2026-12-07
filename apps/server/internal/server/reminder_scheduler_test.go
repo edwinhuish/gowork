@@ -46,6 +46,7 @@ func TestReminderRuleSchedulerCreatesTodo(t *testing.T) {
 		repository.NewDealRepository(app.DB),
 		repository.NewTodoRepository(app.DB),
 		repository.NewTxManager(app.DB),
+		nil,
 	)
 	s := scheduler.New(nil)
 	s.Register(service.ReminderRuleTask(write, 20*time.Millisecond))

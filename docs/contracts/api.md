@@ -1467,6 +1467,50 @@ approved 落 outbox 事件。关键失败文案（逐字对拍 Node）：任务�
 表缺失不算错误：仓储层把「表不存在」识别为空身份（`isMissingTable`），上层自然回退到
 `legacy_compatibility`，接口仍返回 `200`。前端对 capabilities 失败有 `catch`，但正常路径应成功。
 
+## 8b. SSE 事件流（TODO D4，Go 后端改进项）
+
+`GET /api/events/stream`，`text/event-stream` 长连接推送业务事件。需登录
+（未登录 401）；鉴权口径与第 3 节一致（Bearer 头优先，`gj_session` cookie 兜底；
+GET 不需要 CSRF）。
+
+### 8b.1 wire 格式
+
+与 Node 端 SSE 端点同形：连接建立先发一行 `retry`，之后每个事件是
+`id:` / `event:` / `data:` 三行加空行；心跳是 `: ping` 注释行，客户端解析时跳过：
+
+```
+retry: 3000
+
+id: 1
+event: todo.created
+data: {"ruleId":"r1","count":2,"source":"reminder_rule","createdAt":"2026-12-07T10:00:00+08:00"}
+
+: ping
+```
+
+- `id` 是进程内单调递增整数（每条事件 +1，被可见性过滤掉的事件**不占流上的编号**）。
+- 心跳间隔 15s（与 Node 端 SSE 一致）；`retry: 3000`（断线后浏览器等 3s 重连）。
+- 请求超时中间件对这条连接不生效：SSE 的生命周期就是连接本身。
+
+### 8b.2 事件类型与可见性
+
+| event | 负载（data 行 JSON） | 来源 |
+|---|---|---|
+| `todo.created` | `{ruleId, count, source: "reminder_rule", createdAt}` | 提醒规则调度器生成待办（当前唯一真实来源） |
+| `todo.updated` / `reminder.run` | 未定稿（骨架常量已登记） | 接业务时按本节格式补充负载定义并在此登记 |
+
+可见性与列表接口同一口径：**本人可见（`ownerId` 相等）、同团队可见（`teamId` 相等）、
+管理员全量**。没有归属信息的事件不投递给任何人。
+
+### 8b.3 与 Node 端的差异（登记在案）
+
+Node 端的 SSE 是「一个业务动作自带一条流」（prospect-runs / website-probe /
+agent plan / WhatsApp QR 四个端点，事件写入随动作落库，terminal 事件后关流，
+`Last-Event-ID` 游标续传）。GoWork 改为**全局总线 + 按身份过滤**（D5 同款
+「允许重设计」）：一处挂载、多事件类别复用。当前不支持 `Last-Event-ID`
+续传——`id` 只用于客户端识别断线期间丢了多少事件，重连后由客户端刷新
+列表接口兜底。`retry`、心跳间隔、行格式保持与 Node 一致。
+
 ## 9. 契约在代码里的锚点
 
 | 契约要素 | 后端 |
@@ -1516,6 +1560,7 @@ approved 落 outbox 事件。关键失败文案（逐字对拍 Node）：任务�
 | 临时授权与审计实现 | 同上文件（C3 追加）+ `service/iam_grants.go`（求值正本）、`server/iam_grants_test.go` |
 | 审批流实现 | `apps/server/internal/service/approval.go`、`service/approval_graph.go`、`repository/approval.go`、`handler/approval.go`、`model/approval.go`、`dto/approval.go`、`server/approval_test.go` |
 | IAM 快照三态实现 | `apps/server/internal/service/iam_snapshot.go`、`repository/iam.go`、`service/iam.go`、`server/iam_snapshot_test.go` |
+| SSE 事件流实现 | `apps/server/internal/infra/sse/sse.go`（事件总线）、`apps/server/internal/server/sse.go`（流式端点）、`apps/server/internal/server/router.go`（挂载与链路拆分）、`apps/server/internal/service/reminder_write.go`（`todo.created` 事件源）、`apps/server/internal/server/sse_test.go` |
 
 前端消费点（只读参考，不修改）：`apps/web/src/modules/ui.ts`（`api()`）、
 `apps/web/src/modules/dashboard.ts`（`refreshAll`）、`apps/web/src/modules/auth.ts`、

@@ -44,6 +44,14 @@
   （客户端生成、同一次操作内不变的 UUID），TTL 内带同键重放会拿到首次响应且不再执行；
   同键请求处理中回 409「相同幂等键的请求正在处理中，请稍后重试」，键超长 400。不带键的
   请求行为完全不变。对接自动重试逻辑时可利用它做到「重试不重复创建」。
+- **SSE 事件流（后端已提供，前端暂未消费；对接时按此形状）**：`GET /api/events/stream`，
+  `text/event-stream` 长连接，需登录（cookie 自动携带；GET 不需要 CSRF）。连接建立先收
+  `retry: 3000`；事件块为 `id:`/`event:`/`data:` 三行加空行，心跳 `: ping` 注释行（15s）解析时跳过。
+  当前唯一真实事件 `todo.created`，负载 `{ruleId, count, source:"reminder_rule", createdAt}`，
+  语义「提醒规则为你生成了 N 条待办」——收到后刷新待办列表即可，事件不携带完整待办。
+  事件按本人/同团队/管理员过滤，前端无需再过滤归属；不支持 `Last-Event-ID` 续传，
+  断线重连（浏览器自动按 retry 间隔）后拉列表接口兜底。`todo.updated`/`reminder.run`
+  为骨架类别，负载未定稿，消费前先确认后端契约（SSE 一节）是否已登记。
 - 登录：`POST /api/auth/login`，入参 `{ email, password }`，响应 `{ token, csrfToken, user }`；
   `mfaRequired` 缺省即视为 false，直接 `completeLogin(user)`。后端同时下发 `gj_session`
   （HttpOnly）与 `gj_csrf`（可读）两枚 cookie，前端只读 `gj_csrf`。
