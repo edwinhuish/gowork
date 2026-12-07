@@ -676,6 +676,11 @@ func registerRoutes(
 		slices.Concat(doc("convertLead", "线索转客户", "lead"),
 			secured, errorResponses(http.StatusBadRequest, http.StatusConflict, http.StatusNotFound))...,
 	)
+	// 线索发信（契约 6x 节，批次 F4）：资格校验 → 幂等 → 风控 → SMTP 派发 → 留痕。
+	fuego.Post(s, "/api/leads/{id}/send-email", h.Lead.SendEmail,
+		slices.Concat(doc("leadSendEmail", "线索发信", "lead"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusForbidden, http.StatusConflict, http.StatusNotFound))...,
+	)
 
 	// 商机列表也已接上真实查询：{deals, events}。
 	fuego.Get(s, "/api/deals", h.Deal.List,

@@ -1478,6 +1478,84 @@ ID 前缀沿用库内 IAM 惯例（`tenant_`/`role_`/`rpb_`/`orgm_`/`mra_`/`mem_
 **实现入口**：`apps/server/internal/service/platform.go`、`repository/platform.go`、
 `handler/platform.go`、`model/platform.go`、`dto/platform.go`、`server/platform_test.go`。
 
+## 6x. 线索发信（已接真实写入）
+
+一条端点：`POST /api/leads/{id}/send-email`，需登录。移植 GoodJob routes/leads.ts:564-661
+与 dispatchOutboundEmail（server-core.ts:1225-1312）。处理顺序固定：
+**资格校验 → 幂等查重 → 风控限额 → SMTP 派发 → 留痕**。
+
+请求体（camelCase，全部必填除 nextFollowAt）：
+
+| 字段 | 约束 | 说明 |
+|---|---|---|
+| `to` | email 格式 | 收件人；服务端按 trim+lowercase 归一 |
+| `subject` | 1..160 字符 | 主题 |
+| `body` | 10..3000 字符 | 正文 |
+| `mailboxId` | 必填 | **Go 差异**：指定 D5 邮件中心的发件账号（Node 读 users 表 per-user SMTP 配置） |
+| `requestId` | 必填 | 幂等键（同一业务员范围内唯一） |
+| `nextFollowAt` | 可选 | 有值才覆盖线索 nextFollowAt |
+
+响应（200，裸 JSON）：`{sent, activity, lead, user}`。
+`sent`：`{id, status, simulated:false, messageId, replayed, from, senderName, to, company, subject, sentAt}`；
+`activity`：跟进记录（`content="邮件发送：<主题>"`、`type="email"`）；`lead`：发信后的线索现状；
+`user`：发件人（`senderName` 优先取用户 emailSenderName，回退账号名）。
+
+失败分支（文案与机器码逐字对拍 Node；**Node 的 errorCode 字段在 Go 错误体里写作 `code`**）：
+
+| 状态 | message | code |
+|---|---|---|
+| 404 | 账号不存在 | — |
+| 404 | 线索不存在、已删除或无权访问（含删除态） | — |
+| 403 | 只有对象归属业务员可以发起真实外联 | `PROSPECT_OUTREACH_NOT_OWNED` |
+| 409 | 线索已删除或标记为无效，不能发起外联（status=invalid） | `PROSPECT_OUTREACH_DO_NOT_CONTACT` |
+| 400 | 外联目标不能为空 | `PROSPECT_OUTREACH_RECIPIENT_MISSING` |
+| 409 | CRM 对象带有搜客血缘，但对应候选资格记录不存在 | `PROSPECT_OUTREACH_NOT_RESOLVED` |
+| 409 | 搜客血缘与当前 CRM 对象归属不一致 | `PROSPECT_OUTREACH_NOT_RESOLVED` |
+| 409 | 该企业已进入永久禁止联系名单 | `PROSPECT_OUTREACH_DO_NOT_CONTACT` |
+| 409 | 搜客对象当前处于排除、抑制或不可联系状态 | `PROSPECT_OUTREACH_NOT_ACTIVE` |
+| 409 | 候选已转为线索，请通过线索或客户发起外联 | `PROSPECT_OUTREACH_NOT_ACTIVE` |
+| 400 | 历史 CRM 对象没有可用的已保存联系方式 | `PROSPECT_OUTREACH_RECIPIENT_MISSING` |
+| 400 | 实际收件目标必须与 CRM 中已保存的联系方式一致 | `PROSPECT_OUTREACH_CHANNEL_MISMATCH` |
+| 400 | 缺少发信请求编号 | `OUTBOUND_EMAIL_REQUEST_ID_REQUIRED` |
+| 409 | 该 requestId 已用于不同邮件内容 | `OUTBOUND_EMAIL_IDEMPOTENCY_CONFLICT` |
+| 409 | 上一请求的 SMTP 结果尚不能安全确认，系统已阻止重复发送；请先到已发送邮箱核对 | `OUTBOUND_EMAIL_DISPATCH_UNCERTAIN` |
+| 400 | 发信保护：…（三条风控文案，见下） | — |
+
+historical 通过时发信与响应的 to 统一取**归一化后的已存邮箱**（Node 语义，非请求原值）。
+
+managed/historical 分支：线索有 `prospect_conversion` 来源事件即 managed，须在
+website_opportunities 定位血缘候选（teamId+ownerId+leadId 命中，或 tenantProspectId
+命中来源事件 externalId / rawPayload JSON 的 prospectId）并核对资格状态；无血缘即
+historical，收件目标必须与 `lead.email` 归一后一致。搜客候选的
+lifecycle_status=do_not_contact / synced 状态检查**未移植**（Go 无 TenantProspect /
+ProspectCandidate 模型，见下方差异登记）。
+
+幂等语义：payloadHash = SHA-256(`{entityType, entityId, to(归一), subject, body}`)。
+同 requestId：hash 不同 → 409 IDEMPOTENCY_CONFLICT；dispatch_status ∈ {pending,
+uncertain} → 409 DISPATCH_UNCERTAIN；sent → 重放（`replayed:true`，回放台账字段，
+不发信、不写新留痕）。先落 pending 台账再 SMTP（独立提交，不随业务事务回滚）；
+SMTP 失败推 uncertain（dispatchError 截 1000 字符）后原样抛错。
+
+风控三条（`ListSentLogsSince` 一次 7 天查询 + 内存过滤，文案以「发信保护：」开头）：
+单业务员单日 50 封（`发信保护：今天已达到每邮箱 50 封上限`）；同收件域名 10 分钟 5 封
+（`发信保护：同一收件域名 10 分钟内最多发送 5 封`）；近 7 天样本 ≥20 且退信率 ≥10%
+（`发信保护：近 7 天退信率 X%，已暂停外发`）。
+
+留痕：prospect_touchpoints 触点（requestId 带 `send:` 前缀，先查重放）；
+outbound_email_logs 台账（`oel_` 前缀，message_id 归一存储：去尖括号、小写）；
+跟进记录仅在非重放时落库；线索回写 lastActivityAt=「刚刚」、status new→following。
+
+**与 Node 的登记差异**：① mailboxId 由请求传入，发件地址/显示名/SMTP 连接取 D5
+邮件账号（Node 读 users 表 per-user SMTP 配置与 lastDevelopmentEmail* 回写——Go
+users 表无这些列，不回写）；② SMTP 错误不再逐码翻译（MailService.Send 已返回中文
+业务错误）；③ 追踪像素（buildTrackedEmailHtml）与 SPF/DKIM 预检不移植；
+④ message_id 域固定 `goodjob-crm.local`（Node 用 EMAIL_MESSAGE_ID_DOMAIN 配置）；
+⑤ 搜客候选 lifecycle_status 检查不移植（无 TenantProspect/ProspectCandidate 模型）。
+
+**实现入口**：`apps/server/internal/service/lead.go`（SendEmail 及风控/血缘 helpers）、
+`repository/outbound_email.go`、`model/outbound_email.go`、`dto/lead.go`、
+`handler/lead.go`、`server/lead_send_email_test.go`。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`

@@ -240,3 +240,20 @@ func (h *LeadHandler) Convert(c fuego.ContextWithBody[dto.LeadConvertRequest]) (
 	}
 	return *result, nil
 }
+
+// SendEmail 处理 POST /api/leads/{id}/send-email（契约 6x 节，批次 F4）。
+func (h *LeadHandler) SendEmail(c fuego.ContextWithBody[dto.LeadSendEmailRequest]) (dto.LeadSendEmailResponse, error) {
+	actor, ok := ctxs.ActorFrom(c.Request().Context())
+	if !ok {
+		return dto.LeadSendEmailResponse{}, errs.ErrUnauthorized
+	}
+	body, err := c.Body()
+	if err != nil {
+		return dto.LeadSendEmailResponse{}, err
+	}
+	result, err := h.leads.SendEmail(c.Request().Context(), actor, c.PathParam("id"), body)
+	if err != nil {
+		return dto.LeadSendEmailResponse{}, err
+	}
+	return *result, nil
+}

@@ -47,6 +47,10 @@ type LeadRepository interface {
 	// 与 FindSourceEvent 不同：不看 owner_id（PROSPECT 渠道的写入人是当时的操作人，
 	// 转化时只按业务键定位）；未命中返回 (nil, nil)。
 	FindProspectSourceEvent(ctx context.Context, channel, externalID string) (*model.LeadSourceEvent, error)
+	// ListConversionSourceEvents 取某线索的搜客转化来源事件（发信资格的搜客血缘判定用），
+	// 按 received_at 倒序。过滤口径与 Node leadLineage 一致：
+	// lead_id + team_id + owner_id + channel=prospect_conversion。
+	ListConversionSourceEvents(ctx context.Context, leadID, teamID, ownerID string) ([]model.LeadSourceEvent, error)
 	// ListAssignments 取某团队的可展示指派记录（leadAssignmentRows 的数据源）。
 	//
 	// 只按团队取最近一次指派非空的线索；「tenantWide / 本人指派 / 本人名下」三选一的
@@ -174,6 +178,19 @@ func (r *leadRepository) FindProspectSourceEvent(ctx context.Context, channel, e
 		return nil, fmt.Errorf("查询智能获客来源事件: %w", err)
 	}
 	return &event, nil
+}
+
+func (r *leadRepository) ListConversionSourceEvents(ctx context.Context, leadID, teamID, ownerID string) ([]model.LeadSourceEvent, error) {
+	var list []model.LeadSourceEvent
+	err := r.conn(ctx).
+		Where("lead_id = ? AND team_id = ? AND owner_id = ? AND channel = ?",
+			leadID, teamID, ownerID, "prospect_conversion").
+		Order("received_at DESC").
+		Find(&list).Error
+	if err != nil {
+		return nil, fmt.Errorf("查询线索搜客转化来源事件: %w", err)
+	}
+	return list, nil
 }
 
 func (r *leadRepository) ListAssignments(ctx context.Context, teamID string) ([]model.Lead, error) {

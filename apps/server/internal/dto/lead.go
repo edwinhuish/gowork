@@ -334,3 +334,48 @@ type LeadConvertResponse struct {
 	Deal      *DealResponse     `json:"deal,omitempty"`
 	Duplicate bool              `json:"duplicate"`
 }
+
+// ---- 线索发信（契约 6x 节，移植 Node routes/leads.ts 的 POST /api/leads/:id/send-email）----
+
+// LeadSendEmailRequest 是 POST /api/leads/{id}/send-email 的入参。
+//
+// 校验规则照搬 Node 的 sendEmailSchema：to 邮箱格式、subject 1..160、body 10..3000、
+// nextFollowAt 可选缺省空串、requestId trim 后 1..120 可选（幂等键，缺省回落
+// X-Request-Id 头，再缺省生成 UUID）。mailboxId 是 Go 侧新增：指定用哪个邮件账号发
+// （D5 邮件中心的账号，必填）——Node 正本读 users 表的 per-user SMTP 配置，Go 复用
+// 邮件中心账号，发件地址/显示名/SMTP 连接都取账号值。
+type LeadSendEmailRequest struct {
+	To           string `json:"to" binding:"required,email"`
+	Subject      string `json:"subject" binding:"required,min=1,max=160"`
+	Body         string `json:"body" binding:"required,min=10,max=3000"`
+	NextFollowAt string `json:"nextFollowAt"`
+	RequestID    string `json:"requestId"`
+	MailboxID    string `json:"mailboxId" binding:"required"`
+}
+
+// LeadSentEmail 是响应体 sent 对象的形状，对齐 Node sendOutboundEmail 的返回值。
+// simulated 在 Go 侧恒为 false：D5 邮件中心的 SMTP 派发总是真实发信。
+// replayed=true 表示同 requestId 的请求命中了已发信记录，本次为幂等重放，
+// 不再发信、不写新的触点与跟进。
+type LeadSentEmail struct {
+	ID         string `json:"id"`
+	Status     string `json:"status"`
+	Simulated  bool   `json:"simulated"`
+	MessageID  string `json:"messageId"`
+	Replayed   bool   `json:"replayed"`
+	From       string `json:"from"`
+	SenderName string `json:"senderName"`
+	To         string `json:"to"`
+	Company    string `json:"company"`
+	Subject    string `json:"subject"`
+	SentAt     string `json:"sentAt"`
+}
+
+// LeadSendEmailResponse 是 POST /api/leads/{id}/send-email 的响应体：
+// {sent, activity, lead, user}。user 是当前登录用户（/api/auth/me 形状）。
+type LeadSendEmailResponse struct {
+	Sent     LeadSentEmail        `json:"sent"`
+	Activity LeadActivityResponse `json:"activity"`
+	Lead     LeadResponse         `json:"lead"`
+	User     UserResponse         `json:"user"`
+}

@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -51,6 +54,37 @@ const (
 	leadSocialTouchNotFound    = "线索不存在、已删除或无权访问"
 	leadConvertNextAction      = "确认产品、数量与报价要求"
 	leadConvertDealTitleSuffix = " 采购需求"
+
+	// 批次 F4 文案（Node routes/leads.ts:564-661 与 prospect-outreach-eligibility.ts
+	// 逐字；机器码是 Node 的 errorCode 值，落到本项目错误体的 code 字段。资格类
+	// 错误码带 PROSPECT_OUTREACH_ 前缀，派发类带 OUTBOUND_EMAIL_ 前缀）。
+	leadSendAccountMissing    = "账号不存在"
+	leadSendNoRecipient       = "外联目标不能为空"
+	leadSendRecipientMissCode = "PROSPECT_OUTREACH_RECIPIENT_MISSING"
+	leadSendReqIDRequired     = "缺少发信请求编号"
+	leadSendReqIDRequiredCode = "OUTBOUND_EMAIL_REQUEST_ID_REQUIRED"
+	leadSendIdempotencyMsg    = "该 requestId 已用于不同邮件内容"
+	leadSendIdempotencyCode   = "OUTBOUND_EMAIL_IDEMPOTENCY_CONFLICT"
+	leadSendUncertainMsg      = "上一请求的 SMTP 结果尚不能安全确认，系统已阻止重复发送；请先到已发送邮箱核对"
+	leadSendUncertainCode     = "OUTBOUND_EMAIL_DISPATCH_UNCERTAIN"
+	leadSendNotOwned          = "只有对象归属业务员可以发起真实外联"
+	leadSendNotOwnedCode      = "PROSPECT_OUTREACH_NOT_OWNED"
+	leadSendDoNotContact      = "线索已删除或标记为无效，不能发起外联"
+	leadSendDoNotContactCode  = "PROSPECT_OUTREACH_DO_NOT_CONTACT"
+	leadSendNotResolved       = "CRM 对象带有搜客血缘，但对应候选资格记录不存在"
+	leadSendLineageMismatch   = "搜客血缘与当前 CRM 对象归属不一致"
+	leadSendNotResolvedCode   = "PROSPECT_OUTREACH_NOT_RESOLVED"
+	leadSendNotActive         = "搜客对象当前处于排除、抑制或不可联系状态"
+	leadSendNotActiveCode     = "PROSPECT_OUTREACH_NOT_ACTIVE"
+	leadSendNoSavedContact    = "历史 CRM 对象没有可用的已保存联系方式"
+	leadSendNoSavedCode       = "PROSPECT_OUTREACH_RECIPIENT_MISSING"
+	leadSendChannelMismatch   = "实际收件目标必须与 CRM 中已保存的联系方式一致"
+	leadSendChannelCode       = "PROSPECT_OUTREACH_CHANNEL_MISMATCH"
+	leadSendRiskPrefix        = "发信保护："
+	// 风控三条文案（Node assertOutboundEmailRiskPolicy，plan §1.6）。
+	leadSendGuardDaily  = "发信保护：今天已达到每邮箱 %d 封上限"
+	leadSendGuardDomain = "发信保护：同一收件域名 %d 分钟内最多发送 %d 封"
+	leadSendGuardBounce = "发信保护：近 %d 天退信率 %d%%，已暂停外发"
 )
 
 // leadDateRE 匹配 YYYY-MM-DD（转化时判断 nextFollowAt 是否直接可用）。
@@ -113,6 +147,8 @@ type LeadService interface {
 	ConversionPreview(ctx context.Context, actor *ctxs.Principal, id string) (*dto.LeadConversionPreviewResponse, error)
 	// Convert 线索转客户（契约 6a.9）。
 	Convert(ctx context.Context, actor *ctxs.Principal, id string, req dto.LeadConvertRequest) (*dto.LeadConvertResponse, error)
+	// SendEmail 线索发信（契约 6x 节）：资格校验 → 幂等 → 风控 → SMTP 派发 → 留痕。
+	SendEmail(ctx context.Context, actor *ctxs.Principal, id string, req dto.LeadSendEmailRequest) (*dto.LeadSendEmailResponse, error)
 }
 
 type leadService struct {
@@ -121,14 +157,25 @@ type leadService struct {
 	deals     repository.DealRepository
 	users     repository.UserRepository
 	txs       repository.TxManager
+	// 发信（契约 6x 节）：mail 读邮件账号（发件人显示），mail 走 D5 邮件中心派发 SMTP，
+	// outbound 维护发信台账与触点，opps 供搜客血缘候选定位。分层约定：lead service
+	// 不直接持有 SMTP 细节，派发一律通过 MailService 接口。
+	mailRepo repository.MailRepository
+	outbound repository.OutboundEmailRepository
+	opps     repository.WebsiteOpportunityRepository
+	mail     MailService
 }
 
 // NewLeadService 构造线索服务。txs 供写端点包事务（单表也包，见规范第 3 节）；
-// customers/deals/users 供转化与指派端点跨表读写。
+// customers/deals/users 供转化与指派端点跨表读写；mailRepo/outbound/opps/mail 供
+// 发信端点读取账号、维护台账、定位血缘候选与派发 SMTP（契约 6x 节）。
 func NewLeadService(leads repository.LeadRepository, customers repository.CustomerRepository,
 	deals repository.DealRepository, users repository.UserRepository,
-	txs repository.TxManager) LeadService {
-	return &leadService{leads: leads, customers: customers, deals: deals, users: users, txs: txs}
+	txs repository.TxManager, mailRepo repository.MailRepository,
+	outbound repository.OutboundEmailRepository, opps repository.WebsiteOpportunityRepository,
+	mail MailService) LeadService {
+	return &leadService{leads: leads, customers: customers, deals: deals, users: users,
+		txs: txs, mailRepo: mailRepo, outbound: outbound, opps: opps, mail: mail}
 }
 
 // List 返回当前身份可见的线索；trash 为 true 时返回回收站（deleted_at 非空）。
@@ -1176,6 +1223,436 @@ func (s *leadService) SocialTouch(ctx context.Context, actor *ctxs.Principal, id
 		return nil, err
 	}
 	return out, nil
+}
+
+// ---- 批次 F4：线索发信（契约 6x 节，移植 Node routes/leads.ts:564-661）----
+//
+// 顺序固定为：资格校验 → 幂等查重 → 风控限额 → SMTP 派发 → 留痕（台账 / 触点 /
+// 跟进 / 线索回写），与 Node dispatchOutboundEmail（server-core.ts:1225-1312）一致。
+
+// SendEmail 从线索发一封真实邮件。
+//
+// 与 Node 正本的差异（plan 已登记）：mailboxId 由请求传入，指定 D5 邮件中心的账号，
+// 发件地址 / 显示名 / SMTP 连接都取账号值（Node 读 users 表的 per-user SMTP 配置）；
+// SMTP 错误不再逐码翻译（MailService.Send 已返回中文业务错误）；追踪像素与
+// SPF/DKIM 预检不移植。
+func (s *leadService) SendEmail(ctx context.Context, actor *ctxs.Principal, id string, req dto.LeadSendEmailRequest) (*dto.LeadSendEmailResponse, error) {
+	if err := authz.RequireBusinessIdentity(actor); err != nil {
+		return nil, err
+	}
+
+	// 收件人归一（Node sendEmailSchema 精化后的 recipient 口径）。
+	recipient := strings.ToLower(strings.TrimSpace(req.To))
+
+	// ---- 资格校验（prospect-outreach-eligibility.ts 顺序逐字）----
+	// 步骤 1：线索存在性 + 可见性 + 删除态（Node 同一分支：404，plan §1.18）。
+	lead, err := s.findVisibleLead(ctx, actor, id, leadSocialTouchNotFound)
+	if err != nil {
+		return nil, err
+	}
+	if lead.DeletedAt != nil {
+		return nil, errs.ErrNotFound.WithMsg(leadSocialTouchNotFound)
+	}
+	// 步骤 2：归属。只有线索归属业务员本人可以发起真实外联。
+	if lead.OwnerID != actor.UserID {
+		return nil, errs.ErrForbidden.WithMsg(leadSendNotOwned).WithCode(leadSendNotOwnedCode)
+	}
+	// 步骤 3：无效态不能发（409 PROSPECT_OUTREACH_DO_NOT_CONTACT）。
+	if lead.Status == "invalid" {
+		return nil, errs.ErrConflict.WithMsg(leadSendDoNotContact).WithCode(leadSendDoNotContactCode)
+	}
+	// 步骤 4：收件人必填。
+	if recipient == "" {
+		return nil, errs.BadRequest(leadSendNoRecipient).WithCode(leadSendRecipientMissCode)
+	}
+	// 步骤 5：搜客血缘分支。managed = 有 prospect_conversion 来源事件。
+	events, err := s.leads.ListConversionSourceEvents(ctx, lead.ID, lead.TeamID, lead.OwnerID)
+	if err != nil {
+		return nil, err
+	}
+	var candidate *model.WebsiteOpportunity
+	if len(events) > 0 {
+		// managed：定位血缘候选并核对资格状态（Go 无 TenantProspect / ProspectCandidate
+		// 模型，lifecycle_status / exclusion_mode / queue_state 检查不移植，plan 已登记）。
+		candidate, err = s.findLineageCandidate(ctx, lead, events)
+		if err != nil {
+			return nil, err
+		}
+		if candidate == nil {
+			return nil, errs.ErrConflict.WithMsg(leadSendNotResolved).WithCode(leadSendNotResolvedCode)
+		}
+		if candidate.OwnerID != lead.OwnerID {
+			return nil, errs.ErrConflict.WithMsg(leadSendLineageMismatch).WithCode(leadSendNotResolvedCode)
+		}
+		if candidate.OutreachState != nil && *candidate.OutreachState == "suppressed" {
+			return nil, errs.ErrConflict.WithMsg(leadSendNotActive).WithCode(leadSendNotActiveCode)
+		}
+	} else {
+		// historical：收件目标必须与已保存邮箱一致；发信与响应统一用归一后的已存邮箱。
+		saved := strings.ToLower(strings.TrimSpace(lead.Email))
+		if saved == "" {
+			return nil, errs.BadRequest(leadSendNoSavedContact).WithCode(leadSendNoSavedCode)
+		}
+		if recipient != saved {
+			return nil, errs.BadRequest(leadSendChannelMismatch).WithCode(leadSendChannelCode)
+		}
+		recipient = saved
+	}
+
+	// ---- 幂等查重（dispatchOutboundEmail 前半）----
+	ownerID := actor.UserID
+	requestID := strings.TrimSpace(req.RequestID)
+	if requestID == "" {
+		return nil, errs.BadRequest(leadSendReqIDRequired).WithCode(leadSendReqIDRequiredCode)
+	}
+	payload, err := json.Marshal(map[string]string{
+		"entityType": "lead", "entityId": lead.ID,
+		"to": recipient, "subject": req.Subject, "body": req.Body,
+	})
+	if err != nil {
+		return nil, errs.ErrInternal
+	}
+	sum := sha256.Sum256(payload)
+	payloadHash := hex.EncodeToString(sum[:])
+
+	prior, err := s.outbound.FindLogByRequest(ctx, ownerID, requestID)
+	if err != nil {
+		return nil, err
+	}
+	if prior != nil {
+		if prior.PayloadHash != payloadHash {
+			return nil, errs.ErrConflict.WithMsg(leadSendIdempotencyMsg).WithCode(leadSendIdempotencyCode)
+		}
+		if prior.DispatchStatus == "uncertain" || prior.DispatchStatus == "pending" {
+			return nil, errs.ErrConflict.WithMsg(leadSendUncertainMsg).WithCode(leadSendUncertainCode)
+		}
+		// dispatch_status=sent → 幂等重放：不发信、不写新留痕，直接回放上一封。
+		return s.replaySendEmail(ctx, actor, lead, prior, recipient, req)
+	}
+
+	// ---- 风控限额（三条，文案以「发信保护：」开头；普通 Error → 400）----
+	if err := s.checkSendGuards(ctx, ownerID, recipient, time.Now().UTC()); err != nil {
+		return nil, err
+	}
+
+	// ---- 发件账号与身份 ----
+	acc, err := s.mailRepo.GetAccount(ctx, req.MailboxID)
+	if err != nil {
+		return nil, err
+	}
+	user, err := s.users.FindByID(ctx, ownerID)
+	if err != nil {
+		return nil, errs.ErrNotFound.WithMsg(leadSendAccountMissing)
+	}
+	// 台账编号与 message_id：Node `oel_${uuid}` / `<gj-{uuid}@{域}>`，落库存归一值。
+	logID := "oel_" + uuid.NewString()
+	rawMessageID := fmt.Sprintf("<gj-%s@%s>", uuid.NewString(), "goodjob-crm.local")
+	normalizedMessageID := normalizeMessageIDValue(rawMessageID)
+	now := time.Now().UTC()
+
+	// ---- 第一步：先落 pending 台账（独立提交，不进事务）----
+	//
+	// 这是幂等机制的承重墙：SMTP 结果不能安全确认时，下一次请求必须能靠这行账
+	// 判定 uncertain 并阻止重复发送。pending 账若随业务事务回滚，失败现场就丢了，
+	// 重试会变成二次真实发信——所以台账先单独落库，业务留痕再进事务。
+	log := &model.OutboundEmailLog{
+		ID: logID, TeamID: lead.TeamID, OwnerID: ownerID,
+		MessageID: normalizedMessageID, EntityType: "lead", EntityID: lead.ID,
+		Recipient: recipient, Subject: req.Subject, Source: "manual",
+		SentAt: now, CreatedAt: now,
+		RequestID: requestID, PayloadHash: payloadHash,
+		DispatchStatus: "pending", SenderEmail: acc.Email,
+	}
+	if err := s.outbound.CreateLog(ctx, log); err != nil {
+		return nil, err
+	}
+
+	// ---- 第二步：SMTP 派发（走 D5 邮件中心；分层约定：lead service 不碰 SMTP 细节）----
+	msg, err := s.mail.Send(ctx, actor, &dto.MailSendReq{
+		MailboxID: req.MailboxID,
+		To:        recipient,
+		Subject:   req.Subject,
+		Body:      req.Body,
+		EntityID:  lead.ID,
+	})
+	if err != nil {
+		// 派发失败：结果不能安全确认（SMTP 可能已投递），推 uncertain 后原样抛错。
+		log.DispatchStatus = "uncertain"
+		log.DispatchError = truncateErrText(err.Error())
+		if uerr := s.outbound.UpdateLog(ctx, log); uerr != nil {
+			return nil, uerr
+		}
+		return nil, err
+	}
+
+	// ---- 第三步：业务留痕（一个事务：台账推 sent + 触点 + 跟进 + 线索回写）----
+	log.DispatchStatus = "sent"
+	if msg != nil {
+		log.MessageID = normalizeMessageIDValue(msg.ID)
+	}
+
+	var out *dto.LeadSendEmailResponse
+	txErr := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		if err := s.outbound.UpdateLog(ctx, log); err != nil {
+			return err
+		}
+
+		// ---- 留痕 ----
+		// 触点先查重放（ownerId + `send:${requestId}`），已存在不再写新触点。
+		touchRequestID := "send:" + requestID
+		touch, err := s.outbound.FindTouchpoint(ctx, ownerID, touchRequestID)
+		if err != nil {
+			return err
+		}
+		replayed := touch != nil
+		if touch == nil {
+			touch = &model.ProspectTouchpoint{
+				ID: "ptp_" + uuid.NewString(), TeamID: lead.TeamID, OwnerID: ownerID,
+				// prospectCandidateId 恒空串：Node 在 lead 场景同样不传候选 ID（plan §1.72）。
+				ProspectCandidateID: "",
+				TenantProspectID:    candidateTenantProspectID(candidate),
+				OrganizationID:      candidateOrganizationID(candidate), LeadID: lead.ID,
+				Channel: "email", Direction: "outbound", ContactValue: recipient,
+				Subject: req.Subject, Content: req.Body, ReplyClassification: "none",
+				RequestID: touchRequestID, OccurredAt: now, CreatedAt: now,
+				MessageID: log.MessageID, EventType: "send",
+			}
+			if err := s.outbound.CreateTouchpoint(ctx, touch); err != nil {
+				return err
+			}
+		}
+
+		// 跟进记录只在非重放时落库（Node：仅 !replayedTouchpoint 时 unshift activity）。
+		activity := model.LeadActivity{
+			ID: "la_" + newLeadUniquePart(), LeadID: lead.ID, Type: "email",
+			Content: "邮件发送：" + req.Subject, OperatorID: ownerID,
+			NextFollowAt: req.NextFollowAt,
+			CreatedAt:    now,
+		}
+		if !replayed {
+			if err := s.leads.CreateActivity(ctx, &activity); err != nil {
+				return err
+			}
+		}
+
+		// 线索回写：lastActivityAt=「刚刚」、status new→following、nextFollowAt 有值才覆盖。
+		lead.LastActivityAt = leadLastActivityNow
+		if lead.Status == "new" {
+			lead.Status = "following"
+		}
+		if req.NextFollowAt != "" {
+			lead.NextFollowAt = req.NextFollowAt
+		}
+		if err := s.leads.Update(ctx, lead); err != nil {
+			return err
+		}
+
+		// ---- 响应组装（Node sendOutboundEmail 返回值形状）----
+		senderName := acc.Name
+		if user.EmailSenderName != "" {
+			senderName = user.EmailSenderName
+		}
+		out = &dto.LeadSendEmailResponse{
+			Sent: dto.LeadSentEmail{
+				ID: log.ID, Status: log.DispatchStatus, Simulated: false,
+				MessageID: log.MessageID, Replayed: replayed,
+				From: acc.Email, SenderName: senderName, To: recipient,
+				Company: lead.Company, Subject: req.Subject, SentAt: formatJSONTime(now),
+			},
+			Activity: leadActivityResponse(&activity),
+			Lead:     leadToResponse(lead),
+			User:     *toUserResponse(user),
+		}
+		return nil
+	})
+	if txErr != nil {
+		return nil, txErr
+	}
+	return out, nil
+}
+
+// replaySendEmail 组装幂等重放响应：sent 带 replayed=true，回放台账行的字段，
+// 不发信、不写任何新数据（Node 重放路径直接返回既有台账 + 线索现状）。
+func (s *leadService) replaySendEmail(ctx context.Context, actor *ctxs.Principal, lead *model.Lead,
+	prior *model.OutboundEmailLog, recipient string, req dto.LeadSendEmailRequest,
+) (*dto.LeadSendEmailResponse, error) {
+	user, err := s.users.FindByID(ctx, actor.UserID)
+	if err != nil {
+		return nil, errs.ErrNotFound.WithMsg(leadSendAccountMissing)
+	}
+	senderName := user.Name
+	if user.EmailSenderName != "" {
+		senderName = user.EmailSenderName
+	}
+	now := time.Now().UTC()
+	activity := model.LeadActivity{
+		ID: "la_" + newLeadUniquePart(), LeadID: lead.ID, Type: "email",
+		Content: "邮件发送：" + req.Subject, OperatorID: actor.UserID,
+		CreatedAt: now,
+	}
+	return &dto.LeadSendEmailResponse{
+		Sent: dto.LeadSentEmail{
+			ID: prior.ID, Status: prior.DispatchStatus, Simulated: false,
+			MessageID: prior.MessageID, Replayed: true,
+			From: prior.SenderEmail, SenderName: senderName, To: recipient,
+			Company: lead.Company, Subject: prior.Subject, SentAt: formatJSONTime(prior.SentAt),
+		},
+		Activity: leadActivityResponse(&activity),
+		Lead:     leadToResponse(lead),
+		User:     *toUserResponse(user),
+	}, nil
+}
+
+// findLineageCandidate 在 website_opportunities 里定位搜客血缘候选
+// （Node prospect-outreach-eligibility.ts 的 website_opportunities 查询）：
+// 同团队 + 同归属 +（leadId 命中 或 tenantProspectId 命中来源事件的 externalId /
+// rawPayload JSON 的 prospectId）。命中多条取最新一条；都不命中返回 (nil, nil)。
+func (s *leadService) findLineageCandidate(ctx context.Context, lead *model.Lead, events []model.LeadSourceEvent) (*model.WebsiteOpportunity, error) {
+	// 收集来源事件里的候选定位值：externalId 与 rawPayload JSON 的 prospectId 字段。
+	ids := make([]string, 0, len(events)*2)
+	for i := range events {
+		e := &events[i]
+		if e.ExternalID != "" {
+			ids = append(ids, e.ExternalID)
+		}
+		if e.RawPayload != "" {
+			var payload struct {
+				ProspectID string `json:"prospectId"`
+			}
+			if json.Unmarshal([]byte(e.RawPayload), &payload) == nil && payload.ProspectID != "" {
+				ids = append(ids, payload.ProspectID)
+			}
+		}
+	}
+
+	ops, err := s.opps.ListAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var best *model.WebsiteOpportunity
+	for i := range ops {
+		op := &ops[i]
+		if op.TeamID != lead.TeamID || op.OwnerID != lead.OwnerID {
+			continue
+		}
+		hit := false
+		if op.LeadID != nil && *op.LeadID == lead.ID {
+			hit = true
+		}
+		if !hit && op.TenantProspectID != nil {
+			tp := *op.TenantProspectID
+			for _, v := range ids {
+				if v == tp {
+					hit = true
+					break
+				}
+			}
+		}
+		if !hit {
+			continue
+		}
+		// ListAll 按 created_at DESC 排序，首条命中即最新。
+		if best == nil {
+			best = op
+		}
+	}
+	return best, nil
+}
+
+// checkSendGuards 是发信风控的三条限额（Node sendOutboundEmail 的发信保护），全部
+// 在 ListSentLogsSince 一次查询的结果上内存过滤，文案以「发信保护：」开头、按
+// 普通 Error 折 400：
+//  1. 单业务员单日上限 50 封；
+//  2. 同一收件域名 10 分钟窗口上限 5 封；
+//  3. 近 7 天样本 ≥20 且退信率 ≥10% 时拦截。
+func (s *leadService) checkSendGuards(ctx context.Context, ownerID, recipient string, now time.Time) error {
+	logs, err := s.outbound.ListSentLogsSince(ctx, ownerID, now.Add(-7*24*time.Hour))
+	if err != nil {
+		return err
+	}
+
+	// 限额 1：当天（UTC 自然日）派发成功数。
+	sentToday := 0
+	// 限额 2：同域 10 分钟窗口。
+	domain := domainOf(recipient)
+	windowStart := now.Add(-10 * time.Minute)
+	sameDomainRecent := 0
+	// 限额 3：7 天退信率。
+	sentWeek := 0
+	bouncedWeek := 0
+	for i := range logs {
+		l := &logs[i]
+		sentWeek++
+		if l.BouncedAt != nil {
+			bouncedWeek++
+		}
+		if sameDay(l.SentAt, now) {
+			sentToday++
+		}
+		if domain != "" && domainOf(l.Recipient) == domain && l.SentAt.After(windowStart) {
+			sameDomainRecent++
+		}
+	}
+	if sentToday >= 50 {
+		return errs.BadRequest(fmt.Sprintf(leadSendGuardDaily, sentToday))
+	}
+	if domain != "" && sameDomainRecent >= 5 {
+		return errs.BadRequest(fmt.Sprintf(leadSendGuardDomain, 10, sameDomainRecent))
+	}
+	if sentWeek >= 20 && bouncedWeek*10 >= sentWeek {
+		return errs.BadRequest(fmt.Sprintf(leadSendGuardBounce, 7, bouncedWeek*100/sentWeek))
+	}
+	return nil
+}
+
+// domainOf 抽邮箱的 @ 后缀并小写；非邮箱返回空串。
+func domainOf(addr string) string {
+	at := strings.LastIndex(addr, "@")
+	if at < 0 || at == len(addr)-1 {
+		return ""
+	}
+	return strings.ToLower(addr[at+1:])
+}
+
+// sameDay 判断两个时间是否同一 UTC 自然日。
+func sameDay(a, b time.Time) bool {
+	ay, am, ad := a.UTC().Date()
+	by, bm, bd := b.UTC().Date()
+	return ay == by && am == bm && ad == bd
+}
+
+// normalizeMessageIDValue 复刻 Node normalizeMessageIdValue：去尖括号、转小写。
+func normalizeMessageIDValue(v string) string {
+	v = strings.TrimPrefix(v, "<")
+	v = strings.TrimSuffix(v, ">")
+	return strings.ToLower(strings.TrimSpace(v))
+}
+
+// truncateErrText 把台账 dispatch_error 截到 1000 字符（Node 的 .slice(0, 1000)）。
+func truncateErrText(s string) string {
+	r := []rune(s)
+	if len(r) > 1000 {
+		return string(r[:1000])
+	}
+	return s
+}
+
+// candidateTenantProspectID / candidateOrganizationID 从血缘候选取触点两列；
+// 无候选时恒空串。Go 无 TenantProspect 模型，触点的 tenant_prospect_id 只在
+// 候选命中时取其列值（plan 已登记的简化）；prospect_candidate_id 恒空串对齐 Node
+// lead 场景（Node 同样不传候选 ID）。
+func candidateTenantProspectID(op *model.WebsiteOpportunity) string {
+	if op == nil || op.TenantProspectID == nil {
+		return ""
+	}
+	return *op.TenantProspectID
+}
+
+func candidateOrganizationID(op *model.WebsiteOpportunity) string {
+	if op == nil || op.OrganizationID == nil {
+		return ""
+	}
+	return *op.OrganizationID
 }
 
 // ---- 批次 2：转化（契约 6a.9，Node routes/leads.ts:108-146 与 663-796）----

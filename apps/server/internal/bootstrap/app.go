@@ -121,6 +121,9 @@ var models = []any{
 	// 线索写端点（契约 6a 节）：跟进留痕与来源事件两张表。
 	&model.LeadActivity{},
 	&model.LeadSourceEvent{},
+	// 线索发信（契约 6x 节，批次 F4）：发信台账与外联触点两张表。
+	&model.OutboundEmailLog{},
+	&model.ProspectTouchpoint{},
 	// 成员与组织域（TODO C1）：租户、成员身份、组织树、角色与授权审计。
 	&model.Tenant{},
 	&model.TenantMembership{},
@@ -240,8 +243,20 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// 线索：列表复用客户可见性规则（canSeeOwner）；写端点用 txs 包事务（契约 6a 节）。
 	// 批次 2 起还要 customers / deals / users 三个仓储：指派要查接收人与姓名，
 	// 转化要按 id 查客户、建商机与事件。
+	// 批次 F4 起再注入发信四件套（契约 6x 节）：mailRepo 读邮件账号、outbound
+	// 维护发信台账与触点、opps 定位搜客血缘候选、mailSvc 派发 SMTP（D5 邮件中心），
+	// 所以 mailSvc 的构造必须上移到 leadSvc 之前。
 	leadRepo := repository.NewLeadRepository(db)
-	leadSvc := service.NewLeadService(leadRepo, customerRepo, dealRepo, userRepo, txs)
+	mailRepo := repository.NewMailRepository(db)
+	mailSvc := service.NewMailService(mailRepo, cfg.Mail, log)
+	outboundRepo := repository.NewOutboundEmailRepository(db)
+	// 网站商机：沿用 Node 原库 website_opportunities，只读；按 canSeeOwner 过滤，
+	// 派生 searchReport 与发信资格灯（见契约 6r 的降级清单）。
+	// 仓储先于 leadSvc 构造：线索发信要在这里定位搜客血缘候选（契约 6x 节）。
+	websiteOpportunityRepo := repository.NewWebsiteOpportunityRepository(db)
+	websiteOpportunitySvc := service.NewWebsiteOpportunityService(websiteOpportunityRepo)
+	leadSvc := service.NewLeadService(leadRepo, customerRepo, dealRepo, userRepo, txs,
+		mailRepo, outboundRepo, websiteOpportunityRepo, mailSvc)
 
 	// 待办：个人数据，只返回本人；写端点用 txs 包事务（契约 6c.1）。
 	todoRepo := repository.NewTodoRepository(db)
@@ -330,11 +345,6 @@ func New(cfg *config.Config, version string) (*App, error) {
 	orderSvc := service.NewOrderWriteService(orderRepo, customerRepo, dealRepo,
 		shipmentRepo, tradeDocumentRepo, knowledgeAssetRepo, userRepo, txs)
 
-	// 网站商机：沿用 Node 原库 website_opportunities，只读；按 canSeeOwner 过滤，
-	// 派生 searchReport 与发信资格灯（见契约 6r 的降级清单）。
-	websiteOpportunityRepo := repository.NewWebsiteOpportunityRepository(db)
-	websiteOpportunitySvc := service.NewWebsiteOpportunityService(websiteOpportunityRepo)
-
 	// 成员与组织（TODO C1）：成员/组织读写 + 授权版本 bump 与审计；密码摘要复用 authSvc。
 	iamMgmtRepo := repository.NewIamMgmtRepository(db)
 	// 权限目录播种（TODO C2）：AutoMigrate 库上补种子；既有库已有目录则跳过。
@@ -360,10 +370,6 @@ func New(cfg *config.Config, version string) (*App, error) {
 	approvalRepo := repository.NewApprovalRepository(db)
 	approvalSvc := service.NewApprovalService(approvalRepo, txs)
 	approvalHandler := handler.NewApprovalHandler(approvalSvc)
-
-	// 邮件中心（TODO D5）：账号/邮件/游标三仓储 + 同步与发送服务。
-	mailRepo := repository.NewMailRepository(db)
-	mailSvc := service.NewMailService(mailRepo, cfg.Mail, log)
 
 	// ---- 定时任务（TODO D6）----
 	// 目前只注册提醒规则调度器这一条：GoWork 已有 reminders/todos/customers/deals

@@ -102,6 +102,10 @@ func (f *fakeLeadRepo) DeleteSourceEventsByLead(_ context.Context, leadID string
 	return n, nil
 }
 
+func (f *fakeLeadRepo) ListConversionSourceEvents(_ context.Context, _ string, _, _ string) ([]model.LeadSourceEvent, error) {
+	return nil, nil
+}
+
 func (f *fakeLeadRepo) DeleteActivitiesByLead(_ context.Context, leadID string) (int64, error) {
 	var kept []model.LeadActivity
 	n := int64(0)

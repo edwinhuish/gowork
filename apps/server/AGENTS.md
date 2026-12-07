@@ -170,6 +170,30 @@ grade/status 非法值清洗（→C / →active）而不是拒绝；`leadTimeDay
   线索收尾 status=converted、stage=已转化、记转化指针、`nextFollowAt` 清空、system 活动
   「确认并入库：关联客户 <公司>[，创建商机 <标题>]」。**本服务不做 Node 的 create
   新客户分支**（Node 也没有——两端都只支持 existing）。
+- `POST /api/leads/{id}/send-email`（契约 6x 节）：顺序固定**资格校验 → 幂等 →
+  风控 → SMTP 派发 → 留痕**。资格：删除态随 404「线索不存在、已删除或无权访问」；
+  非归属 403 `PROSPECT_OUTREACH_NOT_OWNED`；status=invalid 409
+  `PROSPECT_OUTREACH_DO_NOT_CONTACT`；managed（有 `prospect_conversion` 来源事件）
+  查 website_opportunities 血缘候选（无候选/归属不一致 409
+  `PROSPECT_OUTREACH_NOT_RESOLVED`、suppressed 409 `PROSPECT_OUTREACH_NOT_ACTIVE`），
+  historical 要求 to 与 `lead.email` 归一一致（空 400 `PROSPECT_OUTREACH_RECIPIENT_MISSING`、
+  不一致 400 `PROSPECT_OUTREACH_CHANNEL_MISMATCH`；通过后 to 统一取归一化已存邮箱）。
+  幂等：requestId 必填（缺 400 `OUTBOUND_EMAIL_REQUEST_ID_REQUIRED`），
+  payloadHash=SHA-256(entity/entity/to/subject/body)，hash 不符 409
+  `OUTBOUND_EMAIL_IDEMPOTENCY_CONFLICT`、pending/uncertain 409
+  `OUTBOUND_EMAIL_DISPATCH_UNCERTAIN`、sent → 重放 `replayed:true` 不发信不写新留痕；
+  pending 台账先独立落库再派发，SMTP 失败推 uncertain（dispatchError 截 1000）后抛错。
+  风控三条（outbound_email_logs 上内存过滤）：单日 50 封、同域 10 分钟 5 封、
+  7 天 ≥20 样本退信率 ≥10%，文案以「发信保护：」开头按 400。留痕：outbound_email_logs
+  （`oel_`）、prospect_touchpoints（requestId 带 `send:` 前缀，先查重放，
+  prospectCandidateId 恒空串）、email 跟进「邮件发送：<主题>」（仅非重放，
+  nextFollowAt 随活动落库）、线索 lastActivityAt=「刚刚」+ status new→following +
+  nextFollowAt 有值才覆盖。请求 `mailboxId` 指定 D5 邮件账号（Go 差异：Node 读
+  users 表 per-user SMTP 配置），SMTP 派发走 MailService.Send 接口（分层约定：
+  lead service 不碰 SMTP 细节）。响应
+  `{sent{id,status,simulated,messageId,replayed,from,senderName,to,company,subject,sentAt}, activity, lead, user}`。
+  实现入口 `service/lead.go` 的 SendEmail / findLineageCandidate / checkSendGuards、
+  `repository/outbound_email.go`、`model/outbound_email.go`、`server/lead_send_email_test.go`。
 
 **商机列表也已接真实查询**：`GET /api/deals` → `{deals:[...], events:[...]}`。`deals` 按团队取、
 `authz.CanSeeOwner` 过滤、**不排序**（对齐 Node 的 `SELECT *`）；`events` 只含可见商机的事件、按 `createdAt` 倒序、
