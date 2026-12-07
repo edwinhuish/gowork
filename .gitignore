@@ -38,3 +38,7 @@ logs/
 # AI
 .ai/
 .trae-html-share-packages/
+
+# Trae 本地产物不入库，仅保留团队共享的 rules 入口
+.trae/*
+!.trae/rules/
