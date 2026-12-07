@@ -59,7 +59,9 @@ type Handlers struct {
 	WebsiteOpportunity *handler.WebsiteOpportunityHandler
 	Order              *handler.OrderHandler
 	IamMgmt            *handler.IamMgmtHandler
-	Approval           *handler.ApprovalHandler
+	// Platform 是平台管理面端点组（/api/platform/v1/*，TODO F1）。
+	Platform *handler.PlatformHandler
+	Approval *handler.ApprovalHandler
 	// Mail 是邮件中心端点组（/api/mail-center/...，TODO D5）；nil 表示不挂载
 	//（测试环境可省）。全部纯 JSON，走 Fuego 常规链。
 	Mail *handler.MailHandler
@@ -443,6 +445,67 @@ func registerRoutes(
 	)
 	fuego.Post(s, "/api/v1/access/evaluate-preview", h.IamMgmt.EvaluatePreview,
 		slices.Concat(doc("evaluateAccessPreview", "权限求值预览", "iam"), secured)...,
+	)
+
+	// ---- 平台管理面（TODO F1，/api/platform/v1/*）----
+	// 门禁在 service（requirePlatformPermission 查 platform_* 四表，无权限统一 403）；
+	// 路由层只声明鉴权与失败码。静态段（bootstrap-admin / start-session / terminate）
+	// 与 {id} 通配是兄弟路径，Go 1.22 mux 按最长前缀命中，注册顺序无关。
+	platformRead := slices.Concat(
+		secured,
+		errorResponses(http.StatusForbidden),
+	)
+	platformWrite := slices.Concat(
+		secured,
+		errorResponses(http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict),
+	)
+	fuego.Get(s, "/api/platform/v1/overview", h.Platform.PlatformOverview,
+		slices.Concat(doc("platformOverview", "平台运维总览", "platform"), platformRead)...,
+	)
+	fuego.Get(s, "/api/platform/v1/tenants", h.Platform.PlatformTenantList,
+		slices.Concat(doc("platformTenantList", "平台租户列表", "platform"), platformRead)...,
+	)
+	fuego.Post(s, "/api/platform/v1/tenants", h.Platform.PlatformTenantCreate,
+		slices.Concat(doc("platformTenantCreate", "平台创建租户", "platform"), platformWrite)...,
+	)
+	fuego.Post(s, "/api/platform/v1/tenants/{id}/bootstrap-admin", h.Platform.PlatformTenantBootstrapAdmin,
+		slices.Concat(doc("platformTenantBootstrapAdmin", "平台初始化租户管理员", "platform"), platformWrite)...,
+	)
+	fuego.Post(s, "/api/platform/v1/tenants/{id}/suspend", h.Platform.PlatformTenantSuspend,
+		slices.Concat(doc("platformTenantSuspend", "平台停用租户", "platform"), platformWrite)...,
+	)
+	fuego.Post(s, "/api/platform/v1/tenants/{id}/restore", h.Platform.PlatformTenantRestore,
+		slices.Concat(doc("platformTenantRestore", "平台恢复租户", "platform"), platformWrite)...,
+	)
+	fuego.Get(s, "/api/platform/v1/operators", h.Platform.PlatformOperatorList,
+		slices.Concat(doc("platformOperatorList", "平台运维人员列表", "platform"), platformRead)...,
+	)
+	fuego.Get(s, "/api/platform/v1/support-requests", h.Platform.PlatformSupportRequestList,
+		slices.Concat(doc("platformSupportRequestList", "支持访问申请列表", "platform"), platformRead)...,
+	)
+	fuego.Post(s, "/api/platform/v1/support-requests", h.Platform.PlatformSupportRequestCreate,
+		slices.Concat(doc("platformSupportRequestCreate", "创建支持访问申请", "platform"), platformWrite)...,
+	)
+	fuego.Post(s, "/api/platform/v1/support-requests/{id}/start-session", h.Platform.PlatformSupportSessionStart,
+		slices.Concat(doc("platformSupportSessionStart", "启动支持访问会话", "platform"), platformWrite)...,
+	)
+	fuego.Post(s, "/api/platform/v1/support-requests/{id}/approve", h.Platform.PlatformSupportApprove,
+		slices.Concat(doc("platformSupportRequestApprove", "批准支持访问申请", "platform"), platformWrite)...,
+	)
+	fuego.Post(s, "/api/platform/v1/support-requests/{id}/reject", h.Platform.PlatformSupportReject,
+		slices.Concat(doc("platformSupportRequestReject", "拒绝支持访问申请", "platform"), platformWrite)...,
+	)
+	fuego.Post(s, "/api/platform/v1/support-sessions/{id}/terminate", h.Platform.PlatformSessionTerminate,
+		slices.Concat(doc("platformSupportSessionTerminate", "结束支持访问会话", "platform"), platformWrite)...,
+	)
+	fuego.Get(s, "/api/platform/v1/support-sessions/{id}/resources/{resource}", h.Platform.PlatformSessionResource,
+		slices.Concat(doc("platformSupportSessionResource", "读取支持会话内租户数据", "platform"), platformRead)...,
+	)
+	fuego.Get(s, "/api/platform/v1/health", h.Platform.PlatformHealth,
+		slices.Concat(doc("platformHealth", "平台服务健康检查", "platform"), platformRead)...,
+	)
+	fuego.Get(s, "/api/platform/v1/audit", h.Platform.PlatformAuditList,
+		slices.Concat(doc("platformAuditList", "平台操作审计列表", "platform"), platformRead)...,
 	)
 
 	// ---- 审批域（TODO C4）----

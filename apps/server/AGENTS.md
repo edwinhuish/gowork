@@ -662,6 +662,30 @@ permissions: {code: scope[]}, revision: "<authz_revision>:<membership_auth_versi
 （Node 是 inactive 空 iam 快照）。测试 `server/iam_snapshot_test.go`（三分支 + DROP TABLE
 降级 + 401）。
 
+### 平台管理面（platform）
+
+16 条端点前缀 `/api/platform/v1/*`（契约 6w 节），仅平台运营身份使用。门禁链固定在
+`service/platform.go` 的 `requirePlatformPermission`：`platform_operators`（active）→
+`platform_operator_role_assignments` → `platform_roles`（active）→ `platform_role_permissions`
+含对应权限码，缺身份/缺码都是 403。端点组：overview（dashboard.read）、tenants
+（metadata.read / create / suspend / restore / bootstrap-admin——建租户同事务撒三模板角色
+company_admin/sales_manager/sales_rep，bootstrap-admin 返回明文 initialPassword）、operators、
+support-requests（列表·申请·approve/reject·start-session）、support-sessions
+（`resources/{resource}` 读租户数据前 50 条 + access_count+1、terminate）、health、audit。
+响应键是复数集合名（`{tenants}`/`{requests}`/`{events}`），不是 `items`。
+
+两条**从 Node 带过来的横切口径**（所有校验都照此写，别回退成 Go 惯例）：
+
+1. **校验先于权限门禁**：请求体校验在 `requirePlatformPermission` 之前——body 不合法时
+   未授权请求拿 400 而不是 403（Node 的 zod 在路由层先行）。
+2. **长度按字符数**：中文「N 个字符以内」类校验用 rune 计数（`len([]rune(s))`），不能用
+   `len(s)`——那按字节算，1 汉字 = 3 字节，中文校验会一刀切错（对齐 JS `.length`）。
+
+seatLimit 钳 [1,10000]、planCode 截 40 字符、requestedMinutes 钳 [1,60] 是**钳制不报错**
+（Node `Math.max/Math.min/slice` 语义）；reason/reviewNote 的长度越界才是 400。
+ID 前缀沿用 IAM 惯例（`tenant_`/`tle_`/`sar_`/`ssn_`/`paudit_` + 24 位短 id）。
+测试 `server/platform_test.go`（未授权矩阵/审批链路/钳制/自批拒绝/审计行）。
+
 ### 登录锁定、写端点幂等与兼容层
 
 - **登录失败锁定**：同一邮箱连续失败达到 5 次后，下一次尝试返回 `429`，期间不再比对密码；

@@ -8,12 +8,19 @@ import "time"
 // Tenant 映射 tenants 表：租户（公司）主档，authz_revision 是授权版本号，
 // 每次成员/组织变更后 +1（Node 的 bumpRevision）。
 type Tenant struct {
-	ID            string    `gorm:"column:id;primaryKey" json:"id"`
-	Name          string    `gorm:"column:name" json:"name"`
-	Status        string    `gorm:"column:status" json:"status"`
-	AuthzRevision int       `gorm:"column:authz_revision" json:"authzRevision"`
-	CreatedAt     time.Time `gorm:"column:created_at" json:"createdAt"`
-	UpdatedAt     time.Time `gorm:"column:updated_at" json:"updatedAt"`
+	ID            string     `gorm:"column:id;primaryKey" json:"id"`
+	Code          string     `gorm:"column:code;uniqueIndex" json:"code"`
+	Name          string     `gorm:"column:name" json:"name"`
+	Status        string     `gorm:"column:status" json:"status"`
+	PlanCode      string     `gorm:"column:plan_code" json:"planCode"`
+	SeatLimit     int        `gorm:"column:seat_limit" json:"seatLimit"`
+	TrialExpires  *time.Time `gorm:"column:trial_expires_at" json:"trialExpiresAt"`
+	DataRegion    string     `gorm:"column:data_region" json:"dataRegion"`
+	Timezone      string     `gorm:"column:timezone" json:"timezone"`
+	Locale        string     `gorm:"column:locale" json:"locale"`
+	AuthzRevision int64      `gorm:"column:authz_revision" json:"authzRevision"`
+	CreatedAt     time.Time  `gorm:"column:created_at" json:"createdAt"`
+	UpdatedAt     time.Time  `gorm:"column:updated_at" json:"updatedAt"`
 }
 
 func (Tenant) TableName() string { return "tenants" }
@@ -182,11 +189,15 @@ func (MemberPermissionGrant) TableName() string { return "member_permission_gran
 
 // PlatformOperator 映射 platform_operators 表：平台运维账号。
 // 成员删除前要检查目标是否同时是平台运维（是则拒绝）。
+// MfaRequired / UpdatedAt 由 TODO F1（平台管理面）补齐：列表端点输出
+// mfaRequired 与 updatedAt，列沿用 Node 原库。
 type PlatformOperator struct {
-	ID        string    `gorm:"column:id;primaryKey" json:"id"`
-	UserID    string    `gorm:"column:user_id;index" json:"userId"`
-	Status    string    `gorm:"column:status" json:"status"`
-	CreatedAt time.Time `gorm:"column:created_at" json:"createdAt"`
+	ID          string    `gorm:"column:id;primaryKey" json:"id"`
+	UserID      string    `gorm:"column:user_id;index" json:"userId"`
+	Status      string    `gorm:"column:status" json:"status"`
+	MfaRequired bool      `gorm:"column:mfa_required" json:"mfaRequired"`
+	CreatedAt   time.Time `gorm:"column:created_at" json:"createdAt"`
+	UpdatedAt   time.Time `gorm:"column:updated_at" json:"updatedAt"`
 }
 
 func (PlatformOperator) TableName() string { return "platform_operators" }

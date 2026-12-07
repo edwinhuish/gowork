@@ -150,6 +150,15 @@ var models = []any{
 	&model.MailAccount{},
 	&model.MailMessage{},
 	&model.MailSyncState{},
+	// 平台管理面（TODO F1）：平台角色/权限/运维角色分配、审计、支持申请与会话、
+	// 租户生命周期留痕。platform_operators 在 TODO C3 已注册。
+	&model.PlatformRole{},
+	&model.PlatformRolePermission{},
+	&model.PlatformOperatorRoleAssignment{},
+	&model.PlatformAuditEvent{},
+	&model.SupportAccessRequest{},
+	&model.SupportSession{},
+	&model.TenantLifecycleEvent{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -339,6 +348,11 @@ func New(cfg *config.Config, version string) (*App, error) {
 	iamMgmtSvc := service.NewIamMgmtService(iamMgmtRepo, txs, authSvc)
 	iamMgmtHandler := handler.NewIamMgmtHandler(iamMgmtSvc)
 
+	// 平台管理面（TODO F1）：/api/platform/v1/* 端点，复用 txs 与 authSvc（密码摘要）。
+	platformRepo := repository.NewPlatformRepository(db)
+	platformSvc := service.NewPlatformService(platformRepo, txs, authSvc)
+	platformHandler := handler.NewPlatformHandler(platformSvc)
+
 	// IAM 快照服务补上求值正本依赖（iam 分支的 permissions 聚合用 ResolvePermissionScopes）。
 	iamSvc = service.NewIamService(service.NewIamSnapshotLoader(iamRepo, iamMgmtSvc))
 
@@ -422,6 +436,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		WebsiteOpportunity: handler.NewWebsiteOpportunityHandler(websiteOpportunitySvc),
 		Order:              handler.NewOrderHandler(orderSvc),
 		IamMgmt:            iamMgmtHandler,
+		Platform:           platformHandler,
 		Approval:           approvalHandler,
 		Mail:               handler.NewMailHandler(mailSvc),
 		Plugins:            pluginHostHandler(pluginHost),

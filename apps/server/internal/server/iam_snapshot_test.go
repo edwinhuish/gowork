@@ -122,9 +122,9 @@ func TestIamSnapshotPlatformBranch(t *testing.T) {
 	token, _ := login(t, srv, "admin@example.com", "admin123")
 
 	for _, ddl := range []string{
-		`CREATE TABLE platform_roles (id TEXT PRIMARY KEY, code TEXT, name TEXT, status TEXT)`,
-		`CREATE TABLE platform_role_permissions (role_id TEXT, permission_code TEXT)`,
-		`CREATE TABLE platform_operator_role_assignments (operator_id TEXT, role_id TEXT, status TEXT)`,
+		`CREATE TABLE IF NOT EXISTS platform_roles (id TEXT PRIMARY KEY, code TEXT, name TEXT, status TEXT)`,
+		`CREATE TABLE IF NOT EXISTS platform_role_permissions (role_id TEXT, permission_code TEXT)`,
+		`CREATE TABLE IF NOT EXISTS platform_operator_role_assignments (operator_id TEXT, role_id TEXT, status TEXT)`,
 	} {
 		if err := app.DB.Exec(ddl).Error; err != nil {
 			t.Fatalf("建平台表: %v", err)

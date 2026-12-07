@@ -1435,6 +1435,49 @@ approved 落 outbox 事件。关键失败文案（逐字对拍 Node）：任务�
 （图规范化/校验/条件求值）、`repository/approval.go`、`handler/approval.go`、
 `model/approval.go`、`dto/approval.go`、`server/approval_test.go`。
 
+## 6w. 平台管理面（已接真实写入）
+
+16 条端点，前缀 `/api/platform/v1`，仅平台运营身份使用。响应为裸 JSON、键为复数集合名
+（`{generatedAt, metrics}` / `{tenants}` / `{operators}` / `{requests}` / `{sessions}` /
+`{services}` / `{events}`），与 Node 一致（不是统一的 `items`）。
+
+门禁：登录身份必须能解析出平台运营者（`platform_operators` 有行且 status=active），
+再按动作查 `platform_operator_role_assignments` → `platform_roles`（active）→
+`platform_role_permissions` 是否含对应权限码；无身份 403「当前账号不是平台运营人员」、
+无权限码 403「缺少平台权限：<code>」。
+
+| 端点 | 权限码 | 语义与关键失败 |
+|---|---|---|
+| `GET /overview` | `platform.dashboard.read` | `{generatedAt, metrics}`（tenantCount/activeTenantCount/suspendedTenantCount/activeMemberCount/pendingSupportCount/activeSupportCount/todayAuditCount） |
+| `GET /tenants` | `platform.tenant.metadata.read` | `{tenants}`，updatedAt 倒序 |
+| `POST /tenants` | `platform.tenant.create` | 建租户（trial/Asia-Shanghai/zh-CN）+ 初始 organization_units/users + 三个模板角色（company_admin/sales_manager/sales_rep，按 legacy 权限目录展开绑定）同事务；code 小写唯一 `409 code=TENANT_CODE_DUPLICATE`「公司编码已存在：X」；seatLimit 钳 [1,10000]、planCode 截 40 字符**不报错**（Node 钳制语义）；`name/code/reason` 2..200/2..64/2..500 字符（校验先于门禁） |
+| `POST /tenants/{id}/suspend`、`/restore` | `platform.tenant.suspend` / `platform.tenant.restore` | reason 必填 4..500 字符；closed 409「已关闭公司不能通过该操作恢复」；写 tenant_lifecycle_events（`tle_` 前缀） |
+| `POST /tenants/{id}/bootstrap-admin` | `platform.tenant.admin.bootstrap` | 建管理员账号 + membership + company_admin 角色绑定同事务；密码 12..200、email 正则 `409 code=USER_EMAIL_DUPLICATE`「邮箱已被使用：X」；响应含初始密码明文 `{user, membership, roleAssignment, initialPassword}`（与 Node 一致，仅平台运营者可见） |
+| `GET /operators` | `platform.operator.read` | `{operators}`，含 roleCodes/permissionCodes 聚合 |
+| `GET /support-requests` | `platform.support.request.create`（列表复用申请码） | `{requests}`，createdAt 倒序；顺带把过期 pending 申请标 expired |
+| `POST /support-requests` | `platform.support.request.create` | 申请只读支持访问：permissionCodes 限白名单 4 个只读码（customer/lead/deal/daily_report .read）、requestedMinutes 钳 [1,60]、ticketNo 3..120、reason 6..500（校验先于门禁）；`{ok, requestId, status, auditId}` |
+| `POST /support-requests/{id}/approve`、`/reject` | `platform.support.request.approve` | reviewNote 3..500 字符（校验先于门禁）；仅 pending 未过期，否则 409「该申请已失效或已处理」；**申请人不能自批** 403「申请人不能审批自己的支持访问申请」；approve 只改申请状态（会话由 start-session 建） |
+| `POST /support-requests/{id}/start-session` | `platform.support.session.start` | 仅 approved 申请且申请人本人 403「只有申请人可以启动该支持会话」；同申请已有会话则复用（`reused:true`，不落审计）；新建 `ssn_` 会话 expiresAt=now+requestedMinutes |
+| `GET /support-sessions/{id}/resources/{resource}` | `platform.support.session.start` | resource 枚举 customers/leads/deals/daily-reports → 对应只读码；会话须 active 未过期且属于本人 403「支持会话不存在、已结束或已过期」；未含该码 403「该支持会话未申请此读取范围」；返回租户内该资源前 50 条 + access_count+1 + 审计 |
+| `POST /support-sessions/{id}/terminate` | `platform.support.session.terminate` | reason 2..500 字符（校验先于门禁）；非 active 会话幂等 OK 不改状态；active → terminated 写 ended 三列 |
+| `GET /health` | `platform.health.read` | `{generatedAt, services:[{code,name,status,latencyMs,...}]}`；api + database（含版本与表计数） |
+| `GET /audit` | `platform.audit.read` | `{events}`，createdAt 倒序，limit 夹取 [1,500] 默认 100 |
+
+两条横切口径（对齐 Node zod 在路由层先行的语义）：
+
+1. **校验先于权限门禁**：写端点的请求体校验（长度、枚举、正则）在门禁之前执行——
+   body 不合法时未授权请求拿 400 而不是 403。
+2. **长度按字符数**：所有「字符数」校验用 rune 计数，对齐 JS `.length` 的 UTF-16 语义；
+   Go 的 `len()` 按字节会把中文一刀切错（1 汉字 = 3 字节）。
+
+审计：全部写动作写 `platform_audit_events`（action 形如 `platform.tenant.create`，
+`result_status` 固定 success，`reason`/`ticketNo` 透传，`ip_hash` 为客户端 IP 的 SHA-256）。
+ID 前缀沿用库内 IAM 惯例（`tenant_`/`role_`/`rpb_`/`orgm_`/`mra_`/`mem_`/`user_`/`tle_`/`sar_`/`ssn_`/`paudit_`
++ 24 位短 id）。
+
+**实现入口**：`apps/server/internal/service/platform.go`、`repository/platform.go`、
+`handler/platform.go`、`model/platform.go`、`dto/platform.go`、`server/platform_test.go`。
+
 ## 7. 兼容层：首屏 `refreshAll`
 
 前端启动时用**无 `catch` 的 `Promise.all`** 拉取一整批端点（`apps/web/src/modules/dashboard.ts`
