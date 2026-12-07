@@ -1054,6 +1054,35 @@ E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → �
 - 测试：`internal/server/file_test.go` 钉住 上传→合并→下载逐字节一致、
   丢块续传、Range/206/416/Content-Range、401/404/越权、abort、文件名清洗。
 
+## 5.9. 邮件中心（TODO D5）
+
+IMAP 收件同步落库 + SMTP 发件。业务在 `internal/service/mail.go`，
+仓储 `internal/repository/mail.go`，表模型 `model/mail.go`
+（`mail_center_accounts` + `mail_messages` + `mail_sync_state` 游标表），
+handler `internal/handler/mail.go`（Fuego，tag `mailCenter`）。
+契约正本见 `docs/contracts/api.md` 8e 节。
+
+- **端点**（前缀 `/api/mail-center`）：账号列表 / 新建（POST）/ 编辑（PATCH，
+  密码空 = 保留旧值）、`POST accounts/:id/sync`（手动同步）、
+  `POST accounts/:id/check` 与 `POST test-connection`（连通性检查）、
+  `GET accounts/:id/folders`、`GET messages`（kind/direction/keyword 过滤 +
+  limit/offset 分页）、`GET messages/:id`（含截断正文）、
+  `POST messages/:id/read|unread`、`POST send`。
+- **同步增量语义（与 Node 不兼容，登记在契约 8e.3）**：每账号每文件夹一行
+  游标（UIDVALIDITY + HighestUID）；一致拉 `UID > HighestUID` 增量，变化清空
+  全量重拉；唯一键 `(mailbox_id, folder, uid)` 幂等 upsert。首拉回看 7 天，
+  单文件夹单次 ≤150 封，正文截 20 000 字节、摘要 240 字。文件夹按 special-use
+  属性归一化为 inbox/sent/trash/junk，其余跳过不同步。
+- **连接参数**：账号字段优先，空 host 回退全局 `mail.imap` / `mail.smtp` 配置段；
+  都缺 → 503 `MAIL_NOT_CONFIGURED`（不静默成功）。IMAP 走隐式 TLS（imapclient
+  DialTLS），SMTP 465 隐式 TLS / 其余端口 STARTTLS（go-smtp）。账号
+  `insecureTLS` 开关跳过证书校验（自签证书场景）。
+- **调度**：`NewMailSyncTask` 注册进 scheduler（`mail.syncEnabled` +
+  `mail.syncInterval`，缺省 300s），`SyncAll` 逐账号同步、单账号失败不阻断。
+- 测试：`internal/server/mail_test.go` 用内存 IMAP（imapserver.Session 最小实现）
+  与内存 SMTP（go-smtp Backend）桩做端到端——首次同步、增量不重不丢、
+  UIDVALIDITY 变化全量重拉、发件落库与 SMTP 信封、401/跨团队 404、PATCH 保留密码。
+
 ## 6. 数据与存储约定
 
 | 主题 | 约定 |
@@ -1137,6 +1166,9 @@ E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → �
 | `jwt.secret` | 开发用固定串 | 生产必须用 `JWT_SECRET` 注入 32 位以上随机串 |
 | `plugin.dir` | `plugins` | 插件安装目录；为空串即禁用插件宿主。E1 落地值；文档旧名 `plugins.dir` 的 `data/plugins` 前缀未沿用 |
 | `plugin.enabled` | 空 | 启用插件名单（目录名）。空 = 一个都不启用（白名单语义）；nodejs 插件缺 Node 二进制时 degraded，不阻断启动 |
+| `mail.sync_enabled` | `false` | 邮件定时同步开关；开着才会注册同步任务（见第 5.9 节） |
+| `mail.sync_interval` | `300`（秒） | 同步轮询间隔；`0` 视为关闭 |
+| `mail.imap.*` / `mail.smtp.*` | 空 | 全局 IMAP/SMTP 回退配置（host/port/username/password；port 缺省 imap 993、smtp 587）。账号字段优先，账号 host 为空才用它 |
 | `log.level` / `log.format` | `info` / `text` | 生产建议 json |
 
 - 密码、JWT 密钥、DSN 生产一律走环境变量，不进仓库。

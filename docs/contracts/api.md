@@ -1651,6 +1651,72 @@ sha256 非 64 位十六进制、index 非数字）。
 - **不发明**：Node 没有的多区间 multipart 下载、分享链接（M3）、按租户配额
   （M4）Go 侧同样不提供。
 
+## 8e. 邮件中心（TODO D5，Go 后端改进项）
+
+邮件账号配置、IMAP 收件同步落库、SMTP 发件。前缀 `/api/mail-center`，
+鉴权与其它业务接口一致（Bearer 令牌；团队维度可见）。
+
+### 8e.1 端点
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/accounts` | 本团队的邮件账号列表 |
+| POST | `/accounts` | 新建账号（`id` 空） |
+| PATCH | `/accounts/{id}` | 编辑账号（路径 id 覆盖 body.id；密码空 = 保留旧值） |
+| POST | `/accounts/{id}/sync` | 手动触发一次 IMAP 同步 |
+| POST | `/accounts/{id}/check` | 检查已保存账号的 IMAP 连通性 |
+| POST | `/test-connection` | 检查表单里（未保存）的连接参数 |
+| GET | `/accounts/{id}/folders` | 已同步到的文件夹与计数 |
+| GET | `/messages?mailboxId=&kind=&direction=&keyword=&limit=&offset=` | 邮件列表（分页，不含正文） |
+| GET | `/messages/{id}` | 邮件详情（含截断正文） |
+| POST | `/messages/{id}/read` / `/unread` | 标记已读 / 未读 |
+| POST | `/send` | SMTP 发件并落库 |
+
+### 8e.2 字段
+
+账号（`MailAccountItem`）：`id`、`name`、`email`、`enabled`、`insecureTLS`、
+`hasImap`/`hasSmtp`（连接参数齐备，含全局回退，才为 true）、`lastSyncAt`、
+`lastSyncErr`、`createdAt`。密码（`imapPassword`/`smtpPassword`）只写不读。
+
+账号保存请求（`MailSaveAccountReq`）：`name`、`email` 必填；`imapHost/port/
+username/password`、`smtpHost/port/username/password` 可空（空 host 回退全局
+`mail.imap` / `mail.smtp` 配置段）；`insecureTLS` 为自签证书场景跳过证书校验。
+
+邮件（`MailMessageItem`）：`id`、`mailboxId`、`folder`、`uid`、`kind`
+（`inbox|sent|trash|junk|other`）、`direction`（`in|out`）、`subject`、`from`、
+`to`、`snippet`（240 字内摘要）、`read`、`hasAttach`、`size`、`entityId`、
+`sentAt`。详情（`MailMessageDetail`）另含 `body`（纯文本正文，截断 20 000 字节）。
+
+发件请求（`MailSendReq`）：`mailboxId`、`to`（合法邮箱）、`subject`（≤500）、
+`body`（≤100 000）、`entityId` 可选（关联业务实体）。
+
+### 8e.3 同步增量语义（Go 侧方案，与 Node 不做历史兼容）
+
+- 每账号每文件夹一行游标（`mail_sync_state` 表）：`UIDVALIDITY` + `HighestUID`。
+- 同步先 STATUS：UIDVALIDITY 与游标一致 → 只拉 UID > HighestUID 的增量；
+  变化 → 清空该文件夹已存邮件并全量重拉（UID 在 UIDVALIDITY 变化后不再可比）。
+- 落库按唯一键 `(mailbox_id, folder, uid)` 幂等 upsert，重复同步不产生重复行。
+- 首次同步回看 7 天（IMAP SINCE），单文件夹单次最多拉 150 封，正文截断 20 000 字节。
+- 文件夹归一化：RFC 6154 special-use 属性优先（`\Sent`→sent、`\Trash`→trash、
+  `\Junk`→junk），其次按名字常见拼写，都不中归 other；INBOX 恒为 inbox。
+  只同步这四类，其余文件夹跳过。
+
+### 8e.4 错误
+
+401 未登录；404 账号不存在**或**跨团队（不泄露存在性）；400 参数非法
+（缺 name/email、to 非邮箱、subject/body 超限、账号停用时手动同步）；
+502 IMAP/SMTP 连接或协议失败（`MAIL_CONNECT_FAILED` / `MAIL_SEND_FAILED`）；
+503 IMAP/SMTP 未配置（账号与全局配置都缺，`MAIL_NOT_CONFIGURED`）。
+
+### 8e.5 与 Node 端的差异（登记在案）
+
+- **增量语义重写**：Node 侧按全量拉取比对；Go 侧改为 UID 游标（见 8e.3），
+  表结构、同步行为均不与 Node 历史兼容。
+- **表名沿用**：`mail_center_accounts`、`mail_messages`；新增 `mail_sync_state`
+  游标表（Node 没有）。
+- **新增能力**：`insecureTLS` 账号开关（自签证书）、手动同步 / 连通性检查端点、
+  发件落库 + IMAP Sent 回写（best effort）。
+
 ## 9. 契约在代码里的锚点
 
 | 契约要素 | 后端 |
@@ -1659,6 +1725,7 @@ sha256 非 64 位十六进制、index 非数字）。
 | 失败 `{message, code?}` | `apps/server/internal/pkg/response/response.go` |
 | 机器码定义 | `apps/server/internal/service/auth.go`（`INVALID_CREDENTIALS` / `TEAM_EXPIRED`） |
 | 路由表 | `apps/server/internal/server/router.go` |
+| 邮件中心（8e） | `apps/server/internal/service/mail.go`、`internal/repository/mail.go`、`internal/model/mail.go`、`internal/handler/mail.go` |
 | 知识库素材列表实现 | `apps/server/internal/handler/knowledge_asset.go`、`service/knowledge_asset.go`、`repository/knowledge_asset.go`、`repository/order.go`、`model/order.go`、`dto/knowledge_asset.go` |
 | 网站商机列表实现 | `apps/server/internal/handler/website_opportunity.go`、`service/website_opportunity.go`、`repository/website_opportunity.go`、`model/website_opportunity.go`、`dto/website_opportunity.go` |
 | 客户列表实现 | `apps/server/internal/handler/customer.go`、`service/customer.go`、`service/customer_scope.go`、`repository/customer.go` |

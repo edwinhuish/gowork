@@ -60,6 +60,9 @@ type Handlers struct {
 	Order              *handler.OrderHandler
 	IamMgmt            *handler.IamMgmtHandler
 	Approval           *handler.ApprovalHandler
+	// Mail 是邮件中心端点组（/api/mail-center/...，TODO D5）；nil 表示不挂载
+	//（测试环境可省）。全部纯 JSON，走 Fuego 常规链。
+	Mail *handler.MailHandler
 	// Plugins 是插件宿主的 /x/ 入口；nil 表示宿主未启用（配置没给插件目录）。
 	// 它不走 Fuego：插件路由段（/x/<plugin>/...）语义特殊——未启用 / 未隔离 /
 	// 静态文件 / httpProxy 反代，挂进 OpenAPI 只会误导，见 apps/server/docs/plugins.md。
@@ -1018,6 +1021,57 @@ func registerRoutes(
 		slices.Concat(doc("backfillOrders", "为成交商机补建订单", "order"),
 			secured, errorResponses(http.StatusForbidden))...,
 	)
+
+	// 邮件中心（TODO D5，契约 8e 节）：账号设置 / IMAP 同步触发 / 连通性检查 /
+	// 文件夹与邮件查询 / 已读标记 / SMTP 发件。全部纯 JSON，走 Fuego 常规链。
+	fuego.Get(s, "/api/mail-center/accounts", h.Mail.ListAccounts,
+		slices.Concat(doc("listMailAccounts", "邮件账号列表", "mailCenter"), secured)...,
+	)
+	fuego.Post(s, "/api/mail-center/accounts", h.Mail.SaveAccount,
+		slices.Concat(doc("createMailAccount", "新建邮件账号", "mailCenter"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusForbidden))...,
+	)
+	fuego.Patch(s, "/api/mail-center/accounts/{id}", h.Mail.SaveAccount,
+		slices.Concat(doc("updateMailAccount", "编辑邮件账号", "mailCenter"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusForbidden))...,
+	)
+	fuego.Post(s, "/api/mail-center/accounts/{id}/sync", h.Mail.TriggerSync,
+		slices.Concat(doc("triggerMailSync", "手动触发邮件同步", "mailCenter"),
+			secured, errorResponses(http.StatusBadGateway, http.StatusNotFound,
+				http.StatusBadRequest, http.StatusServiceUnavailable))...,
+	)
+	fuego.Post(s, "/api/mail-center/accounts/{id}/check", h.Mail.CheckConnection,
+		slices.Concat(doc("checkMailAccount", "检查邮件账号连通性", "mailCenter"),
+			secured, errorResponses(http.StatusBadGateway, http.StatusNotFound, http.StatusServiceUnavailable))...,
+	)
+	fuego.Post(s, "/api/mail-center/test-connection", h.Mail.TestConnection,
+		slices.Concat(doc("testMailConnection", "测试邮件连接参数", "mailCenter"),
+			secured, errorResponses(http.StatusBadGateway, http.StatusServiceUnavailable))...,
+	)
+	fuego.Get(s, "/api/mail-center/folders", h.Mail.ListFolders,
+		slices.Concat(doc("listMailFolders", "邮件文件夹列表", "mailCenter"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
+	)
+	fuego.Get(s, "/api/mail-center/messages", h.Mail.ListMessages,
+		slices.Concat(doc("listMailMessages", "邮件列表", "mailCenter"), secured)...,
+	)
+	fuego.Get(s, "/api/mail-center/messages/{id}", h.Mail.GetMessage,
+		slices.Concat(doc("getMailMessage", "邮件详情", "mailCenter"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/mail-center/messages/{id}/read", h.Mail.MarkRead,
+		slices.Concat(doc("markMailRead", "标记邮件已读", "mailCenter"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/mail-center/messages/{id}/unread", h.Mail.MarkRead,
+		slices.Concat(doc("markMailUnread", "标记邮件未读", "mailCenter"),
+			secured, errorResponses(http.StatusNotFound))...,
+	)
+	fuego.Post(s, "/api/mail-center/send", h.Mail.Send,
+		slices.Concat(doc("sendMail", "发送邮件", "mailCenter"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound,
+				http.StatusBadGateway, http.StatusServiceUnavailable))...,
+	)
 }
 
 // doc 是一条路由的通用文档选项。
@@ -1063,6 +1117,8 @@ var errorResponseDescriptions = map[int]string{
 	http.StatusConflict:              "唯一约束 / 乐观锁命中 0 行 / 状态不允许",
 	http.StatusTooManyRequests:       "请求过于频繁，同一个 IP 的登录尝试超过阈值",
 	http.StatusRequestEntityTooLarge: "请求体过大",
+	http.StatusUnprocessableEntity:   "业务规则不满足：缺少必需内容或关联数据",
+	http.StatusServiceUnavailable:    "依赖的外部服务未配置或不可用（如 SMTP / IMAP 未配置）",
 	http.StatusInternalServerError:   "服务器内部错误，真实原因只进日志",
 	http.StatusGatewayTimeout:        "请求处理超时",
 }

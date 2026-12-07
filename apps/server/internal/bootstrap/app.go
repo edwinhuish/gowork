@@ -146,6 +146,10 @@ var models = []any{
 	// 文件中心（TODO D3）：files 与 upload_sessions 两张表。
 	&model.StoredFile{},
 	&model.UploadSession{},
+	// 邮件中心（TODO D5）：账号配置、同步落库的邮件与每文件夹同步游标。
+	&model.MailAccount{},
+	&model.MailMessage{},
+	&model.MailSyncState{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -343,6 +347,10 @@ func New(cfg *config.Config, version string) (*App, error) {
 	approvalSvc := service.NewApprovalService(approvalRepo, txs)
 	approvalHandler := handler.NewApprovalHandler(approvalSvc)
 
+	// 邮件中心（TODO D5）：账号/邮件/游标三仓储 + 同步与发送服务。
+	mailRepo := repository.NewMailRepository(db)
+	mailSvc := service.NewMailService(mailRepo, cfg.Mail, log)
+
 	// ---- 定时任务（TODO D6）----
 	// 目前只注册提醒规则调度器这一条：GoWork 已有 reminders/todos/customers/deals
 	// 四个域的读写实现，调度任务体复用提醒写服务的匹配/去重/建待办逻辑。
@@ -352,6 +360,15 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// 文件中心：过期上传会话与分片的定时清理（TODO D3）。
 	pruneName, pruneInterval, pruneRun := service.NewUploadSessionPruneTask(fileSvc)
 	sched.Register(scheduler.Task{Name: pruneName, Interval: pruneInterval, Run: pruneRun})
+	// 邮件中心：账号邮件定时同步（TODO D5）。配置关掉（mail.sync_enabled=false）
+	// 或间隔给 0 时不注册，手动触发端点不受影响。
+	if cfg.Mail.SyncEnabled && cfg.Mail.SyncInterval > 0 {
+		syncName, syncInterval, syncRun := service.NewMailSyncTask(mailSvc, time.Duration(cfg.Mail.SyncInterval)*time.Second)
+		sched.Register(scheduler.Task{
+			Name: syncName, Interval: syncInterval,
+			Run: func(ctx context.Context) error { syncRun(ctx); return nil },
+		})
+	}
 
 	// ---- 插件宿主（TODO E1）----
 	// 配置给了插件目录才启用；动作注册表目前为空——宿主动作（面向静态插件与
@@ -406,6 +423,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		Order:              handler.NewOrderHandler(orderSvc),
 		IamMgmt:            iamMgmtHandler,
 		Approval:           approvalHandler,
+		Mail:               handler.NewMailHandler(mailSvc),
 		Plugins:            pluginHostHandler(pluginHost),
 		SSE:                server.NewSSEHandler(eventsHub),
 		CustomsExport: server.NewCustomsExportHandler(

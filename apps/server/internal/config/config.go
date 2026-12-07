@@ -66,12 +66,48 @@ type Config struct {
 	Log      Log      `yaml:"log"`
 	Plugin   Plugin   `yaml:"plugin"`
 	File     File     `yaml:"file"`
+	Mail     Mail     `yaml:"mail"`
 }
 
 // File 是文件中心的存储配置（TODO D3）。
 type File struct {
 	// StorageDir 是文件存储根目录；缺省 data/files。
 	StorageDir string `yaml:"storageDir"`
+}
+
+// Mail 是邮件中心（TODO D5）的连接配置。
+//
+// 邮件中心按团队配置各自的 IMAP / SMTP 账号（mail_center_accounts），这里的
+// 全局段只是「进程级默认值」：未在账号上显式给连接参数时用它兜底。
+// IMAP / SMTP 任一段未配置不算启动错误——邮件中心对未配置的账号返回
+// 503「邮件服务未配置」，服务其余部分照常运行。
+type Mail struct {
+	// SyncInterval 是定时同步的间隔秒数；0 用默认 300（5 分钟）。
+	SyncInterval int `yaml:"sync_interval"`
+	// SyncEnabled 关掉定时同步（手动触发端点不受影响），默认开。
+	SyncEnabled bool `yaml:"sync_enabled"`
+	// IMAP 是默认 IMAP 连接参数；账号自身未给 host 时使用。
+	IMAP MailIMAP `yaml:"imap"`
+	// SMTP 是默认 SMTP 连接参数；账号自身未给 host 时使用。
+	SMTP MailSMTP `yaml:"smtp"`
+}
+
+// MailIMAP 是 IMAP 连接参数（TLS 恒开：993 端口明文 IMAP 已不可接受）。
+type MailIMAP struct {
+	Host     string `yaml:"host"`
+	Port     int    `yaml:"port"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+	Mailbox  string `yaml:"mailbox"` // 起始信箱名，缺省 INBOX
+}
+
+// MailSMTP 是 SMTP 连接参数（TLS 恒开：STARTTLS 可用时自动升级，端口 465 隐式 TLS）。
+type MailSMTP struct {
+	Host     string `yaml:"host"`
+	Port     int    `yaml:"port"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+	From     string `yaml:"from"` // 信封 From 缺省值
 }
 
 // Plugin 是插件宿主配置（详见 docs/plugins.md）。
@@ -336,6 +372,19 @@ func (c *Config) applyDefaults() {
 	if c.File.StorageDir == "" {
 		c.File.StorageDir = "data/files"
 	}
+
+	if c.Mail.SyncInterval == 0 {
+		c.Mail.SyncInterval = 300
+	}
+	if c.Mail.IMAP.Port == 0 {
+		c.Mail.IMAP.Port = 993
+	}
+	if c.Mail.IMAP.Mailbox == "" {
+		c.Mail.IMAP.Mailbox = "INBOX"
+	}
+	if c.Mail.SMTP.Port == 0 {
+		c.Mail.SMTP.Port = 587
+	}
 }
 
 // applyEnv 把环境变量写进 viper，返回本次真正生效的变量名（用于报错时给线索）。
@@ -515,6 +564,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Cache.Redis.DialTimeout < 0 {
 		return fmt.Errorf("cache.redis.dial_timeout 不能为负（0 表示取默认值）")
+	}
+	if c.Mail.SyncInterval < 0 {
+		return fmt.Errorf("mail.sync_interval 不能为负（0 表示取默认值）")
+	}
+	if c.Mail.IMAP.Port < 0 || c.Mail.SMTP.Port < 0 {
+		return fmt.Errorf("mail.imap.port / mail.smtp.port 不能为负")
 	}
 
 	// 只认两个值：未知取值意味着下面所有生产校验都不会执行，
