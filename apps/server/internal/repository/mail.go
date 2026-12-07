@@ -61,13 +61,13 @@ type MailRepository interface {
 
 // MailMessageQuery 是邮件列表的过滤条件。
 type MailMessageQuery struct {
-	TeamID        string // 团队过滤（可见性边界）
-	MailboxID     string // 账号；空 = 全部账号
-	EntityID      string // 关联业务实体；空 = 不过滤
-	Direction     string // in | out；空 = 不过滤
-	Kind          string // 归一化文件夹类别；空 = 不过滤
-	Folder        string // 文件夹原始名；空 = 不过滤
-	Keyword       string // 主题/发件人模糊匹配；空 = 不过滤
+	TeamID     string // 团队过滤（可见性边界）
+	MailboxID  string // 账号；空 = 全部账号
+	EntityID   string // 关联业务实体；空 = 不过滤
+	Direction  string // in | out；空 = 不过滤
+	Kind       string // 归一化文件夹类别；空 = 不过滤
+	Folder     string // 文件夹原始名；空 = 不过滤
+	Keyword    string // 主题/发件人模糊匹配；空 = 不过滤
 	Offset, Limit int
 }
 
@@ -81,10 +81,10 @@ type MailFolderStat struct {
 
 // MailAccountStat 是账号级计数。
 type MailAccountStat struct {
-	Total    int64 `json:"total"`
-	Unread   int64 `json:"unread"`
-	Outgoing int64 `json:"outgoing"`
-	Incoming int64 `json:"incoming"`
+	Total      int64 `json:"total"`
+	Unread     int64 `json:"unread"`
+	Outgoing   int64 `json:"outgoing"`
+	Incoming   int64 `json:"incoming"`
 }
 
 type mailRepository struct{ db *gorm.DB }
