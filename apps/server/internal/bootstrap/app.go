@@ -18,6 +18,7 @@ import (
 	"example.com/app/internal/handler"
 	"example.com/app/internal/infra/cache"
 	"example.com/app/internal/infra/database"
+	"example.com/app/internal/infra/filestorage"
 	"example.com/app/internal/infra/logger"
 	"example.com/app/internal/infra/scheduler"
 	"example.com/app/internal/infra/sse"
@@ -142,6 +143,9 @@ var models = []any{
 	&model.ApprovalInstance{},
 	&model.ApprovalAction{},
 	&model.ApprovalOutboxEvent{},
+	// 文件中心（TODO D3）：files 与 upload_sessions 两张表。
+	&model.StoredFile{},
+	&model.UploadSession{},
 }
 
 // New 完成全部装配。任何一步失败都直接返回，避免带病启动。
@@ -239,6 +243,17 @@ func New(cfg *config.Config, version string) (*App, error) {
 	planTaskRepo := repository.NewPlanTaskRepository(db)
 	planTaskSvc := service.NewPlanTaskService(planTaskRepo, txs, leadRepo, customerRepo, dealRepo)
 
+	// 文件中心（TODO D3）：磁盘存储 + files/upload_sessions 两个仓储。
+	fileStore, err := filestorage.New(cfg.File.StorageDir)
+	if err != nil {
+		_ = database.Close(db)
+		_ = c.Close()
+		return nil, fmt.Errorf("初始化文件存储 %s: %w", cfg.File.StorageDir, err)
+	}
+	fileRepo := repository.NewFileRepository(db)
+	uploadSessionRepo := repository.NewUploadSessionRepository(db)
+	fileSvc := service.NewFileService(fileStore, fileRepo, uploadSessionRepo)
+
 	// 计划模板：同样个人数据，只返回本人。
 	planTemplateRepo := repository.NewPlanTemplateRepository(db)
 	planTemplateSvc := service.NewPlanTemplateService(planTemplateRepo)
@@ -334,6 +349,9 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// Node 侧对应 server-core.ts 的 startReminderRuleScheduler（默认 30s）。
 	sched := scheduler.New(log)
 	sched.Register(service.ReminderRuleTask(reminderSvc.(service.ReminderWriteService), 30*time.Second))
+	// 文件中心：过期上传会话与分片的定时清理（TODO D3）。
+	pruneName, pruneInterval, pruneRun := service.NewUploadSessionPruneTask(fileSvc)
+	sched.Register(scheduler.Task{Name: pruneName, Interval: pruneInterval, Run: pruneRun})
 
 	// ---- 插件宿主（TODO E1）----
 	// 配置给了插件目录才启用；动作注册表目前为空——宿主动作（面向静态插件与
@@ -393,6 +411,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		CustomsExport: server.NewCustomsExportHandler(
 			service.NewCustomsExportService(dealRepo, customerRepo, importExportJobRepo),
 		),
+		Files: server.NewFileHandler(fileSvc),
 	}, version)
 
 	app := &App{

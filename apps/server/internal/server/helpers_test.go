@@ -50,7 +50,9 @@ log:
 jwt:
   secret: "test-only-secret-0123456789abcdef"
   expire: 1
-`, sqliteDSN(t))
+file:
+  storageDir: %q
+`, sqliteDSN(t), t.TempDir())
 }
 
 // prodConfigYAML 是生产环境的等价配置：隐藏文档路由。
@@ -82,7 +84,9 @@ log:
 jwt:
   secret: "prod-only-secret-0123456789abcdef"
   expire: 1
-`, sqliteDSN(t))
+file:
+  storageDir: %q
+`, sqliteDSN(t), t.TempDir())
 }
 
 // createAccount 直接写库造一个账号。

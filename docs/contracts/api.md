@@ -1448,6 +1448,7 @@ approved 落 outbox 事件。关键失败文案（逐字对拍 Node）：任务�
 | `GET /api/dashboard/summary` | 6k |
 | `GET /api/import-export/jobs` | 6l |
 | `POST /api/customs-documents/export` | 8c |
+| `/api/files/...`（分块上传与下载） | 8d |
 | `GET /api/wecom/messages` | 6n |
 | `GET /api/tools/ai-config` | 6o |
 | `GET /api/tools/ocr/jobs/current` | 6p |
@@ -1573,6 +1574,83 @@ JSON 弱类型（字符串数字也能解析，对齐 JS `Number()`）。
 - Go 侧**不发明**导入端点：Node 服务端没有真实 xlsx 导入实现
   （analyze 属 OCR 欠账），故不提供对应路由。
 
+## 8d. 文件中心（TODO D3，Go 后端改进项）
+
+`/api/files/...`：分块上传（会话 → 分片 → 合并）与断点续传下载。
+需登录（未登录 401），鉴权口径与第 3 节一致（Bearer 头优先，`gj_session`
+cookie 兜底；写方法走 cookie CSRF 校验）。与 SSE / 报关导出同理**不走裸 JSON
+序列化钩子**：分片上传是二进制请求体、下载是 Range 字节流，端点组在
+router.go 的旁路中间件链上（去 RequestTimeout，其余中间件一致）。
+
+### 8d.1 端点
+
+| 方法与路径 | 作用 |
+|---|---|
+| `POST /api/files/upload-sessions` | 创建分块上传会话 |
+| `GET /api/files/upload-sessions/:id` | 查会话（续传前对账） |
+| `PUT /api/files/upload-sessions/:id/chunks/:index` | 上传一个分片（二进制请求体） |
+| `POST /api/files/upload-sessions/:id/complete` | 合并分片为最终文件 |
+| `POST /api/files/upload-sessions/:id/abort` | 作废会话并清理分片 |
+| `GET /api/files/:id` | 文件元数据 |
+| `GET /api/files/:id/content` | 下载（Range 断点续传） |
+
+### 8d.2 上传协议
+
+- **创建会话**：请求 `{originalName, size, chunkSize, sha256?, clientToken?}`。
+  约束：`1 ≤ size ≤ 2 GiB`、`1 ≤ chunkSize ≤ 16 MiB`；`totalChunks = ceil(size/chunkSize)`。
+  响应是会话视图 `{id, clientToken, originalName, size, chunkSize, totalChunks,
+  received, status, expiresAt}`（status 为 `open`）。
+  幂等：同 `clientToken` 的 open 会话直接续用；同 `clientToken` 的成品文件直接
+  返回 completed 视图（不再重传）。单人同时 open 会话上限 5，超过 429
+  `code=UPLOAD_SESSION_LIMIT`。会话有效期 2 小时，分片上传会滚动续期；
+  过期会话由定时任务置 `expired` 并清理分片。
+- **传分片**：`PUT .../chunks/:index`，请求体是原始分片字节，`index` 从 0 计；
+  分片超过会话登记的 `chunkSize` 回 413。响应 `{received, missing}`（序号升序）。
+  分片可重复上传（覆盖写），这是续传的补块路径。
+- **合并**：`POST .../complete`，请求体 `{sha256?}`（可选，与创建会话时登记的
+  sha256 双向比对，不一致 400）。仍有缺片时 409 `code=UPLOAD_CHUNKS_MISSING`；
+  合并后字节数与会话登记不一致时 409 `code=UPLOAD_SIZE_MISMATCH`；
+  内容 sha256 与登记不一致时 409 `code=UPLOAD_SHA256_MISMATCH`。
+  成功返回会话视图（status `completed`，带 `fileId` 与 `sha256`）。
+- **作废**：`POST .../abort` → status `aborted`，分片目录被清理；
+  已结束的会话再传分片 / complete 回 409 `code=UPLOAD_SESSION_NOT_OPEN`。
+
+### 8d.3 下载与 Range 语义
+
+- `GET /api/files/:id/content`，响应头固定带 `Accept-Ranges: bytes`、
+  `ETag: "<sha256>"`、`Content-Disposition: attachment; filename=...`、
+  `X-Content-Type-Options: nosniff`。
+- 无 Range 头：200 全量。
+- `Range: bytes=A-B` / `bytes=A-` / `bytes=-N`（后缀 N 字节）：206 +
+  `Content-Range: bytes A-B/total`。
+- 越界（start ≥ size）与多区间（`bytes=0-1,5-6`，不实现 multipart）：
+  416 + `Content-Range: bytes */total`，`code=RANGE_NOT_SATISFIABLE`。
+- 元数据端点 `GET /api/files/:id` 返回 `{id, originalName, size, mime,
+  sha256, createdAt}`。
+
+### 8d.4 错误
+
+401 未登录；404 文件 / 会话不存在**或**越权（可见性为管理员 / 本人 / 同团队，
+越权与不存在同样回 404，不泄露存在性）；400 参数非法（size/chunkSize 越界、
+sha256 非 64 位十六进制、index 非数字）。
+
+### 8d.5 与 Node 端的差异（登记在案）
+
+- **对外协议对齐**：端点路径、分块协议（会话 / 序号 / received / complete 校验）、
+  Range 语义（206 / 416 / Content-Range）均与 Node `routes/files.ts` +
+  `file-storage.ts` 的实现一致；`FILE_MAX_BYTES`（2 GiB）、`FILE_CHUNK_BYTES`
+  （16 MiB）、会话 TTL（2h）、open 会话上限（5）同值。
+- **存储布局重写**（TODO 备注的既定差异）：Node 是
+  `files/yyyy/mm/<key>` + `uploads/<sessionId>/<index>.chunk` 两层目录树；
+  Go 侧改为内容寻址的更简布局——完整文件 `objects/<sha 前 2 位>/<余 62 位>`
+  （同内容天然只存一份），进行中分片 `chunks/<sessionId>/<6 位序号>`。
+  布局是服务端内部实现，不对外暴露，客户端协议不受影响。
+- **元数据表对齐 Node 表名**：`files`、`upload_sessions` 两表；Node 的
+  `tenant_id`/`visibility`/版本组/派生件/回收站/合规锁定列属 M3-M4 阶段能力，
+  Go 侧未移植，对应列不建（不发明半截列）。
+- **不发明**：Node 没有的多区间 multipart 下载、分享链接（M3）、按租户配额
+  （M4）Go 侧同样不提供。
+
 ## 9. 契约在代码里的锚点
 
 | 契约要素 | 后端 |
@@ -1588,6 +1666,7 @@ JSON 弱类型（字符串数字也能解析，对齐 JS `Number()`）。
 | 供应商端点实现 | `apps/server/internal/handler/supplier.go`、`service/supplier.go`、`repository/supplier.go`、`model/supplier.go`、`dto/supplier.go` |
 | 单证三端点实现 | `apps/server/internal/handler/trade_document.go`、`service/trade_document.go`、`service/document_asset.go`、`repository/trade_document.go` |
 | 问题列表实现 | `apps/server/internal/handler/problem.go`、`service/problem.go`、`repository/problem.go`、`model/problem.go`、`dto/problem.go` |
+| 文件中心端点实现 | `apps/server/internal/server/file.go`（Range 下载）、`service/file.go`、`repository/file.go`、`model/file.go`、`dto/file.go`、`infra/filestorage/store.go` |
 | 产品列表实现 | `apps/server/internal/handler/product.go`、`service/product.go`、`repository/product.go`、`model/product.go`、`model/team_system_settings.go`、`dto/product.go` |
 | 发货单列表实现 | `apps/server/internal/handler/shipment.go`、`service/shipment.go`、`repository/shipment.go`、`model/shipment.go`、`dto/shipment.go` |
 | 线索列表实现 | `apps/server/internal/handler/lead.go`、`service/lead.go`、`repository/lead.go`、`model/lead.go` |

@@ -51,6 +51,7 @@
 | 前缀 | 业务接口直接挂在 `/api` 下（无版本段），如 `/api/auth/login`、`/api/customers` |
 | 事件流 | `GET /api/events/stream`，SSE 长连接（`text/event-stream`），详见下文「SSE 事件流」 |
 | 文件下载 | `POST /api/customs-documents/export`，xlsx 字节流（`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`），详见下文「报关资料导出」 |
+| 文件中心 | `/api/files/...`，分块上传（会话 → 分片 → 合并）与 Range 断点续传下载，端点清单与协议详见下文「文件中心」 |
 | 插件路由 | `/x/<plugin>/...`；`x` 是保留段，核心资源不得占用。宿主在同一前缀下统一裁决：public/ 静态、manifest.routes 动作分派、httpProxy 插件整段反代（见本端 `docs/plugins.md` 第 10 节）。未启用 / 未安装 / 已隔离 / 降级一律 404 |
 | 方法 | `GET` / `POST` / `PUT` / `PATCH` / `DELETE` |
 | 鉴权 | 令牌来源：`Authorization: Bearer <token>` 优先，`gj_session` cookie 兜底；缺失或失效返回 401 |
@@ -1020,6 +1021,39 @@ E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → �
 - 测试：`internal/server/customs_export_test.go` 用 excelize 读回导出文件逐单元格
   断言（表头/明细/合计/预计算/格式/文件名），另钉 401/400/404（含团队外商机）/422。
 
+## 5.8. 文件中心（TODO D3）
+
+分块上传与断点续传下载。存储在 `internal/infra/filestorage`（磁盘布局）、
+业务在 `internal/service/file.go`，端点在 `internal/server/file.go`
+（二进制 / 流式，不走 Fuego），表模型 `model/file.go`（`files` +
+`upload_sessions`，对齐 Node 表名）。契约正本见 `docs/contracts/api.md` 8d 节。
+
+- **端点**（路径形状对齐 Node `routes/files.ts`）：`POST
+  /api/files/upload-sessions`（创建/续用会话）、`GET .../upload-sessions/:id`
+  （对账）、`PUT .../chunks/:index`（分片，二进制体）、`POST .../complete`
+  （合并，sha256 双向校验）、`POST .../abort`（作废清分片）、
+  `GET /api/files/:id`（元数据）、`GET /api/files/:id/content`（下载）。
+- **挂载**：与 SSE / 报关导出同法——Handlers.Files 由装配处单独包
+  `middleware.Auth`，router.go 分流器按 `/api/files/` 前缀挑到旁路链
+  （去 RequestTimeout：大分片上传与长下载都会被 30s 掐断），其余中间件一致。
+- **参数**（与 Node `FILE_*` 常量同值）：单文件 ≤ 2 GiB，分片 ≤ 16 MiB，
+  会话 TTL 2h（分片上传滚动续期），单人 open 会话上限 5（超限 429）。
+  complete 前置校验：缺片 409 `UPLOAD_CHUNKS_MISSING`、字节数不符 409
+  `UPLOAD_SIZE_MISMATCH`、sha256 不符 409 `UPLOAD_SHA256_MISMATCH`。
+- **下载**：`http.ServeContent` 承担单区间 Range 的 206/416 与 Content-Range；
+  响应头固定 `Accept-Ranges: bytes` + sha256 ETag。多区间前置拦成 416
+  （不回 multipart），越界区间 416 + `Content-Range: bytes */total`。
+- **可见性**：管理员 / 本人 / 同团队（对齐 Node evaluateFileAccess 的
+  ADMIN/OWNER/TEAM_COLLABORATOR 三档）；越权与不存在统一 404。
+- **存储布局**（与 Node 的两层目录树不同，登记在契约 8d.5）：内容寻址
+  `<storageDir>/objects/<sha 前 2 位>/<余 62 位>` + 分片
+  `<storageDir>/chunks/<sessionId>/<6 位序号>`；同内容只存一份。
+  `storageDir` 由 `file.storageDir` 配置（缺省 `data/files`）。
+- **清理**：`NewUploadSessionPruneTask` 注册进 scheduler（10 分钟一轮），
+  过期 open 会话置 `expired` 并删分片目录。
+- 测试：`internal/server/file_test.go` 钉住 上传→合并→下载逐字节一致、
+  丢块续传、Range/206/416/Content-Range、401/404/越权、abort、文件名清洗。
+
 ## 6. 数据与存储约定
 
 | 主题 | 约定 |
@@ -1032,6 +1066,7 @@ E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → �
 | 乐观锁 | 更新时把 `updated_at` 放进 fields（键为 `repository.FieldUpdatedAt`），命中 0 行则 409 |
 | 事务 | 跨仓储写入用 `repository.TxManager.Transaction`（装配后是 `bootstrap.App.Tx`），仓储按 ctx 自动加入；回滚/提交/嵌套三条语义由 `internal/repository/tx_test.go` 钉住，跨仓储共用事务由 `tx_internal_test.go` 钉住；写端点一律包事务（形状与两条硬约束见第 3 节） |
 | 多库支持 | 上层永远拿 `*gorm.DB`；驱动差异只在 `infra/database` 与 `pkg/dialect` 里消化 |
+| 文件二进制 | 不进数据库：元数据在 `files` / `upload_sessions` 两表，内容在 `file.storageDir` 磁盘布局（见第 5.8 节） |
 
 「换存储不改代码」是这个工程的前提：`database.driver` 改成 `postgres` / `mysql` / `sqlite`，
 `cache.driver` 改成 `redis` / `memory`，业务层零改动。改完至少跑一次 `task test`，再接真实库验证。

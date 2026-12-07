@@ -65,6 +65,12 @@ type Handlers struct {
 	// 静态文件 / httpProxy 反代，挂进 OpenAPI 只会误导，见 apps/server/docs/plugins.md。
 	// 注意：新前缀是 /x/，与已废弃的旧段 /api/x/<plugin>/... 无关。
 	Plugins http.Handler
+	// Files 是文件中心的流式/二进制端点组（/api/files/...）；nil 表示不挂载
+	// （测试环境可省）。分片上传是二进制请求体、下载是 Range 字节流，都不走
+	// Fuego（序列化钩子只认识 JSON，见 internal/server/file.go）。
+	// 鉴权由装配处单独包 middleware.Auth，与业务接口同一套 Bearer/cookie 口径；
+	// PUT 分片与 GET 下载（大文件续传）都在旁路链上，绕开 RequestTimeout。
+	Files http.Handler
 	// SSE 是事件流的流式端点（/api/events/stream）；nil 表示不挂载（测试环境可省）。
 	// 它不走 Fuego（序列化钩子只认识 JSON，见 internal/server/sse.go），
 	// 鉴权由装配处单独包 middleware.Auth，与业务接口同一套 Bearer/cookie 口径。
@@ -159,13 +165,19 @@ func New(
 			middleware.CORS(cfg.HTTP.CORSOrigins),
 			middleware.BodyLimit(bodyLimitBytes),
 		)
-		var sseBranch, customsBranch http.Handler
+		var sseBranch, customsBranch, fileBranch http.Handler
 		if h.SSE != nil {
 			// GET 请求不需要 CSRF 校验（Auth 里只对 cookie 来源的写方法校验）。
 			sseBranch = sseChain(middleware.Auth(auth)(h.SSE))
 		}
 		if h.CustomsExport != nil {
 			customsBranch = sseChain(middleware.Auth(auth)(h.CustomsExport))
+		}
+		if h.Files != nil {
+			// 文件中心：PUT 分片是大请求体长耗时操作，GET 下载是字节流，
+			// 与 SSE 同理必须绕开 RequestTimeout。写方法（PUT/POST）走 Auth 里
+			// 的 cookie CSRF 校验，与业务接口口径一致。
+			fileBranch = sseChain(middleware.Auth(auth)(h.Files))
 		}
 
 		// 用一个轻量分流器挑出旁路路径：放在通用中间件之外而不是注册进
@@ -182,6 +194,10 @@ func New(
 					customsBranch.ServeHTTP(w, r)
 					return
 				}
+			}
+			if h.Files != nil && strings.HasPrefix(r.URL.Path, "/api/files/") {
+				fileBranch.ServeHTTP(w, r)
+				return
 			}
 			fg.Mux.ServeHTTP(w, r)
 		})

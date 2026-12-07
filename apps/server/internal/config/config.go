@@ -65,6 +65,13 @@ type Config struct {
 	JWT      JWT      `yaml:"jwt"`
 	Log      Log      `yaml:"log"`
 	Plugin   Plugin   `yaml:"plugin"`
+	File     File     `yaml:"file"`
+}
+
+// File 是文件中心的存储配置（TODO D3）。
+type File struct {
+	// StorageDir 是文件存储根目录；缺省 data/files。
+	StorageDir string `yaml:"storageDir"`
 }
 
 // Plugin 是插件宿主配置（详见 docs/plugins.md）。
@@ -325,6 +332,10 @@ func (c *Config) applyDefaults() {
 		c.Plugin.Dir = "plugins"
 	}
 	c.Plugin.Enabled = normalizeList(c.Plugin.Enabled)
+
+	if c.File.StorageDir == "" {
+		c.File.StorageDir = "data/files"
+	}
 }
 
 // applyEnv 把环境变量写进 viper，返回本次真正生效的变量名（用于报错时给线索）。
