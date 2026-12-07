@@ -879,6 +879,42 @@ whatsapp 业务服务。骨架已实现 health、binding-modes（manual 恒可�
 bridge 宿主动作注册表开放后经 `__plugin.action` 调核心；OAuth 型连接器授权闭环未做；
 `GOWORK_MCP_UPSTREAM` 反代透传未做。
 
+**ai / documents / agent-skills 插件（E5）骨架已落地**：`plugins/{ai,documents,agent-skills}/`。
+对拍调研结论（既有系统源码，三个模块各自判断形态，不一刀切）：
+
+- **ai**（`plugins/ai/`，`runtime: nodejs` + `httpProxy: "dynamic"`，独立 worker，同
+  whatsapp/mcp 模式）：既有系统 AI 引擎有真实后端状态机——引擎作业
+  （running/succeeded/failed/cancelled + `GET /api/ai-engine/jobs/:id` 最多 20s 长轮询 +
+  结果留档幂等）、获客 prompt 组装与派单、背调三源（crm/ai/cli）、竞标日报、团队设置落库
+  （`TeamAiEngineSettings`）。骨架已实现 `GET /api/ai/health`、
+  `GET|PUT /api/ai-engine/settings`（三套模型/档位白名单、来源清单、超时 clamp [60,86400]
+  与既有系统 `ai-engine-settings.ts` 逐项一致；进程内存态，键名对拍 `TeamAiEngineSettings`）、
+  `GET /api/ai-engine/jobs/:id`（404 形状）；其余端点 501 + `{message, code}`。
+  欠账：引擎作业状态机与持久化、获客派单（Runner 通道）、背调三源、竞标日报、设置落库
+  （重启即回出厂默认）、权限 `system.settings.manage`（待宿主透传用户身份）。
+- **documents**（`plugins/documents/`，`runtime: nodejs` + `httpProxy: "dynamic"`，独立
+  worker）：既有系统贸易单据域 39 条端点（导入分析/OCR、单据 CRUD、审批状态机
+  draft→pending→approved/rejected、转换导出、Excel 渲染 xlsx XML 级操作、单据资产、
+  报关导出）。骨架已实现 `GET /api/documents/health`、
+  `GET /api/trade-document-templates`（7 份内置模板清单，字段与
+  `advanced-document-templates.ts` 逐字段一致）、`GET|PUT /api/document-defaults`
+  （团队默认配置形状，进程内存态）；其余端点 501 + `{message, code}`。
+  欠账：Excel 渲染器（xlsx + 7 份模板 build 函数）、业务库存储（需经 bridge 宿主动作）、
+  导入分析与 OCR、审批流、转换导出、报关导出、单据资产上传。
+- **agent-skills**（`plugins/agent-skills/`，**纯静态插件**——既有系统该模块没有路由表，
+  `src/agent-skills.ts` 只是 8 个技能的清单/加载器，匹配选择算法在 Agent 对话侧；
+  `resources/agent-skills/` 8 个目录各含 `skill.json` + `SKILL.md`，无服务端状态）：
+  `public/index.html`（占位目录页）与 `public/skills.json`（8 个内置技能的公开字段清单，
+  字段对拍既有系统 `publicAgentSkill` 投影：id/name/version/category/description/status/
+  priority/triggers/keywords/modules/toolRefs/sourceType/…/directory，按 priority 降序）。
+  欠账：技能指令正文（SKILL.md 全文）未随包迁移（内容大，属 Agent 对话上下文，待明确
+  消费方再搬）；匹配/选择算法不在服务端，不属本插件范围。
+
+E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → 端点可用
+（`TestE5PluginsSkeletons`）；禁用 documents 不影响 ai / agent-skills
+（`TestE5DisableOneDoesNotAffectOthers`）；缺 Node 时 ai/documents degraded 而非启动失败、
+静态 agent-skills 照常 ready（`TestE5NodePluginsDegradeWithoutNode`）。
+
 - 命名统一用**插件 / plugin**（`internal/plugin`、`plugin.json`），
   不用「扩展 / extension / addon / module / capability」这些别名。
 - 只有一个分类维度：`runtime` = `default`（默认，宿主进程内）/ `nodejs`（Node 子进程）。

@@ -52,9 +52,19 @@ func newHostWithActions(t *testing.T, root string, enabled map[string]bool) (*ho
 }
 
 func do(h *host.Host, method, path string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, nil)
+	return doBody(h, method, path, "")
+}
+
+// doBody 与 do 相同，但可带请求体（PUT/POST 用）。
+func doBody(h *host.Host, method, path, body string) *httptest.ResponseRecorder {
+	var r *http.Request
+	if body == "" {
+		r = httptest.NewRequest(method, path, nil)
+	} else {
+		r = httptest.NewRequest(method, path, strings.NewReader(body))
+	}
 	w := httptest.NewRecorder()
-	h.Handler().ServeHTTP(w, req)
+	h.Handler().ServeHTTP(w, r)
 	return w
 }
 
@@ -684,6 +694,130 @@ func TestMcpDisableDoesNotAffectOtherPlugin(t *testing.T) {
 	}
 	if w := do(h, "GET", "/x/whatsapp/api/whatsapp/health"); w.Code != http.StatusOK {
 		t.Fatalf("mcp 禁用后 whatsapp 应仍 200，实际 %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// ---- ai / documents / agent-skills 插件（E5 骨架，仓库内 apps/server/plugins/{ai,documents,agent-skills}）----
+
+// e5Plugins 返回一个装载了三个 E5 插件的宿主。
+func e5Plugins(t *testing.T, enabled map[string]bool) *host.Host {
+	t.Helper()
+	h := host.New(host.Config{
+		Dir:                    "../../../plugins",
+		Enabled:                enabled,
+		HTTPProxyNotifyTimeout: 10 * time.Second,
+	}, nil, nil)
+	t.Cleanup(h.Close)
+	return h
+}
+
+func loadE5(t *testing.T, h *host.Host, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if err := h.Load(name); err != nil {
+			t.Fatalf("装载 %s 插件: %v", name, err)
+		}
+		if got := h.Registry().Get(name).State; got != registry.StateReady {
+			t.Fatalf("%s 期望 ready，实际 %s", name, got)
+		}
+	}
+}
+
+// 三个 E5 插件端到端：各自装载 → 端点可用。ai/documents 是 nodejs worker
+// （health + 骨架真实端点 200、未实现 501、未知路径 404）；agent-skills 是
+// 纯静态插件（public/ 文件直接返回，证明静态裁决路径）。
+func TestE5PluginsSkeletons(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("缺 Node 二进制")
+	}
+	h := e5Plugins(t, map[string]bool{"ai": true, "documents": true, "agent-skills": true})
+	loadE5(t, h, "ai", "documents", "agent-skills")
+
+	// ai：health 200，settings 白名单端点 200（骨架真实实现），引擎作业 404，业务端点 501。
+	if w := do(h, "GET", "/x/ai/api/ai/health"); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"status":"ok"`) {
+		t.Fatalf("ai health: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/x/ai/api/ai-engine/settings"); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"deepseek-v4.1-flash"`) {
+		t.Fatalf("ai settings: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/x/ai/api/ai-engine/jobs/missing"); w.Code != http.StatusNotFound {
+		t.Fatalf("ai 引擎作业应 404，实际 %d", w.Code)
+	}
+	if w := do(h, "POST", "/x/ai/api/ai-engine/acquire"); w.Code != http.StatusNotImplemented {
+		t.Fatalf("ai acquire 应 501，实际 %d", w.Code)
+	}
+
+	// documents：health 200，模板目录 200（7 份内置模板），团队默认配置 GET/PUT 200，业务端点 501。
+	if w := do(h, "GET", "/x/documents/api/documents/health"); w.Code != http.StatusOK {
+		t.Fatalf("documents health: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/x/documents/api/trade-document-templates"); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"universal-trade-document"`) {
+		t.Fatalf("documents templates: %d %s", w.Code, w.Body.String())
+	}
+	if w := doBody(h, "PUT", "/x/documents/api/document-defaults", `{"seller":"Acme","validityDays":30}`); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"seller":"Acme"`) {
+		t.Fatalf("document-defaults PUT: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/x/documents/api/trade-documents"); w.Code != http.StatusNotImplemented {
+		t.Fatalf("documents 单据列表应 501，实际 %d", w.Code)
+	}
+
+	// agent-skills（纯静态）：/public/ 段直接返回包内文件，证明静态裁决路径。
+	if w := do(h, "GET", "/x/agent-skills/public/index.html"); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), "Agent Skills") {
+		t.Fatalf("agent-skills 首页: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/x/agent-skills/public/skills.json"); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"system-overview"`) {
+		t.Fatalf("agent-skills skills.json: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/x/agent-skills/public/missing.txt"); w.Code != http.StatusNotFound {
+		t.Fatalf("静态快照外文件应 404，实际 %d", w.Code)
+	}
+}
+
+// 互不影响：禁用其一（documents），另外两个（ai、agent-skills）照常服务。
+func TestE5DisableOneDoesNotAffectOthers(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("缺 Node 二进制")
+	}
+	h := e5Plugins(t, map[string]bool{"ai": true, "documents": true, "agent-skills": true})
+	loadE5(t, h, "ai", "documents", "agent-skills")
+	h.Stop("documents")
+	if w := do(h, "GET", "/x/documents/api/documents/health"); w.Code != http.StatusNotFound {
+		t.Fatalf("documents 禁用后应 404，实际 %d", w.Code)
+	}
+	if w := do(h, "GET", "/x/ai/api/ai/health"); w.Code != http.StatusOK {
+		t.Fatalf("documents 禁用后 ai 应仍 200，实际 %d: %s", w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/x/agent-skills/public/skills.json"); w.Code != http.StatusOK {
+		t.Fatalf("documents 禁用后 agent-skills 应仍 200，实际 %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// 缺 Node 环境：两个 nodejs 型插件 degraded 而非启动失败；静态插件 agent-skills
+// 不依赖 Node，照常 ready（互不影响在降级环境下的镜像用例）。
+func TestE5NodePluginsDegradeWithoutNode(t *testing.T) {
+	t.Setenv("PATH", "/nonexistent-dir-for-e5-test")
+	h := e5Plugins(t, map[string]bool{"ai": true, "documents": true, "agent-skills": true})
+	loadE5(t, h, "agent-skills")
+	for _, name := range []string{"ai", "documents"} {
+		if err := h.Load(name); err != nil {
+			t.Fatalf("缺 Node 装载 %s 不应失败: %v", name, err)
+		}
+		if got := h.Registry().Get(name).State; got != registry.StateDegraded {
+			t.Fatalf("%s 期望 degraded，实际 %s", name, got)
+		}
+		if w := do(h, "GET", "/x/"+name+"/api/"+name+"/health"); w.Code != http.StatusNotFound {
+			t.Fatalf("%s degraded 应 404，实际 %d", name, w.Code)
+		}
+	}
+	// 静态插件不受缺 Node 影响。
+	if w := do(h, "GET", "/x/agent-skills/public/skills.json"); w.Code != http.StatusOK {
+		t.Fatalf("缺 Node 时静态插件应仍 200，实际 %d", w.Code)
 	}
 }
 

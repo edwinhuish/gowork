@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Skills · 技能目录</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 42rem; color: #1f2937; }
+    h1 { font-size: 1.4rem; } h2 { font-size: 1.05rem; margin-top: 1.5rem; }
+    li { margin: .25rem 0; }
+    code { background: #f3f4f6; padding: .1rem .3rem; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Agent Skills · 技能目录（占位页）</h1>
+  <p>本页由 <code>agent-skills</code> 静态插件的 <code>public/</code> 目录直接返回，证明宿主静态裁决路径可用。</p>
+  <p>结构化数据见 <code><a href="skills.json">skills.json</a></code>：8 个内置技能的公开字段清单
+    （对拍既有系统 <code>GET /api/agent/skills</code> 的形状，按 priority 降序排列）。</p>
+  <h2>内置技能（8）</h2>
+  <ol>
+    <li>system-overview · GoodJob CRM 系统介绍（100）</li>
+    <li>consultation · Kevin 系统咨询与业务答疑（95）</li>
+    <li>trade-documents · 贸易单据制作与交付（92）</li>
+    <li>development-email · 开发信撰写（90）</li>
+    <li>prospecting · 自动获客闭环（90）</li>
+    <li>outreach · 开发信与客户触达（85）</li>
+    <li>customer-lifecycle · 客户与商机闭环（80）</li>
+    <li>maintenance · 客户自动维护（75）</li>
+  </ol>
+  <p>说明：技能指令正文（SKILL.md）与匹配/选择算法未随本插件迁移，为骨架欠账。</p>
+</body>
+</html>
