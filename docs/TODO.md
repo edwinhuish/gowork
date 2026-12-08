@@ -60,10 +60,11 @@
 写事务骨架（原 B1）已完成：`repository.TxManager` 已有回滚/提交/嵌套三条用例，
 本轮补 `tx_internal_test.go` 证明**跨仓储**共用事务；写端点的固定形状与两条硬约束
 （结果经闭包外变量带出、错误不换型）写进 `apps/server/AGENTS.md` 第 3 节。
+D1（报表与仪表盘真实聚合）已于 2026-12-08 完成：五端点接真实聚合（契约 8f 节），
+sqlite/pg 档 501，`server/report_test.go` 真实 mysql 对拍通过。
 
 | ID | 任务 | 优先级 | 状态 | 负责端 | 依赖 | 预计 | 备注 | 验收（完成判定） |
 |---|---|---|---|---|---|---|---|---|
-| D1 | 报表与仪表盘真实聚合（原生 SQL 走 `Raw()`，仅 mysql 档） | P3 | 待开始 | 后端 | B | W12 | 配置校验拒绝 sqlite | 聚合数与 Node 一致 |
 | F3 | **GoodJob 退场**：旧 Node 后端停止运行并移出部署，只保留仓库作为历史存档 | P3 | 待开始 | 运维 | F1 | W22 | **总前提：最终只保留 GoWork**；退场后不再有回滚到 Node 的手段，前置条件是 F1/F2 全部验收通过（F2 已完成：前端不消费且 Node 正本也没有的 `GET /api/users` 已删，`dto/compat.go` 更名 `dto/iam_snapshot.go`） | 网关与 compose 中不再有 Node 服务；GoWork 独立承载全部流量；GoodJob 仓库保留但不部署 |
 
 ---

@@ -313,6 +313,10 @@ func New(cfg *config.Config, version string) (*App, error) {
 		service.NewReminderService(memoReminderRepo), customerRepo, dealRepo, todoRepo, txs, eventsHub)
 	dashboardSvc := service.NewDashboardService(customerRepo, leadRepo, dealRepo, todoRepo,
 		memoReminderRepo, knowledgeAssetRepo, wecomMessageRepo, examSvc)
+	// 报表（契约 8f）：聚合 SQL 用了 mysql 方言函数，仅 mysql 档开放，其余档 501。
+	reportRepo := repository.NewReportRepository(db)
+	reportSvc := service.NewReportService(reportRepo, userRepo, customerRepo, leadRepo, dealRepo,
+		todoRepo, cfg.Database.Driver == config.DriverMySQL)
 	importExportJobRepo := repository.NewImportExportJobRepository(db)
 	importExportSvc := service.NewImportExportService(importExportJobRepo, userRepo)
 	productRepo := repository.NewProductRepository(db)
@@ -434,6 +438,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 		TradeDocument:      handler.NewTradeDocumentHandler(tradeDocumentSvc, documentAssetSvc),
 		Exam:               handler.NewExamHandler(examSvc),
 		Dashboard:          handler.NewDashboardHandler(dashboardSvc, importExportSvc),
+		Report:             handler.NewReportHandler(reportSvc),
 		WecomMessage:       handler.NewWecomMessageHandler(wecomMessageSvc),
 		AiConfig:           handler.NewAiConfigHandler(aiConfigSvc),
 		OcrJob:             handler.NewOcrJobHandler(ocrJobSvc),

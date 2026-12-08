@@ -51,6 +51,7 @@ type Handlers struct {
 	TradeDocument      *handler.TradeDocumentHandler
 	Exam               *handler.ExamHandler
 	Dashboard          *handler.DashboardHandler
+	Report             *handler.ReportHandler
 	WecomMessage       *handler.WecomMessageHandler
 	AiConfig           *handler.AiConfigHandler
 	OcrJob             *handler.OcrJobHandler
@@ -949,6 +950,24 @@ func registerRoutes(
 	)
 	fuego.Get(s, "/api/import-export/jobs", h.Dashboard.Jobs,
 		slices.Concat(doc("listImportExportJobs", "导入导出任务", "importExport"), secured)...,
+	)
+	// 报表与团队看板五端点（契约 8f）：聚合仅支持 mysql 档，sqlite/pg 档返回 501。
+	fuego.Get(s, "/api/dashboard/leaderboard", h.Report.Leaderboard,
+		slices.Concat(doc("getDashboardLeaderboard", "业绩排行榜", "report"), secured)...,
+	)
+	fuego.Get(s, "/api/dashboard/badges", h.Report.Badges,
+		slices.Concat(doc("getDashboardBadges", "成就徽章", "report"), secured)...,
+	)
+	fuego.Post(s, "/api/dashboard/priority-tasks/batch-process", h.Report.PriorityTasksBatch,
+		slices.Concat(doc("batchProcessPriorityTasks", "批量生成跟进优先级待办", "report"),
+			secured, errorResponses(http.StatusForbidden))...,
+	)
+	fuego.Get(s, "/api/reports/executive", h.Report.Executive,
+		slices.Concat(doc("getExecutiveReport", "经营快照", "report"), secured)...,
+	)
+	fuego.Patch(s, "/api/reports/executive/note", h.Report.SaveExecutiveNote,
+		slices.Concat(doc("saveExecutiveReportNote", "保存经营快照备注", "report"),
+			secured, errorResponses(http.StatusBadRequest, http.StatusNotFound))...,
 	)
 	// 单证三端点已接上真实查询：列表按 canSeeOwner 过滤团队全集；默认抬头与素材按本团队取。
 	fuego.Get(s, "/api/trade-documents", h.TradeDocument.List,

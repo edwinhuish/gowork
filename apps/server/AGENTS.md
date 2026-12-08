@@ -1138,6 +1138,29 @@ handler `internal/handler/mail.go`（Fuego，tag `mailCenter`）。
   与内存 SMTP（go-smtp Backend）桩做端到端——首次同步、增量不重不丢、
   UIDVALIDITY 变化全量重拉、发件落库与 SMTP 信封、401/跨团队 404、PATCH 保留密码。
 
+## 5.10. 报表与团队看板（TODO D1）
+
+经营快照、业绩排行榜、成就徽章、批量跟进待办、快照备注五个端点。
+业务在 `internal/service/report.go`（口径正本，文案与派生逐字对齐 Node
+`routes/reports.ts`），聚合仓储 `internal/repository/report.go`（gorm `Raw()`
+条件聚合），DTO `internal/dto/report.go`，handler `internal/handler/report.go`
+（tag `report`）。契约正本见 `docs/contracts/api.md` 8f 节。
+
+- **端点**：`GET /api/dashboard/leaderboard?period=…`、`GET /api/dashboard/badges`、
+  `POST /api/dashboard/priority-tasks/batch-process`、`GET /api/reports/executive`、
+  `PATCH /api/reports/executive/note`。
+- **方言门控**：排行榜/徽章/经营快照三个读端点仅 mysql 档可用，sqlite/pg 档 501
+  （`bootstrap` 按 `cfg.Database.Driver == config.DriverMySQL` 传入 `mysqlOnly`）；
+  批量待办与备注两个写端点不依赖方言，各档可用。
+- **可见性**：排行榜按 `canSeeOwner` 算可见 ownerId 集合再 `owner_id IN` 传参；
+  徽章恒按本人；经营快照的商机要求客户可见（与 Node executive 同口径）。
+  非法 `period` 回退 7 天窗口（Node 同语义，不报 400）。
+- **差异（登记在契约 8f.3）**：时区统一 Asia/Shanghai（Node 为服务器本地时区）；
+  scopeKey 恒 `self`（IAM 数据范围未解析）。
+- 测试：`internal/server/report_test.go`——sqlite 档锁 501 与批量/备注行为，
+  `TestReportMySQL` 连真实容器对拍聚合数（wonAmount/wonCount/followUps/score/
+  funnel 行数/风险行数），容器不在时 `t.Skip`。
+
 ## 6. 数据与存储约定
 
 | 主题 | 约定 |

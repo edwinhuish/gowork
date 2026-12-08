@@ -57,6 +57,9 @@ type User struct {
 
 	Theme string `gorm:"column:theme" json:"theme"`
 
+	// ReportNote 是经营快照（TODO D1）的个人备注；仅内部读写，不对外输出。
+	ReportNote string `gorm:"column:report_note" json:"-"`
+
 	CreatedAt time.Time `gorm:"column:created_at" json:"createdAt"`
 }
 

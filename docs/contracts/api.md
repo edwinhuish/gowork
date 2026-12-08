@@ -1837,6 +1837,58 @@ username/password`、`smtpHost/port/username/password` 可空（空 host 回退�
 - **新增能力**：`insecureTLS` 账号开关（自签证书）、手动同步 / 连通性检查端点、
   发件落库 + IMAP Sent 回写（best effort）。
 
+## 8f. 报表与团队看板五端点（TODO D1，Go 后端改进项）
+
+### 8f.1 端点
+
+| 方法与路径 | 说明 | 鉴权 |
+|---|---|---|
+| `GET /api/dashboard/leaderboard?period=week\|month\|quarter\|year` | 业绩排行榜（近7/30/90/365天窗口） | 登录身份 |
+| `GET /api/dashboard/badges` | 本人成就徽章（8 项固定顺序） | 登录身份 |
+| `POST /api/dashboard/priority-tasks/batch-process` | 批量生成跟进优先级待办（最多 3 条） | 登录身份 |
+| `GET /api/reports/executive` | 经营快照（漏斗/市场/成员效率/风险） | 登录身份 |
+| `PATCH /api/reports/executive/note` | 保存快照个人备注（`{note}` ≤1000 字符，trim 后返回 `{note}`） | 登录身份 |
+
+排行榜响应 `{scope: "授权范围"|"仅本人", period: "近7天"|…, entries: [...]}`；
+entry 形状 `{userId, userName, avatar, wonAmount, wonCount, newCustomers, conversionRate,
+followUps, score, prevWonAmount, rank}`；排序 wonAmount desc → newCustomers desc →
+score desc。非法 `period` 值回退 7 天窗口（与 Node 一致，不报 400）。
+
+徽章响应 `{badges: [{id, name, icon, desc, earned, progress}], earnedCount, totalCount: 8}`。
+
+批量待办响应 `{created: [todo...], processed, skipped}`；新建待办 id 形如
+`t_priority_<dealId>_<millis>_<已创建数>`，标题含「跟进优先级」，查重键为
+本人未完成 + related=deal.title + 标题含「跟进优先级」。
+
+经营快照响应顶层字段：`title, scope{key,label}, period{label,start,end,forecastEnd,asOf,timezone},
+amountBasis{label,currencies,exchangeRateApplied:false}, dataStatus, headline, note, reportNote,
+metrics{...}, conclusions, funnel, market, forecastByStage, performanceTitle, performance,
+riskRows, actions, definitions`。备注超长（>1000 字符）返回 400；账号不存在返回 404。
+
+### 8f.2 聚合实现与方言门控
+
+- **聚合下推 SQL（仅 mysql 档）**：排行榜（按 owner 条件聚合 + leads/deal_events 子查询）
+  与徽章（一条 SQL 九个子查询，含 `TIMESTAMPDIFF`）在
+  `repository/report.go` 用 gorm `Raw()` 下推；经营快照因需逐商机明细派生（风险理由、
+  市场归并、按币种分列），与 Node 同为内存派生，在 service 层用同一批行计算。
+- **sqlite / postgres 档**：排行榜、徽章、经营快照三个读端点返回
+  **501**（`{"message":"报表聚合仅支持 mysql 存储"}`）；批量待办与备注两个写端点不依赖
+  方言 SQL，各档可用。
+- **可见性不下推**：可见 ownerId 集合在 service 用 `authz.CanSeeOwner` 计算，SQL 只按
+  `owner_id IN (...)` 传参；徽章恒按本人（`canSeePersonalData`）。
+
+### 8f.3 与 Node 端的差异（登记在案）
+
+- **时区口径**：Node 的「本月」（徽章 monthWon、快照 period 边界、效率行跟进计数）按
+  服务器本地时区；Go 侧统一用 `Asia/Shanghai` 固定时区。部署机时区为上海时两者一致。
+- **scopeKey 恒为 `self`**：Node 会按 IAM dataScope 上探 `tenant/organization`；
+  Go 侧 IAM 数据范围未解析（与仪表盘摘要的降级一致），恒返回
+  `scope={key:"self",label:"本人业务"}`、`performanceTitle="个人经营效率"`。
+- **empty currency 计入**：快照 amountBasis.currencies 中空币种按「未设置」计入（Node 同口径）。
+- **测试**：真实 mysql 对拍见 `apps/server/internal/server/report_test.go`（`TestReportMySQL`，
+  断言 wonAmount/wonCount/followUps/score/rank/funnel 行数/风险行数与 Node 口径一致）；
+  容器不在时 `t.Skip`。
+
 ## 9. 契约在代码里的锚点
 
 | 契约要素 | 后端 |
@@ -1890,6 +1942,7 @@ username/password`、`smtpHost/port/username/password` 可空（空 host 回退�
 | IAM 快照三态实现 | `apps/server/internal/service/iam_snapshot.go`、`repository/iam.go`、`service/iam.go`、`server/iam_snapshot_test.go` |
 | SSE 事件流实现 | `apps/server/internal/infra/sse/sse.go`（事件总线）、`apps/server/internal/server/sse.go`（流式端点）、`apps/server/internal/server/router.go`（挂载与链路拆分）、`apps/server/internal/service/reminder_write.go`（`todo.created` 事件源）、`apps/server/internal/server/sse_test.go` |
 | 报关资料导出实现 | `apps/server/internal/infra/excel/customs_export.go`（excelize 构建器与缺项校验）、`apps/server/internal/service/customs_export.go`（校验/任务记录/文件名）、`apps/server/internal/server/customs_export.go`（文件端点，绕开 JSON 序列化）、`apps/server/internal/server/router.go`（挂载）、`apps/server/internal/model/customs_export.go`（请求体）、`apps/server/internal/repository/import_export.go`（任务写入）、`apps/server/internal/server/customs_export_test.go`（逐单元格对拍） |
+| 报表与团队看板五端点实现 | `apps/server/internal/handler/report.go`、`service/report.go`（口径与可见性）、`repository/report.go`（Raw SQL 聚合）、`dto/report.go`、`model/user.go`（ReportNote）、`repository/user.go`（UpdateReportNote）、`server/report_test.go`（sqlite 501 + mysql 对拍） |
 
 前端消费点（只读参考，不修改）：`apps/web/src/modules/ui.ts`（`api()`）、
 `apps/web/src/modules/dashboard.ts`（`refreshAll`）、`apps/web/src/modules/auth.ts`、

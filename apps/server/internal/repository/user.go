@@ -29,6 +29,8 @@ type UserRepository interface {
 	// ListActiveByTeam 按团队取在职（status=active）账号，供公海负责人下拉。
 	// 与 Node prospectAssigneesFor 一致：只按 status 过滤、不排序（保持库返回顺序）。
 	ListActiveByTeam(ctx context.Context, teamID string) ([]model.User, error)
+	// UpdateReportNote 更新某账号的经营快照备注（TODO D1）。
+	UpdateReportNote(ctx context.Context, userID, note string) error
 }
 
 type userRepository struct {
@@ -106,4 +108,18 @@ func (r *userRepository) ListActiveByTeam(ctx context.Context, teamID string) ([
 		return nil, fmt.Errorf("按团队查询在职账号 %s: %w", teamID, err)
 	}
 	return list, nil
+}
+
+// UpdateReportNote 写入经营快照备注；账号不存在时返回 errs.ErrNotFound。
+func (r *userRepository) UpdateReportNote(ctx context.Context, userID, note string) error {
+	res := r.conn(ctx).Model(&model.User{}).
+		Where("id = ?", userID).
+		Update("report_note", note)
+	if res.Error != nil {
+		return fmt.Errorf("更新账号 %s 的经营备注: %w", userID, res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return errs.ErrNotFound
+	}
+	return nil
 }

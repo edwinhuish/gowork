@@ -64,6 +64,8 @@ func (f *fakeUserRepo) FindByEmail(_ context.Context, email string) (*model.User
 
 func (f *fakeUserRepo) List(context.Context) ([]model.User, error) { return nil, nil }
 
+func (f *fakeUserRepo) UpdateReportNote(context.Context, string, string) error { return nil }
+
 func (f *fakeUserRepo) ListByIDs(_ context.Context, ids []string) ([]model.User, error) {
 	out := make([]model.User, 0, len(ids))
 	for _, id := range ids {
