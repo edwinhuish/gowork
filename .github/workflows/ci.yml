@@ -80,9 +80,6 @@ jobs:
       - name: 安装依赖（严格按锁文件，workspace 全量）
         run: pnpm install --frozen-lockfile
 
-      - name: 内置插件第一段构建
-        run: node scripts/build-plugin.mjs
-
       - name: 类型检查
         run: pnpm --filter gowork-web run typecheck
 

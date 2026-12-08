@@ -14,9 +14,10 @@
   下一个人拿到的是一份错的规范。确实来不及，就在提交说明里写清欠下哪一段、为什么。
 - 不 import 仓库根或 `apps/` 下其他子项目的代码，也不读它们的文件当配置；与外部只通过 HTTP 交互。
 - 不依赖本目录之外的任何文件才能构建：`task install && task build` 单独跑必须成功。
-  唯一的软读取：`Taskfile.yml` 会把仓库根的 `VERSION.txt` 当版本号缺省值读一次，
-  读不到就退化为 `dev`（构建照常，只是产物自证 `dev`）；`install` 经仓库根的
-  `scripts/sync-sdk.mjs` 拷 SDK 正本，副本随包提交，缺失即降级。
+  两处软读取，都「缺失即降级」：① `Taskfile.yml` 把仓库根的 `VERSION.txt` 当版本号缺省值
+  读一次，读不到就退化为 `dev`（构建照常，只是产物自证 `dev`）；② dev / build / lint 的
+  前置任务会跑仓库根的 `scripts/sync-sdk.mjs` 生成 `sdk.d.ts`（apps/server 根目录）（插件源码编辑器
+  解析用，已 gitignore），脚本或 typescript 缺失只 warn 跳过，Go 编译照常。
   新增类似读取必须遵守同一条：缺失即降级。
 - 外部编排方（仓库根的统一入口）按**任务名**调用本目录的 `Taskfile.yml`，所以这些名字要保持：
   `install`（可带 `-- --ci`）/ `build` / `dev` / `test` / `lint` / `fmt` / `clean`。
@@ -940,8 +941,8 @@ bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型�
 **ai / documents / agent-skills 插件（E5）骨架已落地**：`plugins/{ai,documents,agent-skills}/`。
 对拍调研结论（既有系统源码，三个模块各自判断形态，不一刀切）：
 
-- **ai**（`plugins/ai/`，`runtime: nodejs` + `httpProxy: "dynamic"`，独立 worker，同
-  whatsapp/mcp 模式）：既有系统 AI 引擎有真实后端状态机——引擎作业
+- **ai**（`plugins/ai/`，`runtime: default`，onRequest 模型，模块拆分为
+  `constants.ts` / `settings.ts` / `sanitize.ts` / `routes.ts`）：既有系统 AI 引擎有真实后端状态机——引擎作业
   （running/succeeded/failed/cancelled + `GET /api/ai-engine/jobs/:id` 最多 20s 长轮询 +
   结果留档幂等）、获客 prompt 组装与派单、背调三源（crm/ai/cli）、竞标日报、团队设置落库
   （`TeamAiEngineSettings`）。骨架已实现 `GET /api/ai/health`、
@@ -1022,9 +1023,9 @@ E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → �
 - **静态插件**没有 HTTP 出口，也就没有响应形状问题。**coded 插件（onRequest 模型）**：
   路由、状态码、响应形状全由插件自定
   （内置 SDK `@edwinhuish/gowork-plugin-sdk` 的 `createRouter` / `jsonResponse` /
-  `decodeBase64`，正本在 monorepo 的 `packages/sdk` 包（ES + TS 单文件，default 与 nodejs
-  共用同一份实现），本端 `internal/plugin/sdk` 持有
-  构建副本由 install 任务同步，宿主 esbuild alias 解析，不发布 npm）；宿主只补头治理与框架层错误
+  `decodeBase64`，正本在 `internal/plugin/sdk/sdk.ts`（ES + TS 单文件，default 与 nodejs
+  共用同一份实现，go:embed 内嵌、宿主 esbuild alias 注入，不发布 npm）；插件源码在
+  `plugins/`，其 import 的编辑器解析靠构建期生成的 `sdk.d.ts`（apps/server 根目录））；宿主只补头治理与框架层错误
   envelope。
 - 未启用、未安装、已隔离的插件路由一律 404，不要用 403 暴露内部管理状态。
 - 包内只约定一个资源目录：`public/` 自动挂到 `/x/<plugin>/public/` 且不走信封，

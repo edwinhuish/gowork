@@ -784,8 +784,8 @@ func loadE5(t *testing.T, h *host.Host, names ...string) {
 	}
 }
 
-// 三个 E5 插件端到端：各自装载 → 端点可用。ai/documents 是 nodejs worker
-// （health + 骨架真实端点 200、未实现 501、未知路径 404）；agent-skills 是
+// 三个 E5 插件端到端：各自装载 → 端点可用。ai（default 型）与 documents
+// （nodejs worker）都是 health + 骨架真实端点 200、未实现 501；agent-skills 是
 // 纯静态插件（public/ 文件直接返回，证明静态裁决路径）。
 func TestE5PluginsSkeletons(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
@@ -859,24 +859,25 @@ func TestE5DisableOneDoesNotAffectOthers(t *testing.T) {
 	}
 }
 
-// 缺 Node 环境：两个 nodejs 型插件 degraded 而非启动失败；静态插件 agent-skills
-// 不依赖 Node，照常 ready（互不影响在降级环境下的镜像用例）。
+// 缺 Node 环境：nodejs 型插件（documents）degraded 而非启动失败；ai 是 default 型
+// （不依赖 Node），静态插件 agent-skills 同样不依赖 Node——三者互不影响。
 func TestE5NodePluginsDegradeWithoutNode(t *testing.T) {
 	t.Setenv("PATH", "/nonexistent-dir-for-e5-test")
 	h := e5Plugins(t, map[string]bool{"ai": true, "documents": true, "agent-skills": true})
-	loadE5(t, h, "agent-skills")
-	for _, name := range []string{"ai", "documents"} {
-		if err := h.Load(name); err != nil {
-			t.Fatalf("缺 Node 装载 %s 不应失败: %v", name, err)
-		}
-		if got := h.Registry().Get(name).State; got != registry.StateDegraded {
-			t.Fatalf("%s 期望 degraded，实际 %s", name, got)
-		}
-		if w := do(h, "GET", "/x/"+name+"/api/"+name+"/health"); w.Code != http.StatusNotFound {
-			t.Fatalf("%s degraded 应 404，实际 %d", name, w.Code)
-		}
+	loadE5(t, h, "ai", "agent-skills")
+	if err := h.Load("documents"); err != nil {
+		t.Fatalf("缺 Node 装载 documents 不应失败: %v", err)
 	}
-	// 静态插件不受缺 Node 影响。
+	if got := h.Registry().Get("documents").State; got != registry.StateDegraded {
+		t.Fatalf("documents 期望 degraded，实际 %s", got)
+	}
+	if w := do(h, "GET", "/x/documents/api/documents/health"); w.Code != http.StatusNotFound {
+		t.Fatalf("documents degraded 应 404，实际 %d", w.Code)
+	}
+	// ai（default 型）与静态插件不受缺 Node 影响。
+	if w := do(h, "GET", "/x/ai/api/ai/health"); w.Code != http.StatusOK {
+		t.Fatalf("缺 Node 时 ai（default 型）应仍 200，实际 %d", w.Code)
+	}
 	if w := do(h, "GET", "/x/agent-skills/public/skills.json"); w.Code != http.StatusOK {
 		t.Fatalf("缺 Node 时静态插件应仍 200，实际 %d", w.Code)
 	}

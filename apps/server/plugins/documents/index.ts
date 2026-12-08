@@ -30,8 +30,7 @@
 //   - 权限（system.settings.manage）依赖宿主透传用户身份，宿主侧未开放。
 
 'use strict';
-const http = require('http');
-import { notifyHTTPProxy } from '@edwinhuish/gowork-plugin-sdk';
+import { definePlugin, startNodeServer, HTTPRequest, HTTPResponse } from '@edwinhuish/gowork-plugin-sdk';
 
 // ---- 内置模板目录（对拍 advanced-document-templates.ts INTERNAL_TEMPLATES 的公开字段）----
 const TEMPLATE_TYPES_ALL = ['PI', 'CI', 'PO', 'CUSTOMS', 'PL', 'CONTRACT', 'QUOTATION', 'COO', 'SHIPPING'];
@@ -163,7 +162,7 @@ function defaultProfile() {
   };
 }
 
-function profileFor(req) {
+function profileFor(req: HTTPRequest) {
   const teamId = String(req.headers['x-team-id'] || 'default');
   if (!teamProfiles.has(teamId)) teamProfiles.set(teamId, defaultProfile());
   return teamProfiles.get(teamId);
@@ -173,7 +172,7 @@ const PROFILE_STR_FIELDS = ['seller', 'brandMarkText', 'sellerAddress', 'sellerC
   'sellerEmail', 'sellerWebsite', 'sellerTaxNo', 'bankInfo', 'portLoading', 'notes',
   'letterheadId', 'stampId', 'signatureId'];
 
-function sanitizeProfile(next, current) {
+function sanitizeProfile(next: Record<string, unknown>, current: Record<string, unknown>) {
   const p = { ...current };
   for (const f of PROFILE_STR_FIELDS) {
     if (next[f] !== undefined) p[f] = String(next[f]).trim();
@@ -192,93 +191,100 @@ function sanitizeProfile(next, current) {
   return p;
 }
 
-const routes = [
-  ['GET', /^\/api\/documents\/health$/, () => ({ body: { status: 'ok', version: '0.1.0' } })],
-  ['GET', /^\/api\/trade-document-templates$/, () => ({ body: { templates: INTERNAL_TEMPLATES } })],
-  ['GET', /^\/api\/document-defaults$/, (ctx) => ({ body: { profile: profileFor(ctx.req), canManage: false } })],
-  ['PUT', /^\/api\/document-defaults$/, (ctx) => {
-    let body;
-    try { body = JSON.parse(ctx.body || ''); } catch { return { status: 400, body: { message: '请求体不是合法 JSON', code: 'BAD_REQUEST' } }; }
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      return { status: 400, body: { message: '请求体必须是对象', code: 'BAD_REQUEST' } };
-    }
-    const teamId = String(ctx.req.headers['x-team-id'] || 'default');
-    const next = sanitizeProfile(body, profileFor(ctx.req));
-    next.teamId = teamId;
-    next.updatedAt = new Date().toISOString();
-    teamProfiles.set(teamId, next);
-    return { body: { profile: next, canManage: true } };
-  }],
-  // 骨架未覆盖的业务端点（导入分析、单据 CRUD、审批流、转换导出、单据资产）一律 501。
-  ['GET', /^\/api\/trade-documents$/, notImplemented],
-  ['GET', /^\/api\/trade-documents\/history$/, notImplemented],
-  ['GET', /^\/api\/quote-history$/, notImplemented],
-  ['GET', /^\/api\/trade-document-imports$/, notImplemented],
-  ['POST', /^\/api\/trade-document-imports\/analyze$/, notImplemented],
-  ['POST', /^\/api\/trade-document-imports\/analyze-ocr$/, notImplemented],
-  ['POST', /^\/api\/trade-document-imports\/[^/]+\/confirm$/, notImplemented],
-  ['POST', /^\/api\/trade-document-imports\/[^/]+\/recognition-template$/, notImplemented],
-  ['POST', /^\/api\/trade-document-recognition-templates\/[^/]+\/(archive|restore)$/, notImplemented],
-  ['GET', /^\/api\/trade-document-recognition-templates$/, notImplemented],
-  ['GET', /^\/api\/trade-document-imports\/[^/]+\/source$/, notImplemented],
-  ['DELETE', /^\/api\/trade-document-imports\/[^/]+$/, notImplemented],
-  ['POST', /^\/api\/trade-documents$/, notImplemented],
-  ['PATCH', /^\/api\/trade-documents\/[^/]+$/, notImplemented],
-  ['POST', /^\/api\/trade-documents\/[^/]+\/(revision|convert|submit-approval|approve|reject|send|export|export-xlsx|preview-xlsx)$/, notImplemented],
-  ['PATCH', /^\/api\/trade-documents\/[^/]+\/excel-options$/, notImplemented],
-  ['GET', /^\/api\/quote-history\/[^/]+$/, notImplemented],
-  ['POST', /^\/api\/customs-documents\/export$/, notImplemented],
-  ['GET', /^\/api\/document-assets$/, notImplemented],
-  ['POST', /^\/api\/document-assets\/(letterheads|stamps|signatures|upload)$/, notImplemented],
-  ['DELETE', /^\/api\/document-assets\/(letterheads|stamps|signatures)\/[^/]+$/, notImplemented],
-];
-
-function notImplemented() {
-  return { status: 501, body: { message: '该端点尚未实现（单据存储与渲染未接入）', code: 'NOT_IMPLEMENTED' } };
+// ---- 路由（SDK 路由器，形状与迁移前正则表逐条对应）----
+// handler 收 (req, params)；body 为 base64（SDK 值模型），JSON 端点自行解码。
+function jsonOut(body: unknown, status = 200): HTTPResponse {
+  return { status, headers: { 'Content-Type': 'application/json' }, body: Buffer.from(JSON.stringify(body), 'utf8').toString('base64') };
 }
 
-function applyCors(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Team-Id');
+function notImplemented(): HTTPResponse {
+  return jsonOut({ message: '该端点尚未实现（单据存储与渲染未接入）', code: 'NOT_IMPLEMENTED' }, 501);
 }
 
-const server = http.createServer((req, res) => {
-  applyCors(req, res);
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204);
-    res.end();
-    return;
-  }
-  const path = req.url.split('?')[0];
-  for (const [method, re, handler] of routes) {
-    if (req.method === method && re.test(path)) {
-      let raw = '';
-      const handle = () => {
-        const out = handler({ req, path, body: raw });
-        res.writeHead(out.status || 200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(out.body));
+function decodeBody(req: HTTPRequest): string {
+  try { return Buffer.from(req.body || '', 'base64').toString('utf8'); } catch { return ''; }
+}
+
+export default definePlugin({
+  name: 'documents',
+  version: '0.1.0',
+
+  setup(app) {
+    // OPTIONS 预检短路 + CORS（与迁移前 applyCors 逐头一致）。
+    app.use((req, res) => {
+      const cors = {
+        'Access-Control-Allow-Origin': req.headers.origin || '*',
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, X-Team-Id',
       };
-      if (req.method === 'GET' || req.method === 'HEAD') {
-        handle();
-        return;
+      if (req.method === 'OPTIONS') return { status: 204, headers: cors, body: '' };
+      return { ...res, headers: { ...(res.headers || {}), ...cors } };
+    });
+
+    const r = app.createRouter();
+    r.get('/api/documents/health', () => jsonOut({ status: 'ok', version: '0.1.0' }));
+    r.get('/api/trade-document-templates', () => jsonOut({ templates: INTERNAL_TEMPLATES }));
+    r.get('/api/document-defaults', (req) => jsonOut({ profile: profileFor(req), canManage: false }));
+    r.put('/api/document-defaults', (req) => {
+      let body;
+      try { body = JSON.parse(decodeBody(req) || ''); } catch { return jsonOut({ message: '请求体不是合法 JSON', code: 'BAD_REQUEST' }, 400); }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return jsonOut({ message: '请求体必须是对象', code: 'BAD_REQUEST' }, 400);
       }
-      req.on('data', (c) => { raw += c; if (raw.length > 1 << 20) req.destroy(); });
-      req.on('end', handle);
-      req.on('error', handle);
-      return;
-    }
-  }
-  res.writeHead(404, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({ message: 'documents 插件没有这个路径', code: 'NOT_FOUND' }));
+      const teamId = String(req.headers['x-team-id'] || 'default');
+      const next = sanitizeProfile(body, profileFor(req));
+      next.teamId = teamId;
+      next.updatedAt = new Date().toISOString();
+      teamProfiles.set(teamId, next);
+      return jsonOut({ profile: next, canManage: true });
+    });
+    // 骨架未覆盖的业务端点（导入分析、单据 CRUD、审批流、转换导出、单据资产）一律 501。
+    const ni = () => notImplemented();
+    r.get('/api/trade-documents', ni);
+    r.get('/api/trade-documents/history', ni);
+    r.get('/api/quote-history', ni);
+    r.get('/api/trade-document-imports', ni);
+    r.post('/api/trade-document-imports/analyze', ni);
+    r.post('/api/trade-document-imports/analyze-ocr', ni);
+    r.post('/api/trade-document-imports/{id}/confirm', ni);
+    r.post('/api/trade-document-imports/{id}/recognition-template', ni);
+    r.post('/api/trade-document-recognition-templates/{id}/archive', ni);
+    r.post('/api/trade-document-recognition-templates/{id}/restore', ni);
+    r.get('/api/trade-document-recognition-templates', ni);
+    r.get('/api/trade-document-imports/{id}/source', ni);
+    r.delete('/api/trade-document-imports/{id}', ni);
+    r.post('/api/trade-documents', ni);
+    r.patch('/api/trade-documents/{id}', ni);
+    r.post('/api/trade-documents/{id}/revision', ni);
+    r.post('/api/trade-documents/{id}/convert', ni);
+    r.post('/api/trade-documents/{id}/submit-approval', ni);
+    r.post('/api/trade-documents/{id}/approve', ni);
+    r.post('/api/trade-documents/{id}/reject', ni);
+    r.post('/api/trade-documents/{id}/send', ni);
+    r.post('/api/trade-documents/{id}/export', ni);
+    r.post('/api/trade-documents/{id}/export-xlsx', ni);
+    r.post('/api/trade-documents/{id}/preview-xlsx', ni);
+    r.patch('/api/trade-documents/{id}/excel-options', ni);
+    r.get('/api/quote-history/{id}', ni);
+    r.post('/api/customs-documents/export', ni);
+    r.get('/api/document-assets', ni);
+    r.post('/api/document-assets/letterheads', ni);
+    r.post('/api/document-assets/stamps', ni);
+    r.post('/api/document-assets/signatures', ni);
+    r.post('/api/document-assets/upload', ni);
+    r.delete('/api/document-assets/letterheads/{id}', ni);
+    r.delete('/api/document-assets/stamps/{id}', ni);
+    r.delete('/api/document-assets/signatures/{id}', ni);
+
+    // 未匹配兜底（保持原 404 形状）。
+    app.onFallback(() => jsonOut({ message: 'documents 插件没有这个路径', code: 'NOT_FOUND' }, 404));
+  },
 });
 
-const port = process.env.GOWORK_PLUGIN_PORT ? Number(process.env.GOWORK_PLUGIN_PORT) : 0;
-server.listen(port, '127.0.0.1', () => {
-  const addr = server.address();
-  if (typeof notifyHTTPProxy !== 'function') {
-    console.error('缺少 @edwinhuish/gowork-plugin-sdk 的 notifyHTTPProxy：本插件要由宿主启动');
-    process.exit(87);
-  }
-  notifyHTTPProxy(`http://127.0.0.1:${addr.port}`);
-});
+// nodejs 通用外壳：HTTP 服务 + notifyHTTPProxy 握手 + SIGTERM 优雅停机
+//（docs/plugins.md 8.6）。插件本体只剩 definePlugin 定义。
+// IIFE 打包时 module.exports 形状：CJS bundle 里 default 导出即本文件唯一导出。
+const self = typeof module !== 'undefined' && module.exports ? module.exports : undefined;
+if (typeof process !== 'undefined' && process.versions?.node && self && self.default) {
+  startNodeServer(self.default);
+}

@@ -172,27 +172,21 @@ JSON Schema 供 IDE 补全，字段与取值以本节表格为准。
 原始文件不直接进引擎或子进程，也不允许在运行期再读源码；`entrySHA256`
 防篡改口径仍是 entry 源文件。
 
-### 4.1 内置插件的源码与两段式构建
+### 4.1 内置插件的源码与装载期构建
 
 内置插件（本端自带的 `ai` / `documents` / `mcp` / `whatsapp`）不走 ZIP 安装，其源码
-正本放在仓库根的 `packages/builtin-plugins/<name>/`（`index.ts` + `plugin.json`，
-目录名即插件名；`agent-skills` 是纯静态插件，没有 entry，留在
-`apps/server/plugins/agent-skills/`）。
+正本就在本端 `plugins/<name>/`（`index.ts` + `plugin.json`，目录名即插件名；
+纯 TS 源码目录，无 package.json、不注册 pnpm workspace、不落 node_modules；
+`agent-skills` 是纯静态插件，没有 entry）。宿主装载期用 esbuild 把 entry
+bundle 成产物（default→IIFE 进 goja、nodejs→CJS 进 node，写
+`runtime/plugins/<plugin>/`）；SDK（`internal/plugin/sdk/sdk.ts`，go:embed 内嵌）
+在装载期经 esbuild 注入，不随插件锁定。缺 node 时声明了 entry 的内置插件装载不到
+（degraded），静态插件与核心路由不受影响。
 
-构建分两段，各解一半依赖：
-
-1. **第一段（packages 侧，`scripts/build-plugin.mjs`）**：在 `packages/builtin-plugins/<name>/`
-   内用 esbuild 把 `index.ts` bundle 成 CJS，第三方 npm 依赖在这一段解析并内联；
-   `@edwinhuish/*` 标记为 **external**，不进产物——SDK 不随插件锁定，
-   始终跟宿主走。产物 `index.js` 连同 `plugin.json`（`entry` 改写为 `index.js`）投递到
-   `apps/server/plugins/<name>/`，**副本随包提交**：单端拷出仓库或缺少 node/pnpm 时，
-   server 仍能用已提交的旧产物装载，缺失即降级。触发方式：`task plugins:build`
-   （仓库根）。
-2. **第二段（宿主装载期）**：宿主的 esbuild 拿到 `index.js` 再 bundle 一次（流程同上，
-   写 `runtime/plugins/<plugin>/`），SDK 由内嵌副本 `internal/plugin/sdk` 经 alias 注入。
-
-因此 SDK 升级只改宿主一侧，内置插件产物无需重发；改 packages 侧源码后跑
-`task plugins:build` 刷新副本即可。
+插件源码 `import "@edwinhuish/gowork-plugin-sdk"` 的编辑器解析靠
+`apps/server/tsconfig.json` 的 paths 别名指向本端根目录的 `sdk.d.ts`——该文件由仓库根的
+`scripts/sync-sdk.mjs` 从 SDK 正本生成（server 的 dev / build / lint 前置刷新，
+已 gitignore，缺失只影响类型提示，不影响编译）。
 
 ## 5. 生命周期与失败策略
 
@@ -392,7 +386,32 @@ Node 兼容层。所以这类能力走 `runtime: nodejs`，不进内嵌引擎。
 SDK 导出的 `notifyHTTPProxy(url)`（`@edwinhuish/gowork-plugin-sdk`，与 default
 共用同一份 ES + TS 实现；宿主装载插件时把源码预构建成 CJS 产物写入
 `runtime/plugins/<plugin>/`，node 执行的是产物，插件包内不需要 node_modules）
-把服务地址通知宿主：
+把服务地址通知宿主。**推荐写法**：插件本体是 `definePlugin` 声明式定义（与
+default 形态同一份 CompiledPlugin 契约），HTTP 服务由 SDK 的通用外壳
+`startNodeServer(plugin)` 承担——监听 `GOWORK_PLUGIN_PORT`（缺省 0 随机）、
+init/start、notifyHTTPProxy 握手、SIGTERM/SIGINT 优雅停机全部内置，插件不再
+手写 `http.createServer`：
+
+  ```ts
+  import { definePlugin, startNodeServer } from '@edwinhuish/gowork-plugin-sdk';
+
+  export default definePlugin({
+    name: "my-plugin",
+    version: "1.0.0",
+    setup(app) {
+      const r = app.createRouter();
+      r.get("/api/hello", () => jsonResponse({ message: "hello" }));
+      app.onFallback(() => jsonResponse({ message: "nope" }, { status: 404 }));
+    },
+  });
+
+  // nodejs 产物（CJS）末尾调一次通用外壳；宿主构建的产物格式保证 module 存在。
+  if (typeof module !== "undefined" && module.exports?.default) {
+    startNodeServer(module.exports.default);
+  }
+  ```
+
+仍可直接手写 `http.createServer` + `notifyHTTPProxy`（Express 等框架形态）：
 
   ```ts
   import { notifyHTTPProxy } from '@edwinhuish/gowork-plugin-sdk';
@@ -422,27 +441,47 @@ SDK 导出的 `notifyHTTPProxy(url)`（`@edwinhuish/gowork-plugin-sdk`，与 def
 ### 8.6 onRequest 模型（default + entry：coded 插件自管 HTTP）
 
 `default` 且有 `entry` 的插件对外走 **onRequest 自管 HTTP**：宿主把 `/x/<name>/*` 整段
-（`public/` 段除外）交给插件的 `onRequest`，路由、状态码、响应形状全部由插件自己负责。
+（`public/` 段除外）交给插件，路由、状态码、响应形状全部由插件自己负责。
 宿主只做鉴权（统一登录 / CSRF 在插件段之前完成）、形状与资源治理（下述上限与头规则）。
+推荐入口是 `definePlugin`（下方）；内置 `documents`/`mcp`/`whatsapp` 的 nodejs 形态
+插件由 SDK 的 `startNodeServer` 承担 HTTP 外壳（第 8.5 节）。
 
-**入口约定**：宿主按 `__plugin_exports`（esbuild 的 `globalName`，entry 导出）→
-`__plugin`（顶层直接登记）→ 全局 三级查找，三个入口一致：
+**入口约定**：宿主先探测 **CompiledPlugin**（definePlugin 的 default 导出，形状
+`{init, start, stop, dispatch}` 四方法）——存在即按它对接，不再走约定导出：
+装载期调 `init(ctx)` + `start()`（`ctx = {basePath, pluginDir, logger}`），请求期调
+`dispatch(req)`，销毁期调 `stop()`。无 CompiledPlugin 则回落三级查找
+`__plugin_exports`（esbuild 的 `globalName`，entry 导出）→ `__plugin`（顶层直接登记）
+→ 全局，三个入口一致：
 
 - `onStart?(ctx)`：初始化，可 async；抛错或超时（10s）视为加载失败，不注册路由。
 - `onStop?()`：销毁前清理，可 async；预算 10s，失败只 warn 不阻塞销毁。
 - `onRequest?(req)`：HTTP 处理，可 async，返回 `HTTPResponse` 或 `Promise<HTTPResponse>`；
   返回 JSON 字符串也可以（宿主归一化）。无实现视为「插件未实现 onRequest」。
 
-**内置 SDK**：`@edwinhuish/gowork-plugin-sdk`（monorepo 包，正本在 `packages/sdk`；
-ES + TypeScript 单文件，实现与类型合一，default 与 nodejs 两种 runtime 共用
-**同一份实现**——没有第二份 shim。`internal/plugin/sdk` 持有构建副本，宿主
-esbuild alias 解析，不发布 npm——插件作者不需要安装，SDK 在装载期 bundle 进
-预构建产物）。导出：
+新插件一律用 `definePlugin`（见下）；约定导出链保留给存量插件与顶层登记用法。
 
-- `createRouter()`：插件侧路由器。`get/post/put/patch/delete(path, handler)` 注册路由，
-  `handle(req): HTTPResponse` 分发。路径参数 `{param}`；
-  未匹配返回 404，方法不符返回 405（带 `Allow` 头）。handler 签名
-  `(req, params) => HTTPResponse | Promise<HTTPResponse>`。
+**内置 SDK**：`@edwinhuish/gowork-plugin-sdk`（正本在 `internal/plugin/sdk/sdk.ts`；
+ES + TypeScript 单文件，实现与类型合一，default 与 nodejs 两种 runtime 共用
+**同一份实现**——没有第二份 shim。go:embed 内嵌进二进制，宿主装载期 esbuild
+注入，不发布 npm——插件作者不需要安装，SDK 随宿主二进制升级；插件源码的类型解析
+见 4.1 节的本端根目录 `sdk.d.ts`）。导出：
+
+- `createRouter(prefix?)`：插件侧路由器。`get/post/put/patch/delete(path, handler)` 注册路由，
+  `handle(req): HTTPResponse | Promise<HTTPResponse>` 分发。路径参数 `{param}`；
+  未匹配时先走 `fallback(fn)` 注册的兜底 handler（未注册则返回 404
+  `{message:'not found', code:'NOT_FOUND'}`），方法不符返回 405（带 `Allow` 头，
+  收集同路径全部已注册方法；形状 `{message:'method not allowed', code:'METHOD_NOT_ALLOWED'}`）。
+  `use(fn)` 注册中间件（洋葱序，先注册的在最外层；全同步链保持同步
+  返回，任一中间件返回 Promise 时整体异步化），`fallback(fn)` 注册未匹配兜底。
+  签名：`handler(req, params)`、`middleware(req, res)`、`fallback(req)`，均返回
+  `HTTPResponse | Promise<HTTPResponse>`。
+  `createRouter(prefix)` 派生带前缀的子路由器：继承当前中间件链（注册时快照，
+  之后父级追加的中间件不作用于既有子路由器），子路由未命中逐级回落到父级的
+  fallback / 默认 404。路由匹配只看 path 的路径段（query 已剥离）。
+- `binaryResponse(bytes, init?)`：二进制响应，body 直接 base64 编码字节序列（不走
+  UTF-8 文本编码），`Content-Type` 默认 `application/octet-stream`。
+- `redirectResponse(location, status?)`：重定向响应，默认 302，带 `Location` 头。
+- `emptyResponse(status?)`：空响应体（默认 204）。
 - `jsonResponse(data, init?)`：序列化 data 为 JSON，`Content-Type` 默认
   `application/json; charset=utf-8`（插件自己带了 Content-Type 则不覆盖），
   `status` 默认 200。
@@ -450,6 +489,21 @@ esbuild alias 解析，不发布 npm——插件作者不需要安装，SDK 在�
   解码回字符串；非 UTF-8 序列按 latin1 原样返回。内嵌引擎（goja）没有
   TextDecoder/TextEncoder，SDK 内部用 `encodeURIComponent`/`atob` 等价实现，
   宿主另在 goja 全局注入了 `btoa`/`atob`（latin1 语义）。
+- `definePlugin(definition)`：声明式插件工厂（纯数据、零副作用——不探测环境、
+  不自起服务，运行方式完全由外部运行器决定）。`definition = { name, version?, setup }`，
+  `setup(app)` 里通过 `PluginApp` 注册一切：`createRouter(prefix?)`、`use`、
+  `onStart`/`onStop` 生命周期钩子、`onFallback` 兜底。返回标准
+  `CompiledPlugin` 契约对象：`init(ctx)`（绑定 basePath/pluginDir/logger 并执行
+  setup，只能调一次）/ `start()` / `stop()`（逆序 onStop）/ `dispatch(req)`。
+  同步链全程无 Promise 微任务（全同步 hooks 与同步中间件下 dispatch 同步返回）。
+  **宿主直接识别 default 导出为 `CompiledPlugin`**（探测形状 `{init, dispatch}`）：
+  装载期调 `init({basePath, pluginDir, logger})` + `start()`，请求期调 `dispatch(req)`，
+  销毁期调 `stop()`；default 插件不需要再写 `onStart/onStop/onRequest` 约定导出
+  （参考 `plugins/ai/index.ts`，纯 `export default definePlugin(...)`）。
+  nodejs 形态插件同样用 definePlugin 定义（HTTP 外壳 `startNodeServer` 见 8.5 节；
+  参考 `plugins/documents/index.ts`）。
+  `PluginContextInfo.logger` 为宿主注入的结构化日志（default 形态注入 console 形状，
+  nodejs 外壳注入 JSON 行）。
 
 **HTTP 过桥协议**（宿主 ↔ 插件）：
 
@@ -481,12 +535,36 @@ HTTPResponse = {
 - async `onRequest` 的微任务由宿主在调用后 Drain 泵完；`onRequest` 内部经
   `__plugin.call` 调宿主动作时由宿主同步 resolve + Drain（第 6.1 节）。
 
-最小示例（TypeScript，esbuild alias 指向宿主内置 SDK）：
+最小示例（TypeScript，esbuild alias 指向宿主内置 SDK；definePlugin 声明式形态）：
+
+```ts
+import { definePlugin, jsonResponse, decodeBase64 } from "@edwinhuish/gowork-plugin-sdk";
+
+export default definePlugin({
+  name: "my-plugin",
+  version: "1.0.0",
+  setup(app) {
+    app.use((req, res) => ({ ...res, headers: { ...res.headers, "X-Plugin": "my-plugin" } })); // 中间件
+    const router = app.createRouter();
+    router.get("/items/{id}", (req, params) =>
+      jsonResponse({ id: params.id, echo: decodeBase64(req.body) }),
+    );
+    router.post("/items", (req) => jsonResponse(JSON.parse(decodeBase64(req.body)), { status: 201 }));
+    app.onFallback(() => jsonResponse({ message: "nope" }, { status: 404 }));
+    app.onStart(() => console.info("started"));
+    app.onStop(() => { /* 清理 */ });
+  },
+});
+// 宿主直接识别 default 导出为 CompiledPlugin，无需约定导出胶水。
+```
+
+约定导出形态（仍然支持，definePlugin 之前的写法）：
 
 ```ts
 import { createRouter, jsonResponse, decodeBase64 } from "@edwinhuish/gowork-plugin-sdk";
 
 const router = createRouter();
+router.use((req, res) => ({ ...res, headers: { ...res.headers, "X-Plugin": "ai" } })); // 中间件
 router.get("/items/{id}", (req, params) =>
   jsonResponse({ id: params.id, echo: decodeBase64(req.body) }),
 );

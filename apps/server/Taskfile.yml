@@ -18,6 +18,11 @@ vars:
   # 本端要用到的容器编排在本目录：容器属于本端的开发环境，不放在仓库根。
   # 文件里没有 profile：起 postgres 还是 mysql 由 dev 任务的 --db 决定。
   COMPOSE_FILE: docker-compose.yml
+  # 插件 SDK 类型声明：由仓库根的 scripts/sync-sdk.mjs 从 internal/plugin/sdk/sdk.ts
+  # 生成到本端根目录的 sdk.d.ts（编辑器解析用，已 gitignore）。命令在仓库根跑
+  # （脚本依赖 workspace 根 node_modules 的 typescript），不依赖本目录之外的
+  # 文件才能构建——脚本缺失只 warn 跳过，编辑器提示退化为旧声明，构建照常。
+  SYNC_SDK: node ../../scripts/sync-sdk.mjs
   # 版本号正本是仓库根目录的 VERSION.txt，构建期注入：
   # 产物因此能在任何目录用 -version 自证。命令行 task build APP_VERSION=1.2.3 可覆盖。
   #
@@ -77,6 +82,8 @@ tasks:
   build:
     desc: 编译到 bin/（版本号取根目录 VERSION.txt，可用 APP_VERSION=1.2.3 覆盖）
     cmds:
+      - cmd: '{{.SYNC_SDK}}'
+        ignore_error: true
       - mkdir -p {{.BIN_DIR}}
       - go build -trimpath -ldflags "-s -w -X main.version={{.APP_VERSION}} -X main.commit={{.COMMIT}} -X main.date={{.BUILD_DATE}}" -o {{.BIN_DIR}}/{{.APP_NAME}} ./cmd/server
 
@@ -91,6 +98,8 @@ tasks:
     env:
       ARGS: '{{.CLI_ARGS}}'
     cmds:
+      - cmd: '{{.SYNC_SDK}}'
+        ignore_error: true
       - cmd: |
           set -euf
 
@@ -170,6 +179,8 @@ tasks:
     # staticcheck 补的正是这一层；它比 vet 慢，但也只在 lint 里跑。
     desc: 静态检查（go vet + staticcheck）
     cmds:
+      - cmd: '{{.SYNC_SDK}}'
+        ignore_error: true
       - go vet ./...
       - go run honnef.co/go/tools/cmd/staticcheck@{{.STATICCHECK_VERSION}} ./...
 

@@ -139,6 +139,12 @@ func (Goja) injectCtx(vm VM, opts RuntimeOptions) error {
 	_ = pluginObj.Set("call", ctxObj.Get("call"))
 	_ = rt.Set("__plugin", pluginObj)
 
+	// __require_unsupported：default 形态构建时 require 被替换成这个桩
+	//（builder.Build 的 Define）——插件进程内没有 Node，误用立刻报清晰错误。
+	_ = rt.Set("__require_unsupported", func(name string) (map[string]any, error) {
+		return nil, fmt.Errorf("内嵌引擎不支持 require(%q)：插件进程内没有 Node", name)
+	})
+
 	// __plugin.httpProxy：nodejs 的动态通知已改为 SDK 导出 notifyHTTPProxy
 	//（@edwinhuish/gowork-plugin-sdk 落盘 node_modules）；内嵌引擎里该能力不存在，注入
 	// 显式拒绝的函数而非留空，让误用得到清晰的错误而不是 ReferenceError。
@@ -164,15 +170,35 @@ func (g Goja) callOnInit(vm VM, timeout time.Duration) error {
 	g.ClearInterrupt(vm)
 	done := make(chan error, 1)
 	go func() {
+		// CompiledPlugin（definePlugin 的 default 导出，形如 {init,start,stop,dispatch}）
+		// 是一级查找：存在则走 plugin.init(ctx) + plugin.start()——宿主不感知插件内部
+		// 的路由/中间件/生命周期结构，只对接四方法契约。否则回落到约定导出链：
 		// onStart 可以是 __plugin_exports.onStart（entry 导出）、__plugin.onStart
 		//（顶层直接登记）或全局 onStart；都没有视为无初始化。
-		expr := `(typeof __plugin_exports !== "undefined" && typeof __plugin_exports.onStart === "function")
-			? __plugin_exports.onStart(ctx)
-			: (typeof __plugin.onStart === "function") ? __plugin.onStart(ctx)
-			: (typeof onStart === "function") ? onStart(ctx) : undefined`
+		// ctx 的形状映射为 PluginContextInfo（basePath/pluginDir/logger）。
+		expr := `(function () {
+  function findPlugin() {
+    if (typeof __plugin_exports !== "undefined") {
+      var d = (__plugin_exports && typeof __plugin_exports.default === "object") ? __plugin_exports.default : __plugin_exports;
+      if (d && typeof d.init === "function" && typeof d.dispatch === "function") return d;
+    }
+    return null;
+  }
+  var p = findPlugin();
+  if (p === null) {
+    return (typeof __plugin_exports !== "undefined" && typeof __plugin_exports.onStart === "function")
+      ? __plugin_exports.onStart(ctx)
+      : (typeof __plugin.onStart === "function") ? __plugin.onStart(ctx)
+      : (typeof onStart === "function") ? onStart(ctx) : undefined;
+  }
+  __plugin.compiled = p;
+  var r = p.init({ basePath: ctx.basePath, pluginDir: ctx.pluginDir, logger: console });
+  var s = p.start();
+  return (r && typeof r.then === "function") ? Promise.all([r, s]) : s;
+})()`
 		res, err := Goja{}.eval(vm, expr)
 		if err == nil {
-			err = Goja{}.Drain(vm) // async onStart 的微任务在这里跑完
+			err = Goja{}.Drain(vm) // async init/start 的微任务在这里跑完
 		}
 		if err == nil {
 			_, err = Goja{}.evalJSONStringLoose(vm, res)
@@ -203,11 +229,23 @@ func (g Goja) callOnStop(vm VM, timeout time.Duration) error {
 	g.ClearInterrupt(vm)
 	done := make(chan error, 1)
 	go func() {
-		// onStop 的查找链与 onStart 一致：__plugin_exports / __plugin / 全局。
-		expr := `(typeof __plugin_exports !== "undefined" && typeof __plugin_exports.onStop === "function")
-			? __plugin_exports.onStop()
-			: (typeof __plugin.onStop === "function") ? __plugin.onStop()
-			: (typeof onStop === "function") ? onStop() : undefined`
+		// CompiledPlugin 一级查找（与 callOnInit 对称）：plugin.stop()（逆序 onStop）。
+		// 否则回落约定导出链：__plugin_exports / __plugin / 全局。
+		expr := `(function () {
+  function findPlugin() {
+    if (typeof __plugin_exports !== "undefined") {
+      var d = (__plugin_exports && typeof __plugin_exports.default === "object") ? __plugin_exports.default : __plugin_exports;
+      if (d && typeof d.init === "function" && typeof d.dispatch === "function") return d;
+    }
+    return null;
+  }
+  var p = (typeof __plugin !== "undefined" && __plugin.compiled) || findPlugin();
+  if (p !== null) return p.stop();
+  return (typeof __plugin_exports !== "undefined" && typeof __plugin_exports.onStop === "function")
+    ? __plugin_exports.onStop()
+    : (typeof __plugin.onStop === "function") ? __plugin.onStop()
+    : (typeof onStop === "function") ? onStop() : undefined;
+})()`
 		res, err := Goja{}.eval(vm, expr)
 		if err == nil {
 			err = Goja{}.Drain(vm)

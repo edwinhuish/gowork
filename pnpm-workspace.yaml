@@ -1,11 +1,12 @@
-# pnpm workspace：只覆盖 JS 生态工程（apps/web 与 packages/*）。
-# apps/server 是纯 Go 工程（go.mod），不进 workspace——它与 JS 侧的交汇点只有
-# 两条文件级同步（见根 AGENTS.md 第 4 节）：
-#   1. packages/sdk/index.ts → apps/server/internal/plugin/sdk/sdk.ts（install 任务同步副本）
-#   2. packages/builtin-plugins/* 构建产物 → apps/server/plugins/<name>/（build-plugin.mjs 投递）
+# pnpm workspace：只覆盖 JS 生态工程（apps/web）。
+# apps/server 是纯 Go 工程（go.mod），不进 workspace——它与 JS 侧的交汇点只有一处
+# 构建期生成（见根 AGENTS.md 第 4 节）：
+#   scripts/sync-sdk.mjs（server 的 dev/build/lint 前置）从
+#   apps/server/internal/plugin/sdk/sdk.ts 生成 apps/server/sdk.d.ts，
+#   供插件源码 import "@edwinhuish/gowork-plugin-sdk" 的编辑器解析；
+#   缺失只影响类型提示，不影响 Go 编译。
 packages:
   - apps/web
-  - packages/*
 
 # pnpm 12 起构建白名单挪到这里（package.json 的 pnpm 字段不再被读）。
 # esbuild 安装期要跑 postinstall 装平台二进制；core-js 是依赖链带进来的。

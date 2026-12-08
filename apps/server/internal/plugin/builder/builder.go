@@ -66,7 +66,9 @@ func build(root, entry string, opts api.BuildOptions) (*Result, error) {
 // 上，onStart / onRequest / onStop 导出由宿主从那里找（也兼容顶层登记与全局函数）。
 //
 // 平台取 browser：插件进程内没有 Node，node:* 与 require 在构建期报错，
-// 不留到运行期。
+// 不留到运行期。SDK 的 startNodeServer（nodejs 外壳）只在 runtime: nodejs
+// 产物里被调用；default 形态把 require 替换为运行期抛错桩，避免构建期
+// 解析 node 内置模块——插件代码若真调 require 会在运行期立刻暴露。
 func Build(root, entry string) (*Result, error) {
 	return build(root, entry, api.BuildOptions{
 		Outdir:     filepath.Join(root, ".build"),
@@ -76,6 +78,7 @@ func Build(root, entry string) (*Result, error) {
 		Bundle:     true,
 		Sourcemap:  api.SourceMapNone,
 		Platform:   api.PlatformBrowser,
+		Define:     map[string]string{"require": "__require_unsupported"},
 	})
 }
 

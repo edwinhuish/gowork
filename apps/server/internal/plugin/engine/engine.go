@@ -298,11 +298,19 @@ func (rt *Runtime) InvokeHTTP(ctx context.Context, reqJSON string) (string, erro
 		return "", errors.New("engine: 未知引擎实现")
 	}
 	g.ClearInterrupt(rt.vm)
-	// onRequest 的三级查找与 onStart 一致：__plugin_exports（entry 导出）、
-	// __plugin（顶层登记）、全局函数。返回值归一化为 JSON 字符串：SDK 的
-	// handler 返回 HTTPResponse 对象，插件手写也可直接返回 JSON 字符串；
-	// async（Promise）在 then 里做同一归一化，微任务由下方 Drain 泵完。
+	// 请求入口查找：CompiledPlugin（callOnInit 时已挂到 __plugin.compiled，若
+	// definePlugin 的 default 导出被识别）一级，其次约定导出链 onRequest：
+	// __plugin_exports（entry 导出）、__plugin（顶层登记）、全局函数。返回值归一
+	// 化为 JSON 字符串：SDK 的 handler 返回 HTTPResponse 对象，插件手写也可直接
+	// 返回 JSON 字符串；async（Promise）在 then 里做同一归一化，微任务由下方
+	// Drain 泵完。
 	expr := fmt.Sprintf(`(function (req) {
+  var p = (typeof __plugin !== "undefined" && __plugin.compiled) ? __plugin.compiled : null;
+  if (p !== null) {
+    function norm(x) { return (typeof x === "string") ? x : JSON.stringify(x); }
+    var r = p.dispatch(req);
+    return (r && typeof r.then === "function") ? r.then(norm) : norm(r);
+  }
   var f = (typeof __plugin_exports !== "undefined" && typeof __plugin_exports.onRequest === "function")
     ? __plugin_exports.onRequest
     : (typeof __plugin.onRequest === "function") ? __plugin.onRequest

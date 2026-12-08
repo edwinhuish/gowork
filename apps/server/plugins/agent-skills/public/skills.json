@@ -1,0 +1,9 @@
+{
+  "skills": [
+    {
+      "id": "system-overview",
+      "name": "系统总览",
+      "description": "介绍本系统（GoodWork）的模块划分与能力边界。"
+    }
+  ]
+}

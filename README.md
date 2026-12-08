@@ -9,7 +9,6 @@ Go 后端 + React 管理端的 monorepo 模板：分层清晰、零依赖即可�
 |---|---|
 | 后端 | [`apps/server/AGENTS.md`](apps/server/AGENTS.md) |
 | 后端插件体系 | [`apps/server/docs/plugins.md`](apps/server/docs/plugins.md) |
-| 插件侧 SDK 包 | [`packages/sdk/README.md`](packages/sdk/README.md) |
 | 前端 | [`apps/web/AGENTS.md`](apps/web/AGENTS.md) |
 | 接口字段 / 错误码（跨端） | [`docs/contracts/api.md`](docs/contracts/api.md) |
 | 想看全局 | [`docs/architecture.md`](docs/architecture.md) 与 [`AGENTS.md`](AGENTS.md) |
@@ -42,7 +41,7 @@ corepack enable pnpm        # 之后 pnpm 按 packageManager 自动取对应版�
 ## 快速开始
 
 ```bash
-task install                  # 装依赖（pnpm workspace + Go mod + SDK 副本同步）
+task install                  # 装依赖（pnpm workspace + Go mod）
 go install github.com/air-verse/air@v1.67.4   # 一次性：装后端热重载工具 air（不进 go.mod）
 task server:dev               # 后端 :8080（air 热重载）—— 另开一个终端再跑 task web:dev
 ```
@@ -54,8 +53,7 @@ task server:dev               # 后端 :8080（air 热重载）—— 另开一�
 
 根目录的命令入口是 **Taskfile**（全局派发）：
 
-- **所有端**：`task install` / `build` / `lint` / `test` / `fmt` / `clean` / `release`，
-  插件第一段构建挂在 `task build` 前面（`plugins:build`）。
+- **所有端**：`task install` / `build` / `lint` / `test` / `fmt` / `clean` / `release`。
 - **单个端**：`task server:build`、`task web:dev` —— 任务名里带子项目名，参数原样透传。
 
 打开 <http://127.0.0.1:5188>，登录账号来自 `users` 表：SQLite 档是全新空库、没有任何账号
@@ -104,6 +102,8 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   │   ├── gowork.schema.sql     演示库结构导出（mysql 容器 initdb 只读挂载）
 │   │   ├── gowork.data.sql       演示库数据导出（同上）
 │   │   ├── docs/plugins.md       插件体系设计（manifest、runtime、权限、public 静态路由）
+│   │   ├── plugins/              内置插件源码正本（ai/documents/mcp/whatsapp；entry= index.ts，
+│   │   │                         目录名=插件名；宿主装载期直接编译；sdk.d.ts 是生成的类型声明）
 │   │   ├── .air.toml             热重载配置
 │   │   ├── Dockerfile            多阶段构建
 │   │   ├── Taskfile.yml          后端任务（install/dev/build/test/lint/fmt/clean）
@@ -112,10 +112,6 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │       ├── AGENTS.md             前端规范正本（只此一份；含取数与认证契约要点）
 │       ├── src/{modules,integrations,tests}   业务模块、集成中心、自测与 e2e
 │       └── Taskfile.yml          前端任务（install/dev/build/lint/clean）
-├── packages/                     JS 共享真源工程（pnpm workspace；apps/server 的文件级同步来源）
-│   ├── sdk/                      插件侧 SDK 正本包（@edwinhuish/gowork-plugin-sdk，ES + TS 单文件、零依赖）
-│   └── builtin-plugins/          内置插件源码正本（ai/documents/mcp/whatsapp，目录名=插件名；
-│                                 task plugins:build → 产物副本投递 apps/server/plugins/<name>/，随包提交）
 ├── AGENTS.md                    规范索引：改哪端读哪份 + 命名与维护规则
 ├── docs/
 │   ├── architecture.md          跨端全景（不写单端规范）
@@ -125,8 +121,7 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   └── release.yml              发版流水线（tag 触发：编译、打包、发 Release、推镜像）
 ├── scripts/
 │   ├── task-entry.sh            全局入口：把全局命令派发到 apps/ 下所有子项目
-│   ├── sync-sdk.mjs             插件 SDK 副本同步：packages/sdk/index.ts → apps/server/internal/plugin/sdk/sdk.ts
-│   ├── build-plugin.mjs         内置插件第一段构建：builtin-plugins/* → apps/server/plugins/<name>/
+│   ├── sync-sdk.mjs             插件 SDK 类型声明生成：internal/plugin/sdk/sdk.ts → apps/server/sdk.d.ts（server 的 dev/build/lint 前置）
 │   ├── release.sh               本地发版：改版本号 → 提交 → 打 tag → 推送
 │   ├── release-version.sh       解析本次发布的版本号（流水线用）
 │   ├── release-previous-tag.sh  查找上一个版本标签（流水线用）
@@ -143,7 +138,7 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   └── prospect-assignees-parity.sh  公海负责人下拉对拍：按 id 排序后深比较四字段
 ├── package.json                 pnpm workspace 根（packageManager 锁版本；esbuild 等构建工具 devDeps）
 ├── pnpm-workspace.yaml          workspace 清单：apps/web + packages/*
-├── Taskfile.yml                 命令总入口：全局命令派发各端任务与插件构建；发版走 scripts/release.sh
+├── Taskfile.yml                 命令总入口：全局命令派发各端任务；发版走 scripts/release.sh
 └── VERSION.txt                  版本号正本
 ```
 
@@ -214,13 +209,12 @@ task -d apps/server run
 
 | 命令 | 作用 | 参数 |
 |---|---|---|
-| `task install` | 装依赖（pnpm workspace + Go mod + SDK 副本同步） | `--ci`：严格按锁文件 |
+| `task install` | 装依赖（pnpm workspace + Go mod） | `--ci`：严格按锁文件 |
 | `task build` | 构建所有产物（插件第一段 → 后端二进制 + 前端静态产物） | 原样转给各子项目 |
 | `task clean` | 清理所有构建产物 | 原样转给各子项目 |
 | `task lint` | 检查所有子项目（格式化是 `task fmt`，不顺手做） | 原样转给各子项目 |
 | `task fmt` | 格式化所有子项目代码 | 原样转给各子项目 |
 | `task test` | 运行所有子项目测试 | 原样转给各子项目 |
-| `task plugins:build` | 构建内置插件第一段产物（`scripts/build-plugin.mjs` 遍历 `packages/builtin-plugins/*`，投递 `apps/server/plugins/`） | 可接插件名列表；缺省全部 |
 | `task release` | 发版：改版本号 → 提交打 tag → 问是否推送 | `--version=` / `--remote=` / `--push=` / `--dry-run`，其余原样转给各子项目的 `release` |
 
 忘了有哪些命令就跑 `task help`（不带任何任务名也一样）。
@@ -249,11 +243,12 @@ task release -- 1.2.3 --dry-run          # 发版：第一个裸词是版本号
 
 ### 新增一个子项目
 
-1. **JS 工程**（进 workspace）：建 `packages/<名字>/`（或 `apps/web` 级的应用），带
-   `package.json`。pnpm workspace 通配 `packages/*` 自动收编。
+1. **JS 工程**（进 workspace）：建 `apps/web` 级的应用（或在 web 内拆目录），带
+   `package.json`。
 2. **Go 端**：`apps/server` 不进 pnpm workspace，日常任务在 `apps/server/Taskfile.yml`。
-3. **内置插件**：在 `packages/builtin-plugins/` 下建子目录（`index.ts` + `plugin.json`，
-   目录名 = 插件名），跑 `task plugins:build` 即出产物副本——零配置增量。
+3. **内置插件**：在 `apps/server/plugins/` 下建子目录（`index.ts` + `plugin.json`，
+   目录名 = 插件名）即可，宿主装载期直接编译——零配置增量；SDK 类型提示需要时跑
+   server 的 dev / build / lint（会刷新 `apps/server/sdk.d.ts`）。
 4. **接进全局命令**：在根 `Taskfile.yml` 的 `includes` 加一行（`<名字>: ./apps/<名字>/Taskfile.yml`），
    然后那个端按需定义 `install` / `build` / `dev` / `lint` / `fmt` / `clean` / `test`
    任务名，全局命令就会派发到它。

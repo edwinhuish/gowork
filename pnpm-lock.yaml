@@ -11,6 +11,9 @@ importers:
       esbuild:
         specifier: 0.25.10
         version: 0.25.10
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
 
   apps/web:
     dependencies:
@@ -108,14 +111,6 @@ importers:
       vitest:
         specifier: 3.2.6
         version: 3.2.6(@types/node@22.20.7)(tsx@4.23.15)(yaml@2.9.1)
-
-  packages/builtin-plugins:
-    dependencies:
-      '@edwinhuish/gowork-plugin-sdk':
-        specifier: workspace:*
-        version: link:../sdk
-
-  packages/sdk: {}
 
 packages:
 
