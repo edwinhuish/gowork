@@ -880,6 +880,11 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
    漏了会把接口变成公开且不报错——由 `internal/server/access_test.go` 兜住，所以别删那个文件。
    新增只读端点直接注册到自己的 handler，**不要**再引入空结构兼容层：首屏这批 GET 已全部接真实查询，
    `handler/compat.go`（`compatGet` 泛型 helper）与 `dto/compat_empty.go` 已整体删除。
+   契约收敛（TODO F2）又删掉一条前端不消费的端点：`GET /api/users`（Node 正本没有它，
+   前端只用 `/api/accounts` / `/api/auth/me`），`handler/user.go` 与 `Handlers.User` 随之消失；
+   账号目录的对外形状只有 `{accounts: accountUser[]}` 这一种。IAM 快照的 dto 在
+   `internal/dto/iam_snapshot.go`（原 `dto/compat.go` 更名），其中
+   `legacy_compatibility` 三态是对齐 Node 的设计行为，不是兼容层残留。
 8. 测试：至少覆盖 service 的校验分支；仓储的特殊查询补集成测试。
 9. 第 4 步定下的字段名，就是第 1 节那份对外承诺的一部分：改名按破坏性变更处理。
 

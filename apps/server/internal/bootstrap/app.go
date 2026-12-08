@@ -413,7 +413,6 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// 切 redis 之后多实例也共用一份。
 	httpServer := server.New(cfg, log, authSvc, c, c, server.Handlers{
 		Auth:               handler.NewAuthHandler(authSvc, userSvc, cfg),
-		User:               handler.NewUserHandler(userSvc),
 		Iam:                handler.NewIamHandler(iamSvc),
 		Customer:           handler.NewCustomerHandler(customerSvc),
 		Supplier:           handler.NewSupplierHandler(supplierSvc),

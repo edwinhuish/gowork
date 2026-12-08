@@ -1,8 +1,9 @@
 package dto
 
-// 本文件是「兼容层」的响应形状：前端 refreshAll 一次性并行拉取的 30 余个端点。
-// 阶段三只要求这些端点返回 200 且形状被前端接受（多数为空集合），
-// 页面里更细的交互后续按需补充。
+// IAM 能力快照的响应形状：GET /api/iam/capabilities 返回 {snapshot}，
+// 与前端 models.ts 的 IamCapabilitySnapshot 对齐。source 三态（platform / iam /
+// legacy_compatibility）是对齐 Node 的设计行为，不是兼容层残留；scope 常量与
+// 平台权限码表供 service/iam_snapshot.go 构建快照使用。
 
 // ---------------------------------------------------------------------------
 // IAM 能力快照

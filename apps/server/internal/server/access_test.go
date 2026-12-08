@@ -119,7 +119,7 @@ func TestDisabledAccountTokenRejected(t *testing.T) {
 		t.Fatalf("停用账号: %v", err)
 	}
 
-	status, _, doc := call(t, srv, http.MethodGet, "/api/users", "", token)
+	status, _, doc := call(t, srv, http.MethodGet, "/api/accounts", "", token)
 	if status != http.StatusUnauthorized {
 		t.Errorf("停用账号的令牌 = %d，期望 401（响应 %v）", status, doc)
 	}

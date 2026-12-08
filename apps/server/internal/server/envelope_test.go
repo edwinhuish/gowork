@@ -101,7 +101,7 @@ func TestBareJSONShape(t *testing.T) {
 	assertCookie(t, hdr, "gj_csrf", false)
 
 	// ---- 缺令牌 ----
-	status, _, doc = call(t, srv, http.MethodGet, "/api/users", "", "")
+	status, _, doc = call(t, srv, http.MethodGet, "/api/accounts", "", "")
 	if status != http.StatusUnauthorized {
 		t.Fatalf("无令牌的状态码 = %d，期望 401", status)
 	}
@@ -109,14 +109,17 @@ func TestBareJSONShape(t *testing.T) {
 		t.Errorf("401 响应缺 message: %v", doc)
 	}
 
-	// ---- 账号目录：裸数组（不是 {data:[...]}） ----
-	status, _, rawBody := rawDo(t, srv, http.MethodGet, "/api/users", token)
+	// ---- 账号目录：裸对象 {accounts:[...]}（不是 {data:{accounts:[...]}}） ----
+	status, _, doc = call(t, srv, http.MethodGet, "/api/accounts", "", token)
 	if status != http.StatusOK {
 		t.Fatalf("账号目录的状态码 = %d，期望 200", status)
 	}
-	var arr []any
-	if err := json.Unmarshal([]byte(rawBody), &arr); err != nil {
-		t.Fatalf("账号目录的响应不是数组: %v\n原文: %s", err, rawBody)
+	if _, ok := doc["data"]; ok {
+		t.Error("成功响应不该带 data 字段（裸 JSON 没有信封）")
+	}
+	accounts, _ := doc["accounts"].([]any)
+	if accounts == nil {
+		t.Errorf("账号目录缺 accounts 数组: %v", doc)
 	}
 }
 

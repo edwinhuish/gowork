@@ -30,7 +30,6 @@ import (
 // 而 map 要等到运行到那条路由才发现是 nil。
 type Handlers struct {
 	Auth               *handler.AuthHandler
-	User               *handler.UserHandler
 	Iam                *handler.IamHandler
 	Customer           *handler.CustomerHandler
 	Supplier           *handler.SupplierHandler
@@ -368,10 +367,6 @@ func registerRoutes(
 
 	fuego.Get(s, "/api/accounts", h.Auth.Accounts,
 		slices.Concat(doc("listAccounts", "账号目录", "account"), secured)...,
-	)
-
-	fuego.Get(s, "/api/users", h.User.List,
-		slices.Concat(doc("listUsers", "账号列表", "user"), secured)...,
 	)
 
 	fuego.Get(s, "/api/iam/capabilities", h.Iam.Capabilities,

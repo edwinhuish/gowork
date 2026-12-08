@@ -97,7 +97,6 @@
 | `GET /api/auth/me` | `{user: publicUser}`，前端启动判断登录态 |
 | `GET /api/profile` | `{user: accountUser}`，多出 `status/expiresAt/expired/daysLeft` |
 | `GET /api/accounts` | `{accounts: accountUser[]}` |
-| `GET /api/users` | `publicUser[]`（顶层数组） |
 | `GET /api/iam/capabilities` | `{snapshot: IamCapabilitySnapshot}` |
 | `POST /api/auth/logout` | `{ok: true}`，清 cookie 并失效会话（需登录） |
 
