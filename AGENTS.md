@@ -31,7 +31,8 @@
 | `apps/server/internal/plugin/**`、插件 manifest / 插件路由 | `apps/server/AGENTS.md` 的插件一节 **+** `apps/server/docs/plugins.md` |
 | `apps/web/**` | `apps/web/AGENTS.md` |
 | `apps/server/internal/dto`、`internal/pkg/errs`、`internal/pkg/response`、`apps/web/src/types`、`apps/web/src/api` | 上表对应的一份 **+** [`docs/contracts/api.md`](docs/contracts/api.md) |
-| `apps/*/Taskfile.yml`、根 `Taskfile.yml`、`scripts/`、`.github/workflows/` | [`README.md`](README.md) 的命令表、参数规则与发版一节；改完四处（根 Taskfile 含 `includes`、端 Taskfile、README、CI）对齐，并确认没引入 apps → 框架的依赖（第 4 节） |
+| `apps/*/Taskfile.yml`、根 `Taskfile.yml`、根 `package.json`、`pnpm-workspace.yaml`、`scripts/`、`.github/workflows/` | [`README.md`](README.md) 的命令表、参数规则与发版一节；改完四处（根 Taskfile / package.json、端 Taskfile、README、CI）对齐，并确认没引入 apps → 框架的依赖（第 4 节） |
+| `packages/**` | [`packages/sdk/README.md`](packages/sdk/README.md)（SDK）与 `apps/server/docs/plugins.md` 的 4.1 节（内置插件两段式构建）；构建编排走根 `Taskfile.yml`（`task plugins:build` → `scripts/build-plugin.mjs`） |
 | 整端替换（换掉 `apps/server` 或 `apps/web`） | `README.md` 的「替换前端 / 替换后端」+ 第 4 节 + 那一端的 `AGENTS.md`（规范要改成新工程的形状） |
 | `docs/**` | 本文第 5 节的一致性规则 |
 | 只改注释与文案 | 不需要动契约；但**过时注释本身就是缺陷**，改代码时顺手修掉，见第 0 节 |
@@ -42,6 +43,7 @@
 |---|---|---|
 | [`apps/server/AGENTS.md`](apps/server/AGENTS.md) | 后端改动落在哪一层、硬性约束、新增模块清单、存储与配置约定；**自带对外接口摘要，不依赖本表任何其它文件** | 改后端的人 |
 | [`apps/server/docs/plugins.md`](apps/server/docs/plugins.md) | 插件体系：命名、manifest、`runtime`（`default`/`nodejs`）、`entry` 决定静态或有代码、权限串、内嵌引擎适配、`public/` 静态路由、生命周期、测试清单；插件宿主尚未实现 | 改插件宿主或写插件的人 |
+| [`packages/sdk/README.md`](packages/sdk/README.md) | 插件侧 SDK 正本包（`@edwinhuish/gowork-plugin-sdk`）：导出清单、文件角色、server 端副本的同步机制 | 改插件 SDK 的人 |
 | [`apps/web/AGENTS.md`](apps/web/AGENTS.md) | 前端目录与依赖方向、取数与错误处理、组件与命名、新增页面清单；**自带要消费的接口摘要，不依赖本表任何其它文件** | 改前端的人 |
 | [`docs/contracts/api.md`](docs/contracts/api.md) | 两端共用的接口协议：响应体、错误码、分页、鉴权头、字段与时序 | 契约变更的发起人 |
 | [`docs/architecture.md`](docs/architecture.md) | 跨端全景、目录树、一次请求从前端到后端的链路、文档地图 | 架构调整时 |
@@ -75,22 +77,29 @@
 ## 4. apps 子项目必须自治
 
 `apps/` 下每个子项目都是**能独立拥有生命周期**的工程：能单独拷出仓库、单独构建、单独部署。
-所以依赖方向只有一个：
+依赖方向上，框架之外还有一层 `packages/`（pnpm workspace 管的 JS 共享真源：插件 SDK 与
+内置插件源码）。apps → packages 只允许**构建期文件级同步**（拷副本、投产物），不是代码
+import——判据不变：没有 JS 工具链，Go 端照样能用已提交副本构建。
 
 ```
-总框架（根 Taskfile.yml、scripts/、.github/workflows/、docs/、VERSION.txt、.gitignore）
-   │  只允许这一向：框架读取 / 调用 / 引用 apps
+总框架（根 Taskfile.yml、根 package.json、pnpm-workspace.yaml、scripts/、.github/workflows/、docs/、VERSION.txt、.gitignore）
+   │  只允许这一向：框架读取 / 调用 / 引用 apps 与 packages
    ▼
-apps/<端>   ──✗──>  apps 下的其他子项目
-            ──✗──>  总框架的代码、模块、配置
+apps/<端>        packages/{sdk, builtin-plugins}
+   │  ──✗──>  apps 下的其他子项目
+   │  ──✗──>  总框架的代码、模块、配置
+   └── 文件级同步 ──> packages（scripts/sync-sdk.mjs 拷 SDK 副本进 server；
+                      builtin-plugins 产物经 task plugins:build 投递 apps/server/plugins/）
 ```
 
-- **允许**：框架 → apps。根 `Taskfile.yml` 的 `includes` 把 `<子项目>:<命令>` 命名的任务
-  直接交给 `apps/<子项目>/Taskfile.yml`；根目录的 8 个全局命令由 `scripts/task-entry.sh`
-  派发到 `apps/*/Taskfile.yml` 的同名任务；`scripts/release.sh` 写 `apps/web/package.json`
-  的版本号；框架的文档（本文件、`docs/`、`README.md`）链接到 `apps/` 内的文件。
+- **允许**：框架 → apps / packages。根 `Taskfile.yml` 的全局命令派发各端任务
+  （`plugins:build` 调 `scripts/build-plugin.mjs`）；
+  `scripts/build-plugin.mjs` 读 `packages/builtin-plugins/*` 产出 `apps/server/plugins/`；
+  `scripts/release.sh` 写 `apps/web/package.json` 的版本号；框架的文档（本文件、`docs/`、
+  `README.md`）链接到 `apps/`、`packages/` 内的文件。
 - **禁止**：apps → 框架，以及 apps A → apps B。跨端只能通过
   [`docs/contracts/api.md`](docs/contracts/api.md) 这条契约见面 —— HTTP 是边界，不是 import。
+  packages 内部之间允许 `workspace:*`（pnpm workspace 的正常依赖）。
 
 | 禁止 | 长什么样 |
 |---|---|
@@ -98,7 +107,7 @@ apps/<端>   ──✗──>  apps 下的其他子项目
 | 读另一个子项目的文件或配置 | 后端读 `../web/package.json`；前端读后端 `configs/*.yaml` |
 | 复用框架层的代码或模块 | 子项目 import 根目录 `scripts/` 里的实现来生成代码 |
 | 缺了框架就跑不起来 | 构建前必须先 `cd` 到仓库根；依赖根 `Taskfile.yml` 的变量才不报错 |
-| 相对路径逃出本目录 | 子项目的源码、配置、Taskfile 里出现 `../../` |
+| 相对路径逃出本目录 | Go 端（`apps/server`）的源码、配置、Taskfile 里出现 `../../`（pnpm workspace 的 JS 工程引用 workspace 根的 node_modules 不算） |
 | 文档里外链别处 | 端级 `AGENTS.md` 写「见 `../../docs/contracts/api.md`」「见前端规范」；该端 `docs/` 下的文件同样不能外链 |
 
 唯一判据：**把这个目录单独拷到别处，`install` 与 `build` 必须还能跑通**（降级可以，报错不行）。
@@ -108,6 +117,8 @@ apps/<端>   ──✗──>  apps 下的其他子项目
 | 位置 | 读什么 | 缺失时的行为 | 为什么允许 |
 |---|---|---|---|
 | `apps/server/Taskfile.yml` | `../../VERSION.txt` | 退化 `dev`，构建照常 | 版本号正本是仓库根的 `VERSION.txt`；它只当缺省值，不参与编译逻辑 |
+| `apps/server/Taskfile.yml` 的 `install` | `../../scripts/sync-sdk.mjs`（拷 `packages/sdk/index.ts`） | sync 脚本 warn 后跳过，用 `internal/plugin/sdk/` 里已提交的副本照常构建 | 插件 SDK 正本是 `packages/sdk`（文件级同步不是代码 import）；副本随包提交，缺失即降级 |
+| `scripts/build-plugin.mjs` | `packages/builtin-plugins/*/`、workspace 根 `node_modules/esbuild` | 无参遍历时空跑；esbuild 缺失报错退出，server 装载不到插件（降级运行，不影响非插件路由） | 第一段构建工具；产物 `apps/server/plugins/` 是可重建的构建产物（已 gitignore），不随包提交 |
 
 自检（在仓库根执行，CI 的 `docs` job 里也跑这两条，失败即红）：
 
@@ -175,7 +186,22 @@ grep -rn --exclude-dir=node_modules '](\.\./' apps/
 - **可以整端换掉**：每一端都能被另一个同语言工程整体替换，换个目录 + 改几处接线即可，
   步骤与配置项见 [`README.md`](README.md)「替换前端 / 替换后端」。替换时不允许顺手把
   另一端或框架改造成彼此耦合 —— 那会直接违反第 4 节。
-- **各自自检**：后端 `task -d apps/server test`、前端 `task -d apps/web lint`；
+- **命令入口是根 Taskfile**（includes 派发）。两套入口，靠**位置**分辨：
+  单端 `task <端>:<任务>`（Task 原生 includes，参数直达那一端）；全量 `task <命令>`
+  （逐个跑各子项目的同名任务，没定义就跳过）。派发逻辑在 `scripts/task-entry.sh`，
+  按 `--list-all` 读各端任务名，根不校验参数。
+
+  | 命令 | 形态 | 契约 |
+  |---|---|---|
+  | `task build / lint / test / fmt / clean` | 派发各端同名任务 | 每端的 `Taskfile.yml` 必须定义这几个任务名（没有的端被跳过）；插件第一段构建挂在 `build` 前面（`plugins:build`） |
+  | `task install` | sync-sdk + pnpm install（各端）+ go mod | 依赖安装；`-- --ci` 严格模式透传 |
+  | `task plugins:build` | 构建内置插件第一段产物 | `scripts/build-plugin.mjs` 遍历 `packages/builtin-plugins/*` 投递 `apps/server/plugins/`（已 gitignore）；可接插件名列表 |
+  | `task server:dev -- --db=mysql` | 单端 + 参数透传 | `--` 之后的参数原样转给那一端，根不解析 |
+  | `task release` | `scripts/release.sh` | 参数走环境变量（`VERSION/REMOTE/PUSH/DRY_RUN`），见脚本头注释 |
+
+- **新增一个子项目**：根 `Taskfile.yml` 的 `includes` 是静态清单（Task 不支持通配符），
+  加一段 include（taskfile + dir），并保证新端的 `Taskfile.yml` 定义上述任务名。
+- **各自自检**：`task -d apps/server test`（后端）、`task -d apps/web lint`（前端）；
   根目录 `task fmt / lint / test / build` 只是编排入口，不新增命令。
 - **删示例别删规范**：`README.md` 的占位替换清单里删 `Note` 示例模块时，
   两份 `AGENTS.md` 里的示例引用只是「样板」，不必跟着删，除非该约定本身失效。

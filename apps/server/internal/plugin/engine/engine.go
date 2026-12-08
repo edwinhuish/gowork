@@ -11,9 +11,9 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -209,9 +209,8 @@ type RuntimeOptions struct {
 	// Name / Version 进 ctx（ctx.name / ctx.version）与 console 前缀、日志字段。
 	Name    string
 	Version string
-	// Permissions / Requires 原样透给 ctx.call 的守门函数。
+	// Permissions 原样透给 ctx.call 的守门函数（动作调用守门只看 permissions）。
 	Permissions []string
-	Requires    []string
 	// Call 执行一次动作调用：payload/结果都是 JSON 字符串。
 	// 返回的 error 文案直接进插件（如 "unknown action: x"）。
 	Call func(action string, payloadJSON string) (resultJSON string, err error)
@@ -224,9 +223,9 @@ type RuntimeOptions struct {
 	}
 }
 
-// InitRuntime 编译 bundle、新建 VM、注入 ctx（console / 计时器桩 / ctx.call），
-// 调 onInit(ctx) 收集动作，返回可直接 Invoke 的执行体。initTimeout 到点视为
-// 启动失败（加载失败分支由调用方落状态）。
+// InitRuntime 编译 bundle、新建 VM、注入 ctx（console / 计时器桩 / __plugin.call），
+// 调 onStart(ctx) 完成初始化，返回可直接 InvokeHTTP 的执行体。initTimeout 到点
+// 视为启动失败（加载失败分支由调用方落状态）。
 func InitRuntime(eng Engine, bundle []byte, opts RuntimeOptions, initTimeout time.Duration) (*Runtime, error) {
 	prog, err := eng.Compile(opts.Name, bundle)
 	if err != nil {
@@ -249,12 +248,6 @@ func InitRuntime(eng Engine, bundle []byte, opts RuntimeOptions, initTimeout tim
 		eng.Close(vm)
 		return nil, err
 	}
-	// esbuild 的 globalName IIFE 会整体替换 __plugin（只带 entry 导出）：
-	// 执行后补齐 actions 容器，动作注册表语义不受 bundle 形状影响。
-	if err := g.ensureActions(vm); err != nil {
-		eng.Close(vm)
-		return nil, err
-	}
 	if err := g.callOnInit(vm, initTimeout); err != nil {
 		eng.Close(vm)
 		return nil, err
@@ -274,75 +267,82 @@ type Runtime struct {
 // Name 返回插件名（日志 / 健康检查用）。
 func (rt *Runtime) Name() string { return rt.name }
 
-// Close 销毁执行体。
+// StopTimeout 是 Close 时调 onStop 的默认预算（plugins.md 第 5 节 deinit 10s）。
+const StopTimeout = 10 * time.Second
+
+// Close 销毁执行体：先调 onStop()（最多 StopTimeout，失败只 warn 不阻塞销毁），
+// 再交引擎销毁。调用方必须保证没有并发 InvokeHTTP 在跑（宿主 killSide 都在锁外）。
 func (rt *Runtime) Close() {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	g, ok := rt.eng.(Goja)
+	if ok {
+		if err := g.callOnStop(rt.vm, StopTimeout); err != nil {
+			slog.Warn("插件 onStop 失败", "plugin", rt.name, "err", err)
+		}
+	}
 	rt.eng.Close(rt.vm)
 }
 
-// Invoke 调用插件导出的动作：__plugin.actions[action](payloadJSON) -> string|Promise<string>。
+// InvokeHTTP 调用插件的 onRequest(reqJSON) -> HTTPResponseJSON（可 async）。
 //
-// 超时用 wall-clock + Interrupt；中断后 ClearInterrupt 复位闸门，下一次合法
-// 调用不受影响。错误文案不外泄栈细节（对外折叠由 host 做）。
-func (rt *Runtime) Invoke(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error) {
+// reqJSON 是宿主组装的 HTTP 请求 JSON 字符串（形状见 plugins.md「HTTP 过桥协议」）；
+// 返回值是插件返回的 HTTP 响应 JSON 字符串。超时用 wall-clock + Interrupt；
+// 中断后 ClearInterrupt 复位闸门。错误文案不外泄栈细节（对外折叠由 host 做）。
+func (rt *Runtime) InvokeHTTP(ctx context.Context, reqJSON string) (string, error) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
-	pl, err := json.Marshal(string(payload))
-	if err != nil {
-		return nil, fmt.Errorf("engine: payload 编码失败: %w", err)
-	}
 	g, ok := rt.eng.(Goja)
 	if !ok {
-		return nil, errors.New("engine: 未知引擎实现")
+		return "", errors.New("engine: 未知引擎实现")
 	}
 	g.ClearInterrupt(rt.vm)
-	expr := fmt.Sprintf(`__plugin.actions[%q](%s)`, action, pl)
+	// onRequest 的三级查找与 onStart 一致：__plugin_exports（entry 导出）、
+	// __plugin（顶层登记）、全局函数。返回值归一化为 JSON 字符串：SDK 的
+	// handler 返回 HTTPResponse 对象，插件手写也可直接返回 JSON 字符串；
+	// async（Promise）在 then 里做同一归一化，微任务由下方 Drain 泵完。
+	expr := fmt.Sprintf(`(function (req) {
+  var f = (typeof __plugin_exports !== "undefined" && typeof __plugin_exports.onRequest === "function")
+    ? __plugin_exports.onRequest
+    : (typeof __plugin.onRequest === "function") ? __plugin.onRequest
+    : (typeof onRequest === "function") ? onRequest : null;
+  if (f === null) return undefined;
+  function norm(x) { return (typeof x === "string") ? x : JSON.stringify(x); }
+  var r = f(req);
+  return (r && typeof r.then === "function") ? r.then(norm) : norm(r);
+})(%s)`, reqJSON)
 
 	type outcome struct {
-		res json.RawMessage
+		res string
 		err error
 	}
 	done := make(chan outcome, 1)
 	go func() {
 		res, err := g.eval(rt.vm, expr)
 		if err == nil {
-			err = g.Drain(rt.vm) // async 动作的微任务在这里跑完
+			err = g.Drain(rt.vm) // async onRequest 的微任务在这里跑完
 		}
 		if err == nil {
 			var s string
 			s, err = g.evalJSONString(rt.vm, res)
-			if err == nil {
-				done <- outcome{res: json.RawMessage(s)}
-				return
+			if err != nil && err.Error() == errNotString {
+				err = errors.New("插件未实现 onRequest")
 			}
+			done <- outcome{res: s, err: err}
+			return
 		}
 		done <- outcome{err: err}
 	}()
 
 	select {
 	case o := <-done:
-		if o.err != nil {
-			return nil, o.err
-		}
-		return o.res, nil
+		return o.res, o.err
 	case <-ctx.Done():
 		g.Interrupt(rt.vm)
 		<-done // 回收 goroutine
-		return nil, ctx.Err()
+		return "", ctx.Err()
 	}
-}
-
-// HasAction 报告插件是否登记了某动作（宿主路由分派用）。
-func (rt *Runtime) HasAction(action string) bool {
-	g, ok := rt.eng.(Goja)
-	if !ok {
-		return false
-	}
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	return g.HasAction(rt.vm, action)
 }
 
 // 接口断言：实现漂移在编译期报错。

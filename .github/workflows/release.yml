@@ -1,7 +1,7 @@
 # 发布流水线：打完版本 tag 之后的事全在这里。
 #
-# 与本地 `task release` 的分工：那条命令只负责改版本号、提交、打 tag、推送
-# （scripts/release.sh）；推上去之后由本工作流接管 —— 编译多平台产物、打包前端、
+# 与本地 `pnpm release`（scripts/release.sh）的分工：那条命令只负责改版本号、提交、
+# 打 tag、推送；推上去之后由本工作流接管 —— 编译多平台产物、打包前端、
 # 生成变更日志、发 GitHub Release、推多架构镜像。
 #
 # 版本号解析只写一处（scripts/release-version.sh），三个 job 共用：
@@ -14,7 +14,7 @@ name: Release
 on:
   push:
     tags:
-      # 两种写法都收：task release 打的是 v1.2.3，外部工具可能直接打 1.2.3。
+      # 两种写法都收：本地发版（scripts/release.sh）打的是 v1.2.3，外部工具可能直接打 1.2.3。
       - 'v*'
       - '[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
@@ -107,7 +107,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/dist"
           out="$GITHUB_WORKSPACE/dist/${APP_NAME}_${TARGET_OS}_${{ matrix.suffix }}${{ matrix.ext }}"
-          # 版本号走链接参数注入（与 apps/server/Taskfile.yml 注的是同一批变量），
+          # 版本号走链接参数注入（与本地 go build 发布参数一致），
           # 产物因此能在任何目录用 -version 自证，不依赖旁边的 VERSION.txt 文件。
           CGO_ENABLED="$CGO_ENABLED" GOOS="$TARGET_OS" GOARCH="$TARGET_ARCH" \
             go build -trimpath \

@@ -35,18 +35,8 @@ var (
 )
 
 // ProxyDynamic 是 httpProxy 的保留取值：插件自起 HTTP 服务并在启动超时内经
-// __plugin.httpProxy(url) 动态把地址通知宿主；只接受 runtime: nodejs。
+// __plugin 的地址通知已由 SDK 导出的 notifyHTTPProxy(url) 承担；只接受 runtime: nodejs。
 const ProxyDynamic = "dynamic"
-
-// Route 是 manifest 里声明的一条 HTTP 路由。
-type Route struct {
-	// Method 取 GET / POST / PUT / PATCH / DELETE。
-	Method string `json:"method"`
-	// Path 是 /x/<plugin> 之后的段（如 "/customers/{id}"）；不得以 /public 开头。
-	Path string `json:"path"`
-	// Action 是路由命中的动作名（static 映射宿主动作或本插件动作）。
-	Action string `json:"action"`
-}
 
 // Manifest 是 plugin.json 的形状。
 type Manifest struct {
@@ -54,16 +44,12 @@ type Manifest struct {
 	Version        string   `json:"version"`
 	Runtime        string   `json:"runtime"`
 	Entry          string   `json:"entry"`
-	Actions        []string `json:"actions"`
-	Requires       []string `json:"requires"`
 	Permissions    []string `json:"permissions"`
-	Routes         []Route  `json:"routes"`
 	MinHostVersion string   `json:"minHostVersion"`
 	// HTTPProxy 不为空时插件进入 http proxy 模式：宿主把 /x/<name>/* 全部反代到
-	// 该 URL（由外部进程承载服务，插件代码不参与请求处理），跳过 public/ 与
-	// routes 裁决。取值 `dynamic` 表示插件自起 HTTP 服务并在启动超时内经
-	// __plugin.httpProxy(url) 动态通知地址（只接受 runtime: nodejs）；空串或其他
-	// 非法 URL = 非 proxy 模式，走原有的静态/插件后端裁决。
+	// 插件自起的服务，跳过 public/ 裁决。只接受 `dynamic`：插件自起 HTTP 服务并
+	// 在启动超时内经 SDK 的 notifyHTTPProxy(url) 动态通知地址（只接受
+	// runtime: nodejs）；其他任何值拒绝加载（静态 URL 模式已废除）。
 	HTTPProxy string `json:"httpProxy"`
 
 	// PublicDir 记录包内 public/ 目录（相对插件根）；加载时按目录是否存在填入。
@@ -73,16 +59,28 @@ type Manifest struct {
 }
 
 // raw 是解码时的宽松形状，用于区分「字段缺失」与「字段非法」。
+// Actions / Routes 已废除（routes 原用于静态插件映射宿主动作，SDK 模型下由
+// coded 插件经 onRequest + __plugin.call 替代）：两者均保留在 rawManifest 里，
+// 只为在 validate 阶段检测「字段出现即拒绝」。
 type rawManifest struct {
 	Name        *string  `json:"name"`
 	Version     *string  `json:"version"`
 	Runtime     *string  `json:"runtime"`
 	Entry       *string  `json:"entry"`
 	Actions     []string `json:"actions"`
-	Requires    []string `json:"requires"`
-	Permissions []string `json:"permissions"`
 	Routes      []Route  `json:"routes"`
+	Requires    []string `json:"requires"` // 已废除，出现即拒绝
+	Permissions []string `json:"permissions"`
 	HTTPProxy   *string  `json:"httpProxy"`
+}
+
+// rawManifest 里保留 Requires 只为在 validate 里检测该已废除字段出现即拒绝。
+
+// Route 仅供 rawManifest 检测已废除字段；不再有合法形状。
+type Route struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+	Action string `json:"action"`
 }
 
 // Load 从插件根目录读取并校验 plugin.json。
@@ -121,10 +119,16 @@ func Parse(data []byte, root string) (*Manifest, error) {
 	if raw.Entry != nil {
 		m.Entry = *raw.Entry
 	}
-	m.Actions = raw.Actions
-	m.Requires = raw.Requires
+	if raw.Actions != nil {
+		return nil, fmt.Errorf("plugin %s: manifest contains deprecated field actions (coded plugins serve onRequest; static plugins map routes to host actions)", m.Name)
+	}
+	if raw.Routes != nil {
+		return nil, fmt.Errorf("plugin %s: manifest contains deprecated field routes (coded plugins serve onRequest and call host actions via __plugin.call)", m.Name)
+	}
+	if raw.Requires != nil {
+		return nil, fmt.Errorf("plugin %s: manifest contains deprecated field requires (merge into permissions, e.g. \"action:call:<action>\")", m.Name)
+	}
 	m.Permissions = raw.Permissions
-	m.Routes = raw.Routes
 	if raw.HTTPProxy != nil {
 		m.HTTPProxy = *raw.HTTPProxy
 	}
@@ -174,8 +178,6 @@ func (m *Manifest) validate(root string) error {
 		if _, err := os.Stat(filepath.Join(root, clean)); err != nil {
 			return fmt.Errorf("插件 %s 的 entry %q 在包内不存在", m.Name, m.Entry)
 		}
-	} else if len(m.Actions) > 0 {
-		return fmt.Errorf("插件 %s 没有 entry 却声明了 actions：静态插件没有执行体", m.Name)
 	}
 
 	// public/ 探测：目录存在即记录，供 static 路由与校验使用。
@@ -183,8 +185,8 @@ func (m *Manifest) validate(root string) error {
 		m.PublicDir = "public"
 	}
 
-	if !m.HasCode && m.PublicDir == "" && len(m.Routes) == 0 {
-		return fmt.Errorf("插件 %s 没有 entry、没有 routes、也没有 public/：没有任何可用出口", m.Name)
+	if !m.HasCode && m.PublicDir == "" && m.HTTPProxy == "" {
+		return fmt.Errorf("插件 %s 没有 entry、public/ 或 httpProxy：没有任何可用出口", m.Name)
 	}
 	if m.Runtime == RuntimeNodeJS && !m.HasCode {
 		return fmt.Errorf("插件 %s 声明 runtime: nodejs 却没有 entry", m.Name)
@@ -195,47 +197,24 @@ func (m *Manifest) validate(root string) error {
 			if m.Runtime != RuntimeNodeJS {
 				return fmt.Errorf("插件 %s 声明 httpProxy: dynamic 却不是 runtime: nodejs：内嵌引擎不能自起 HTTP 服务", m.Name)
 			}
-		} else if !ValidProxyURL(m.HTTPProxy) {
-			// 非 dynamic 的值必须是合法 URL；非法值按空串处理（非 proxy 模式），
-			// 但显式写了非法 URL 视为配置错误，拒绝加载。
-			return fmt.Errorf("插件 %s 的 httpProxy %q 不是合法的 http/https URL 或 dynamic", m.Name, m.HTTPProxy)
+		} else {
+			// nodejs 只允许 dynamic；静态 URL 模式由外部进程承载服务，
+			// 插件 entry 永不执行，default+entry 也不允许反代。
+			if m.Runtime == RuntimeNodeJS {
+				return fmt.Errorf("插件 %s 是 runtime: nodejs，httpProxy 只接受 dynamic（静态 URL 模式不拉起子进程）", m.Name)
+			}
+			if m.HasCode {
+				return fmt.Errorf("插件 %s 有 entry 却声明 httpProxy %q：反代模式下插件代码不参与请求处理，entry 永不执行", m.Name, m.HTTPProxy)
+			}
+			if !ValidProxyURL(m.HTTPProxy) {
+				return fmt.Errorf("插件 %s 的 httpProxy %q 不是合法的 http/https URL 或 dynamic", m.Name, m.HTTPProxy)
+			}
 		}
 	}
 
-	seen := map[string]bool{}
-	for _, a := range m.Actions {
-		if !actionRe.MatchString(a) {
-			return fmt.Errorf("插件 %s 的动作名 %q 不符合段点格式（如 crm.customer.get）", m.Name, a)
-		}
-		if seen[a] {
-			return fmt.Errorf("插件 %s 重复声明动作 %q", m.Name, a)
-		}
-		seen[a] = true
-	}
 	for _, p := range m.Permissions {
 		if strings.TrimSpace(p) == "" {
 			return fmt.Errorf("插件 %s 含空权限串", m.Name)
-		}
-	}
-	for i, r := range m.Routes {
-		switch r.Method {
-		case "GET", "POST", "PUT", "PATCH", "DELETE":
-		default:
-			return fmt.Errorf("插件 %s 的 routes[%d] 方法 %q 不受支持", m.Name, i, r.Method)
-		}
-		if strings.Contains(r.Path, "..") || strings.Contains(r.Path, "//") {
-			return fmt.Errorf("插件 %s 的 routes[%d] 路径 %q 含非法段", m.Name, i, r.Path)
-		}
-		for _, seg := range strings.Split(strings.Trim(r.Path, "/"), "/") {
-			if seg == "" || !segmentRe.MatchString(seg) {
-				return fmt.Errorf("插件 %s 的 routes[%d] 路径 %q 含非法段", m.Name, i, r.Path)
-			}
-		}
-		if strings.EqualFold(strings.Trim(r.Path, "/"), "public") || strings.HasPrefix(strings.Trim(r.Path, "/"), "public/") {
-			return fmt.Errorf("插件 %s 的 routes[%d] 占用了保留段 public", m.Name, i)
-		}
-		if !actionRe.MatchString(r.Action) {
-			return fmt.Errorf("插件 %s 的 routes[%d] 动作名 %q 不合法", m.Name, i, r.Action)
 		}
 	}
 	return nil

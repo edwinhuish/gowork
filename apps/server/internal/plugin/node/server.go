@@ -1,6 +1,7 @@
-// Server 是 httpProxy dynamic 插件的长驻子进程模式：与 Runner 的一次性调用不同，
-// 它把 node 进程拉起来之后不退出，插件在启动完成后经注入的
-// __plugin.httpProxy(url) 全局函数把自起 HTTP 服务的地址通知宿主。
+// Server 是 httpProxy dynamic 插件的长驻子进程模式：宿主装载插件时把源码
+// bundle 成 CJS 产物（写入 runtime/plugins/<plugin>/），再把 node 进程拉起来
+// 执行该产物。插件在启动完成后经 SDK 的 notifyHTTPProxy(url) 把自起 HTTP 服务
+// 的地址通知宿主。
 //
 // 布线（plugins.md 8.5 节）：
 //   - 宿主经 SetHostAccept 注入裁决回调（宿主端即 __plugin.httpProxy 动作的
@@ -14,7 +15,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -22,8 +22,11 @@ import (
 // ServerConfig 是长驻 dynamic proxy 子进程的配置。
 type ServerConfig struct {
 	NodeBin string
-	Entry   string
-	Dir     string
+	// Entry 是预构建产物（CJS bundle）的路径，由宿主写入 runtime/plugins/<plugin>/
+	// 后传入——node 子进程只执行产物，不再解析插件源码。
+	Entry string
+	// Dir 是子进程工作目录（插件包根）。
+	Dir string
 	// Env 是额外注入子进程的环境变量（不含 PATH/HOME，宿主按需给）。
 	Env []string
 	// OnExit 在子进程退出时触发（宿主据此落 degraded）。
@@ -48,20 +51,18 @@ type Server struct {
 	closed  bool
 }
 
-// StartServer 启动长驻子进程。失败（如 spawn 报错）直接返回 error。
+// StartServer 启动长驻子进程执行预构建产物。失败（如 spawn 报错）直接返回 error。
 //
-// 全局函数 __plugin.httpProxy(url) 经 --require 的 shim 注入（shim 内容是包内
-// 常量，写到临时文件再 require）：它把地址以 "GOWORK_PLUGIN_ENDPOINT <url>"
-// 一行写到 stdout，宿主从这里解析出插件服务地址。
+// 插件源码 `import { notifyHTTPProxy } from "@edwinhuish/gowork-plugin-sdk"`
+// 在宿主预构建期由 esbuild 解析并 bundle 进产物（与 default 引擎共用同一份
+// SDK 实现），产物内不含裸模块引用——node 直接执行，无 node_modules 依赖。
+// 通知行 "GOWORK_PLUGIN_ENDPOINT <url>" 写到 stdout，宿主从这里解析出插件
+// 服务地址。
 func StartServer(cfg ServerConfig) (*Server, error) {
-	shim, err := writeShim()
-	if err != nil {
-		return nil, err
-	}
-	cmd := exec.Command(cfg.NodeBin, "--require", shim, cfg.Entry)
+	cmd := exec.Command(cfg.NodeBin, cfg.Entry)
 	cmd.Dir = cfg.Dir
 	env := []string{
-		"PATH=" + minimalPath(),
+		"PATH=/usr/bin:/bin:/usr/local/bin",
 		"GOWORK_PLUGIN_HTTP_PROXY=1",
 		"HOME=" + os.TempDir(),
 	}
@@ -127,13 +128,6 @@ func (s *Server) Close() {
 	}
 }
 
-// alive 报告子进程是否还在（Close 之后不算）。
-func (s *Server) alive() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return !s.closed
-}
-
 // SetHostAccept 设置宿主端的通知接收器（宿主用它校验回环地址并登记 proxyURL）。
 // 必须在 WaitEndpoint 之前设置。
 func (s *Server) SetHostAccept(accept func(string) bool) {
@@ -174,41 +168,8 @@ func (s *Server) registerEndpoint(url string, accept func(string) bool) {
 	close(s.epCh)
 }
 
-// context 兜底引用已移除；shim 见 writeShim。
-
-const shimSource = `// 宿主注入：__plugin.httpProxy(url) 把插件自起 HTTP 服务的地址通知宿主。
-// 只接受本机 http://127.0.0.1 或 http://localhost 地址；不支持退出 proxy 模式
-// （通知后地址固定，进程退出即 degraded）。
-'use strict';
-globalThis.__plugin = globalThis.__plugin || {};
-globalThis.__plugin.httpProxy = function httpProxy(url) {
-  if (typeof url !== 'string' || !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(url)) {
-    throw new Error('__plugin.httpProxy 只接受本机 http://127.0.0.1 或 http://localhost 地址');
-  }
-  process.stdout.write('GOWORK_PLUGIN_ENDPOINT ' + url + '\n');
-};
-`
-
-// writeShim 把注入 shim 写到临时文件，返回其路径。
-func writeShim() (string, error) {
-	f, err := os.CreateTemp("", "gowork-plugin-shim-*.cjs")
-	if err != nil {
-		return "", fmt.Errorf("写 httpProxy shim: %w", err)
-	}
-	if _, err := f.WriteString(shimSource); err != nil {
-		f.Close()
-		os.Remove(f.Name())
-		return "", fmt.Errorf("写 httpProxy shim: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(f.Name())
-		return "", fmt.Errorf("写 httpProxy shim: %w", err)
-	}
-	return filepath.Clean(f.Name()), nil
-}
-
-// endpointWriter 从 stdout 抓插件的通知行：约定 __plugin.httpProxy(url) 由插件
-// 侧 shim 捕获后向 stdout 写一行 "GOWORK_PLUGIN_ENDPOINT <url>"。
+// endpointWriter 从 stdout 抓插件的通知行：约定 notifyHTTPProxy(url)（SDK
+// 导出）向 stdout 写一行 "GOWORK_PLUGIN_ENDPOINT <url>"。
 type endpointWriter struct {
 	srv *Server
 	buf []byte

@@ -28,6 +28,7 @@
 
 'use strict';
 const http = require('http');
+import { notifyHTTPProxy } from '@edwinhuish/gowork-plugin-sdk';
 
 const UPSTREAM = String(process.env.GOWORK_MCP_UPSTREAM || '').trim();
 
@@ -121,9 +122,9 @@ const server = http.createServer((req, res) => {
 const port = process.env.GOWORK_PLUGIN_PORT ? Number(process.env.GOWORK_PLUGIN_PORT) : 0;
 server.listen(port, '127.0.0.1', () => {
   const addr = server.address();
-  if (typeof __plugin === 'undefined' || typeof __plugin.httpProxy !== 'function') {
-    console.error('缺少 __plugin.httpProxy：本插件要由宿主经 httpProxy shim 启动');
+  if (typeof notifyHTTPProxy !== 'function') {
+    console.error('缺少 @edwinhuish/gowork-plugin-sdk 的 notifyHTTPProxy：本插件要由宿主启动');
     process.exit(87);
   }
-  __plugin.httpProxy(`http://127.0.0.1:${addr.port}`);
+  notifyHTTPProxy(`http://127.0.0.1:${addr.port}`);
 });

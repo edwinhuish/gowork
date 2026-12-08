@@ -32,6 +32,9 @@ jwt:
 func TestEnvOverridesEveryType(t *testing.T) {
 	path := writeConfig(t, envFixture)
 
+	// 本机 configs/.env（被 Load 锚定读取）里可能带 JWT_SECRET，会盖掉文件值；
+	// 这里只测 Setenv 的优先级，先把开发机的值清成空（空串按未设置处理）。
+	t.Setenv("JWT_SECRET", "")
 	t.Setenv("HTTP_ADDR", ":18080")                                      // string
 	t.Setenv("HTTP_SHUTDOWN_TIMEOUT", "30")                              // int
 	t.Setenv("CACHE_MEMORY_PERSIST", "false")                            // *bool（三态开关）

@@ -8,8 +8,7 @@ version: '3'
 #   task build PNPM=/usr/local/bin/pnpm
 #
 # 这里没有 fmt 任务：本工程没装 prettier / eslint，格式化没有可调用的工具。
-# 这里也没有 test 任务：`pnpm test` 会跑 self-test 与集成自测脚本，依赖原 GoodJob
-# 后端的契约，接齐前放进统一入口会天天红；单元用例（vitest）单独跑 `pnpm test:unit`。
+# 统一入口发现某个子项目没定义 fmt 时会跳过它，不会因此报错。
 vars:
   PNPM: '{{.PNPM | default "pnpm"}}'
 
@@ -57,18 +56,18 @@ tasks:
         silent: true
 
   dev:
-    desc: 启动 Vite 开发服务器（127.0.0.1:5188，/api 代理到 :8080）
+    desc: 启动 Vite 开发服务器（:5173，/api 代理到 :8080）
     # 本端 dev 没有开关：根目录转进来的参数（比如后端的 --db=pg）直接忽略，不报错。
     cmds:
       - '{{.PNPM}} run dev'
 
   build:
-    desc: 类型检查并打包（tsc -b && vite build）
+    desc: 类型检查并打包
     cmds:
       - '{{.PNPM}} run build'
 
   lint:
-    desc: 类型检查（tsc -b；本工程没有 eslint，这一步就是主要防线）
+    desc: 类型检查（本工程没有 eslint，tsc 这一步就是主要防线）
     cmds:
       - '{{.PNPM}} run typecheck'
 
@@ -80,6 +79,6 @@ tasks:
 
   clean:
     # 只删构建产物，不动 node_modules——重装要走 install，避免误删后还要联网。
-    desc: 清理构建产物 dist/ 与 tsbuildinfo
+    desc: 清理构建产物 dist/
     cmds:
-      - '{{.PNPM}} run clean'
+      - rm -rf dist

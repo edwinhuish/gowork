@@ -21,7 +21,7 @@
 | `src/planet.ts`、`customer-map.ts`、`prospect-radar.ts`、`lead-ai-search.ts` | 可视化与线索工具                                          |
 | `tests/*.spec.ts`                                                            | Playwright 端到端用例                                     |
 | `vite.config.ts`                                                             | 开发代理配置                                              |
-| `Taskfile.yml`                                                               | 统一入口任务（install / dev / build / lint / preview / clean） |
+| `Taskfile.yml`                                                               | 统一入口任务（install / dev / build / lint / clean） |
 
 ## 取数与认证（契约要点）
 
@@ -462,16 +462,21 @@
 ## 开发代理
 
 `vite.config.ts` 把 `/api`、`/uploads` 默认代理到本仓库后端 `127.0.0.1:8080`
-（`task server:dev`，改端口时同步改这里，见仓库根 README「替换前端」一节）。
+（`task server:dev`，改端口时同步改这里）。
 要连别的后端请显式给 `VITE_API_TARGET`。`/whatsapp-plugin/*` 是既有系统的插件代理
 （`3100` / `5193`），本仓库暂无对应服务，留着不影响其它代理。
 
 ## 测试
 
-- `pnpm test`：先跑 `src/self-test.ts`，再跑 `src/integrations/integration-api-test.ts`。
+本端在 `Taskfile.yml` 里暴露的任务：`install` / `dev` / `build` / `lint` / `clean`。
+根目录的全局命令按任务名派发到这里；没定义的任务会被跳过（`fmt` / `test` 本端没有）。
+单端入口是 `task web:<任务>`，参数 `--` 之后原样透传（本端任务多数不读参数）。
+
+- `pnpm run test`（或 `pnpm test`，如 scripts 定义）：先跑 `src/self-test.ts`，再跑
+  `src/integrations/integration-api-test.ts`。
   后者依赖既有后端契约，后端接齐前会失败——所以统一入口（`task test`）刻意**不含**
   本端的 test 任务；单元用例单独跑 `pnpm test:unit`（vitest）。
-- `pnpm typecheck` 是 `tsc -b`，与 `build` 的第一步相同，也是 `task web:lint`。
+- `pnpm run typecheck` 是 `tsc -b`，与 `build` 的第一步相同，也是 `task web:lint`。
 
 ## 约定
 

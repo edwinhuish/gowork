@@ -23,10 +23,13 @@ func writePlugin(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-const validJSON = `{"name":"note","version":"1.0.0","permissions":["net:http:api.example.test"],"routes":[{"method":"GET","path":"/hello","action":"crm.customer.get"}]}`
+const validJSON = `{"name":"note","version":"1.0.0","permissions":["net:http:api.example.test"]}`
 
 func TestParseValid(t *testing.T) {
-	dir := writePlugin(t, map[string]string{"plugin.json": validJSON})
+	dir := writePlugin(t, map[string]string{
+		"plugin.json":   validJSON,
+		"public/x.html": "x",
+	})
 	m, err := manifest.Load(dir)
 	if err != nil {
 		t.Fatalf("合法 manifest 被拒绝: %v", err)
@@ -40,7 +43,7 @@ func TestRejectForbiddenRuntimes(t *testing.T) {
 	for _, rt := range []string{"goja", "quickjs", "none", "embedded", "inproc", "sandbox"} {
 		dir := writePlugin(t, map[string]string{
 			"plugin.json": `{"name":"x","version":"1.0.0","runtime":"` + rt + `","actions":["a.b.c"]}`,
-			"index.js":    `export default {}`,
+			"index.ts":    `export default {}`,
 		})
 		if _, err := manifest.Load(dir); err == nil {
 			t.Fatalf("runtime=%q 应被拒绝（不是 manifest 词汇）", rt)
@@ -59,12 +62,22 @@ func TestRejectStaticWithActions(t *testing.T) {
 }
 
 func TestRejectNoOutlet(t *testing.T) {
-	// 没有 entry、没有 routes、也没有 public/：没有任何可用出口。
+	// 没有 entry、没有 public/、没有 httpProxy：没有任何可用出口。
 	dir := writePlugin(t, map[string]string{
 		"plugin.json": `{"name":"x","version":"1.0.0"}`,
 	})
 	if _, err := manifest.Load(dir); err == nil {
 		t.Fatal("三无 manifest 应被拒绝")
+	}
+}
+
+func TestRejectDeprecatedRoutes(t *testing.T) {
+	// routes 字段已废除：出现即拒绝（静态插件改为 public/ 或 coded 插件自管 HTTP）。
+	dir := writePlugin(t, map[string]string{
+		"plugin.json": `{"name":"x","version":"1.0.0","routes":[{"method":"GET","path":"/hi","action":"a.b.c"}]}`,
+	})
+	if _, err := manifest.Load(dir); err == nil {
+		t.Fatal("routes 字段已废除，应被拒绝")
 	}
 }
 
@@ -110,18 +123,9 @@ func TestBadNamesAndVersions(t *testing.T) {
 	}
 }
 
-func TestReservedPublicSegment(t *testing.T) {
-	dir := writePlugin(t, map[string]string{
-		"plugin.json": `{"name":"x","version":"1.0.0","routes":[{"method":"GET","path":"/public/x","action":"a.b.c"}]}`,
-	})
-	if _, err := manifest.Load(dir); err == nil {
-		t.Fatal("routes 占用保留段 public 应被拒绝")
-	}
-}
-
 func TestPublicDirDetected(t *testing.T) {
 	dir := writePlugin(t, map[string]string{
-		"plugin.json":  `{"name":"x","version":"1.0.0","routes":[{"method":"GET","path":"/hi","action":"a.b.c"}]}`,
+		"plugin.json":  `{"name":"x","version":"1.0.0"}`,
 		"public/a.txt": "hi",
 	})
 	m, err := manifest.Load(dir)

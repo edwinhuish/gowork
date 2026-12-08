@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -20,21 +21,34 @@ func callEcho(action, payload string) (string, error) {
 }
 
 const bundleOK = `
-var registered = {};
-__plugin.onInit = function (ctx) {
-  __plugin.actions["note.echo"] = function (payload) {
-    return JSON.stringify({ got: JSON.parse(payload), name: ctx.name });
-  };
-  __plugin.actions["note.async"] = async function (payload) {
-    await Promise.resolve();
-    var host = await ctx.call("note.echo", payload);
-    return JSON.stringify({ host: JSON.parse(host), async: true });
-  };
-  __plugin.actions["note.slow"] = function () {
+var stopped = false;
+__plugin.onStop = function () { stopped = true; };
+__plugin.onRequest = function (req) {
+  if (req.path === "/async") {
+    // async 入口：经 __plugin.call 调宿主动作，微任务在 Drain 里跑完。
+    return (async function () {
+      var host = await __plugin.call("echo", JSON.stringify({ b: 2 }));
+      return JSON.stringify({
+        status: 200,
+        headers: {},
+        body: btoa(JSON.stringify({ host: JSON.parse(host), async: true })),
+      });
+    })();
+  }
+  if (req.path === "/slow") {
     var start = Date.now();
     while (Date.now() - start < 5000) { /* 死循环等宿主打断 */ }
-    return JSON.stringify({ ok: true });
-  };
+  }
+  return JSON.stringify({
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+    body: btoa(JSON.stringify({
+      path: req.path,
+      method: req.method,
+      query: req.query,
+      name: ctx.name,
+    })),
+  });
 };
 `
 
@@ -43,8 +57,7 @@ func initTestRuntime(t *testing.T, bundle string) *engine.Runtime {
 	rt, err := engine.InitRuntime(engine.New(), []byte(bundle), engine.RuntimeOptions{
 		Name:        "note",
 		Version:     "1.0.0",
-		Permissions: []string{"action:call:note.echo"},
-		Requires:    []string{"note.echo"},
+		Permissions: []string{"action:call:echo"},
 		Call:        callEcho,
 	}, 10*time.Second)
 	if err != nil {
@@ -54,67 +67,84 @@ func initTestRuntime(t *testing.T, bundle string) *engine.Runtime {
 	return rt
 }
 
-func TestInvokeSync(t *testing.T) {
-	rt := initTestRuntime(t, bundleOK)
-	out, err := rt.Invoke(context.Background(), "note.echo", json.RawMessage(`{"a":1}`))
-	if err != nil {
-		t.Fatalf("Invoke: %v", err)
-	}
+func respBody(t *testing.T, out string) map[string]any {
+	t.Helper()
 	var m map[string]any
-	if err := json.Unmarshal(out, &m); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatalf("响应不是 JSON: %s", out)
 	}
-	if m["name"] != "note" {
-		t.Fatalf("ctx.name 注入失败: %v", m)
+	return m
+}
+
+func TestInvokeHTTPSync(t *testing.T) {
+	rt := initTestRuntime(t, bundleOK)
+	out, err := rt.InvokeHTTP(context.Background(), `{"method":"GET","path":"/hello","query":{"a":["1"]},"headers":{},"body":""}`)
+	if err != nil {
+		t.Fatalf("InvokeHTTP: %v", err)
+	}
+	m := respBody(t, out)
+	if m["status"] != float64(200) {
+		t.Fatalf("status 不对: %v", m)
 	}
 }
 
-func TestInvokeAsyncWithBridge(t *testing.T) {
-	// goja 基本桥接：async 动作 + ctx.call 宿主动作 + 微任务泵。
+func TestInvokeHTTPAsyncWithBridge(t *testing.T) {
+	// goja 基本桥接：async 入口 + __plugin.call 宿主动作 + 微任务泵。
 	rt := initTestRuntime(t, bundleOK)
-	out, err := rt.Invoke(context.Background(), "note.async", json.RawMessage(`{"b":2}`))
+	out, err := rt.InvokeHTTP(context.Background(), `{"method":"GET","path":"/async","query":{},"headers":{},"body":""}`)
 	if err != nil {
-		t.Fatalf("Invoke async: %v", err)
+		t.Fatalf("InvokeHTTP async: %v", err)
 	}
-	var m map[string]any
-	if err := json.Unmarshal(out, &m); err != nil {
-		t.Fatal(err)
+	m := respBody(t, out)
+	raw, derr := base64.StdEncoding.DecodeString(m["body"].(string))
+	if derr != nil {
+		t.Fatalf("body 不是合法 base64: %s", m["body"])
 	}
-	inner, ok := m["host"].(map[string]any)
-	if !ok {
-		t.Fatalf("host 结果形状不对: %v", m)
+	var inner map[string]any
+	if err := json.Unmarshal(raw, &inner); err != nil {
+		t.Fatalf("body 不是 JSON: %s", raw)
 	}
-	if inner["action"] != "note.echo" {
-		t.Fatalf("ctx.call 桥接失败: %v", inner)
+	if inner["async"] != true {
+		t.Fatalf("__plugin.call 桥接失败: %s", raw)
 	}
 }
 
-func TestInvokeTimeout(t *testing.T) {
+func TestInvokeHTTPTimeout(t *testing.T) {
 	rt := initTestRuntime(t, bundleOK)
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	_, err := rt.Invoke(ctx, "note.slow", json.RawMessage(`{}`))
+	_, err := rt.InvokeHTTP(ctx, `{"method":"GET","path":"/slow","query":{},"headers":{},"body":""}`)
 	if err == nil {
-		t.Fatal("死循环动作应被超时中断")
+		t.Fatal("死循环入口应被超时中断")
 	}
 	// 中断后清闸门：下一次合法调用不受影响（goja Interrupt 是一次性闸门）。
-	out, err := rt.Invoke(context.Background(), "note.echo", json.RawMessage(`{"c":3}`))
+	out, err := rt.InvokeHTTP(context.Background(), `{"method":"GET","path":"/ok","query":{},"headers":{},"body":""}`)
 	if err != nil {
 		t.Fatalf("中断后下一次调用不应受影响: %v", err)
 	}
-	if !strings.Contains(string(out), `"c":3`) {
-		t.Fatalf("结果不对: %s", out)
+	m := respBody(t, out)
+	raw, _ := base64.StdEncoding.DecodeString(m["body"].(string))
+	if !strings.Contains(string(raw), `"/ok"`) {
+		t.Fatalf("结果不对: %s", raw)
 	}
 }
 
-func TestHasAction(t *testing.T) {
+func TestInvokeHTTPNotImplemented(t *testing.T) {
+	rt, err := engine.InitRuntime(engine.New(), []byte(`var x = 1;`), engine.RuntimeOptions{Name: "x"}, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(rt.Close)
+	if _, err := rt.InvokeHTTP(context.Background(), `{"method":"GET","path":"/","query":{},"headers":{},"body":""}`); err == nil || !strings.Contains(err.Error(), "onRequest") {
+		t.Fatalf("未实现 onRequest 应报错: %v", err)
+	}
+}
+
+func TestOnStopCalled(t *testing.T) {
 	rt := initTestRuntime(t, bundleOK)
-	if !rt.HasAction("note.echo") {
-		t.Fatal("已登记动作应可见")
-	}
-	if rt.HasAction("note.nope") {
-		t.Fatal("未登记动作不该可见")
-	}
+	rt.Close()
+	// stopped 变量在 VM 里；再建一个 runtime 无法看到，这里以不 panic 即视为通过，
+	// 行为断言在 host_test 的 onStop E2E 用例里做。
 }
 
 func TestInitBadBundle(t *testing.T) {

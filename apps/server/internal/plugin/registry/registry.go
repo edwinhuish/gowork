@@ -35,20 +35,10 @@ type Plugin struct {
 	ZipSHA256   string
 	EntrySHA256 string
 	PublicDir   string
-	Actions     []string
-	Requires    []string
 	Permissions []string
-	Routes      []RouteSpec
 	// HTTPProxy 为 manifest httpProxy 的静态值（URL 或 dynamic）；运行期实际反代
 	// 目标由 host 维护（dynamic 时等插件通知，URL 时即为该地址）。
 	HTTPProxy string
-}
-
-// RouteSpec 是从 manifest 带过来的一条路由声明。
-type RouteSpec struct {
-	Method string
-	Path   string
-	Action string
 }
 
 // Registry 是线程安全的插件集合。

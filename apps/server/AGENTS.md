@@ -15,17 +15,18 @@
 - 不 import 仓库根或 `apps/` 下其他子项目的代码，也不读它们的文件当配置；与外部只通过 HTTP 交互。
 - 不依赖本目录之外的任何文件才能构建：`task install && task build` 单独跑必须成功。
   唯一的软读取：`Taskfile.yml` 会把仓库根的 `VERSION.txt` 当版本号缺省值读一次，
-  读不到就退化为 `dev`（构建照常，只是产物自证 `dev`）。新增类似读取必须遵守同一条：缺失即降级。
+  读不到就退化为 `dev`（构建照常，只是产物自证 `dev`）；`install` 经仓库根的
+  `scripts/sync-sdk.mjs` 拷 SDK 正本，副本随包提交，缺失即降级。
+  新增类似读取必须遵守同一条：缺失即降级。
 - 外部编排方（仓库根的统一入口）按**任务名**调用本目录的 `Taskfile.yml`，所以这些名字要保持：
   `install`（可带 `-- --ci`）/ `build` / `dev` / `test` / `lint` / `fmt` / `clean`。
-  单端入口是 `task server:<任务>`，全量入口派发这几个名字，没定义就跳过本端。
-- 根目录有两种调法，都把参数**原样**转进来：`task server:<任务> -- <参数...>`（根 Taskfile 的
+  单端入口是 `task server:<任务>`（根 Taskfile 的 includes 直连本目录），全量入口
+  （`scripts/task-entry.sh`）按 `--list-all` 读到的任务名派发，没定义就跳过本端。
+- 根目录的调法把参数**原样**转进来：`task server:<任务> -- <参数...>`（根 Taskfile 的
   `includes` 直连本目录，参数零解析）、以及全局命令的 `task -d apps/server <任务> -- <参数...>`。
   其中可能有属于其他子项目的开关，因此本端的任务只挑自己认识的参数用，
   对不认识的参数**一律忽略、不报错**（`install` 只认 `--ci`，`dev` 认 `--db=*` / `--once` / `--down`，
   其余任务不读参数）。参数值本身写错（如 `--db=oracle`）仍然报错——那是本端自己的开关。
-  `run`、`tidy`、`tool:air` 只在本地使用（`task -d apps/server <任务>` 或 `task server:<任务>`）。
-  改名前先确认调用方。
 - 本端开发环境需要的容器由本端自己负责：编排文件是本目录的 `docker-compose.yml`
   （没有 profile，起哪几个服务由 dev 任务的 --db 决定），数据落盘在 `.docker-data/`。
   `dev -- --db=mysql` 与 `dev -- --db=pg` 都会在使用前拉起各自的容器（默认 SQLite 档不需要容器）。
@@ -52,7 +53,7 @@
 | 事件流 | `GET /api/events/stream`，SSE 长连接（`text/event-stream`），详见下文「SSE 事件流」 |
 | 文件下载 | `POST /api/customs-documents/export`，xlsx 字节流（`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`），详见下文「报关资料导出」 |
 | 文件中心 | `/api/files/...`，分块上传（会话 → 分片 → 合并）与 Range 断点续传下载，端点清单与协议详见下文「文件中心」 |
-| 插件路由 | `/x/<plugin>/...`；`x` 是保留段，核心资源不得占用。宿主在同一前缀下统一裁决：public/ 静态、manifest.routes 动作分派、httpProxy 插件整段反代（见本端 `docs/plugins.md` 第 10 节）。未启用 / 未安装 / 已隔离 / 降级一律 404 |
+| 插件路由 | `/x/<plugin>/...`；`x` 是保留段，核心资源不得占用。宿主在同一前缀下统一裁决：public/ 静态、coded 插件（default + entry）整段交给插件的 onRequest 自管 HTTP、httpProxy 插件整段反代（见本端 `docs/plugins.md` 第 10 节）。未启用 / 未安装 / 已隔离 / 降级一律 404 |
 | 方法 | `GET` / `POST` / `PUT` / `PATCH` / `DELETE` |
 | 鉴权 | 令牌来源：`Authorization: Bearer <token>` 优先，`gj_session` cookie 兜底；缺失或失效返回 401 |
 | CSRF | 令牌来自 cookie 且方法非 `GET/HEAD/OPTIONS` 时，要求 `x-csrf-token` 头与 `gj_csrf` cookie 相等；失败返回 403，并重新下发 `gj_session` |
@@ -762,7 +763,7 @@ handler ──> service ──> repository ──> model
               └──> infra    └──> pkg（errs / response / dialect / role，叶子包）
 
 router ──> plugin.Host（唯一接触点：挂 /x/ 路由）
-plugin ──> manifest / registry / builder / engine / node / bridge / static / sandbox
+plugin ──> manifest / registry / builder / engine / sdk / node / bridge / static / sandbox
    └──> infra（logger、cache）、pkg/errs；不认识 service / repository / model
 ```
 
@@ -902,7 +903,7 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 [`docs/plugins.md`](docs/plugins.md)；本节只写「加插件时代码该放哪、不能碰什么」。
 
 **宿主已落地（E1）**：`internal/plugin/` 下 manifest / sandbox / registry / builder /
-engine（goja）/ bridge / static / node / host 八个子包，装配产物是 `bootstrap.App.PluginHost`
+engine（goja）/ sdk / bridge / static / node / host 九个子包，装配产物是 `bootstrap.App.PluginHost`
 （`App.Close` 里一并关闭），路由在 `internal/server/router.go` 挂 `/x/`。
 配置项是 `plugin.dir` / `plugin.enabled` / `plugin.http_proxy_notify_timeout`（默认 15s）/
 `plugin.http_proxy_idle_timeout`（默认 10m）（`internal/config/config.go` 的 `Plugin` 结构，
@@ -933,7 +934,7 @@ whatsapp 业务服务。骨架已实现 health、binding-modes（manual 恒可�
 其余 `/api/mcp/*` 端点返回 501 + `{message, code}`。上游可用环境变量
 `GOWORK_MCP_UPSTREAM`（仅登记在插件代码里，宿主配置不感知）。欠账：真实 MCP 协议库
 未接入（tools/call 501、无 SSE/会话）；工具发现 / 审核 / 只读调用的集成控制面业务待
-bridge 宿主动作注册表开放后经 `__plugin.action` 调核心；OAuth 型连接器授权闭环未做；
+bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型连接器授权闭环未做；
 `GOWORK_MCP_UPSTREAM` 反代透传未做。
 
 **ai / documents / agent-skills 插件（E5）骨架已落地**：`plugins/{ai,documents,agent-skills}/`。
@@ -976,9 +977,17 @@ E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → �
   不用「扩展 / extension / addon / module / capability」这些别名。
 - 只有一个分类维度：`runtime` = `default`（默认，宿主进程内）/ `nodejs`（Node 子进程）。
   **取值里不出现引擎名**——插件对引擎无感，将来换 quickjs-go manifest 不用改。
-- **「有没有代码」只由 `entry` 决定**：`entry` 为空即静态插件（`actions` 必须为空，
-  `routes` 可选；只有 `public/` 静态资源也是合法插件，无须声明 `routes`）；`entry` 非空时
-  `runtime` 决定走内嵌引擎还是 Node 子进程。`runtime: nodejs` 缺 `entry` 直接拒绝加载。
+- **「有没有代码」只由 `entry` 决定**：`entry` 为空即静态插件（只有 `public/` 静态资源
+  也是合法插件）；`entry` 非空时 `runtime` 决定走
+  内嵌引擎还是 Node 子进程。entry 是 ES + TS 源码（内置插件 `index.ts` + ES `import`），
+  宿主装载时 esbuild 预构建（default→IIFE、nodejs→CJS）并把产物写入
+  `runtime/plugins/<plugin>/`（相对进程工作目录，可由 `host.Config.RuntimeDir` 覆盖），
+  goja 执行 IIFE 产物、node 执行 CJS 产物；`entrySHA256` 防篡改口径仍是 entry 源文件。
+  插件包内不落 node_modules（SDK 在构建期 bundle 进产物）。`runtime: nodejs` 缺 `entry`
+  直接拒绝加载。manifest 出现
+  已废除的 `actions` 或 `routes` 字段（含空数组）一律拒绝加载——插件对外出口只有三种：
+  onRequest 自管 HTTP、`public/` 静态资源、httpProxy 反代；宿主动作映射由 coded 插件经
+  `onRequest` + `__plugin.call` 实现。
 - **`default` 的引擎藏在 `internal/plugin/engine` 之后**：`*goja.Runtime`、`*goja.Value`
   不得越过该包边界，`bridge` 只认 `engine.VM` 接口。换引擎只改这一层（加 build tag）。
 - **不做运行期引擎探测**：不要让 goja 自己判断哪段代码需要 Node 再转过去——跨引擎传不过
@@ -986,18 +995,40 @@ E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → �
 - **`nodejs` 是显式豁免**：默认构建与部署都不需要 Node；portable 产物不含 Node，声明了
   `runtime: nodejs` 的插件在那里 `degraded`，核心与其他插件照常。见 `docs/plugins.md` 第 12 节。
 - 插件路由固定在 `/x/<plugin>/...`；`x` 保留，核心资源不得占用。宿主在同一前缀下统一
-  裁决：`public/` 静态由宿主直接返回；其余按 manifest.routes 分派动作；httpProxy 插件
-  整段反代——manifest 声明 `httpProxy: "<url>"` 时宿主直连该外部地址（插件无子进程），
-  声明 `httpProxy: "dynamic"`（仅 `runtime: nodejs`）时插件自起 HTTP 服务并经
-  `__plugin.httpProxy(url)` 在启动超时内通知宿主地址；宿主统一完成鉴权后用反向代理把
-  `/x/<plugin>/*` 整段转过去（cookie 不透传）；dynamic 通知超时或进程退出 → degraded。
-  进入 httpProxy 模式的插件忽略 public/routes 两种出口，且不支持运行期退出 proxy 模式。
-- **插件拿不到数据库**：它只能调用 `bootstrap` 里注册的动作。`internal/plugin` 不 import
-  `service` / `repository` / `model`，`service` 也不 import `plugin`。
-- 插件不自己写 JSON、不挑状态码：返回业务数据，形状仍由 `envelope` / `errs` 统一生成。
+  裁决：`public/` 静态由宿主直接返回；**coded 插件（default + entry，onRequest 模型）的
+  `/x/<name>/<rest>` 整段交给插件的 onRequest 自管 HTTP**——宿主组装
+  `{method, path, query, headers(小写键剥 Cookie), body(base64)}` 调 `onRequest(req)`
+  （可 async），插件返回 `{status, headers?, body(base64)}`，状态码与响应形状全由插件自定；
+  宿主只做治理：请求体上限 1MB（超 413）、调用超时（默认 3s，超 504）、`X-Request-ID`
+  归宿主、`Set-Cookie` 丢弃、`Content-Type` 缺省 `application/octet-stream`，框架层错误
+  仍走 `{message}` envelope。静态插件只有 `public/` 一个出口。httpProxy 插件整段反代——
+  只接受 `httpProxy: "dynamic"`（仅 `runtime: nodejs`）：插件自起 HTTP 服务并经 SDK 的
+  `notifyHTTPProxy(url)`（`@edwinhuish/gowork-plugin-sdk`，与 default 共用同一份
+  ES + TS 实现，装载期预构建 bundle 进产物，不落 node_modules）
+  在启动超时内通知宿主地址；宿主统一完成鉴权后
+  用反向代理把 `/x/<plugin>/*` 整段转过去（cookie 不透传）；dynamic 通知超时或进程退出
+  → degraded。进入 httpProxy 模式的插件忽略 public 出口，且不支持运行期退出
+  proxy 模式。coded 插件入口为 `onStart(ctx)` / `onStop()` / `onRequest(req)`
+  （宿主按 `__plugin_exports` / `__plugin` / 全局三级查找），onStart 预算 10s、onStop
+  销毁前调用预算 10s。
+- **插件拿不到数据库**：它只能调用 `bootstrap` 里注册的动作（coded 插件经
+  `__plugin.call(action, payloadJSON)` 或 `ctx.call`，受 permissions 守门，payload 与
+  结果各限 1MB）。守门只看 manifest 的 `permissions`（运行期前缀匹配，如
+  `action:call:crm.customer.get` / `action:call:crm.*`）——要调用的动作必须在 permissions
+  里声明。旧 `requires` 字段已并入 permissions，manifest 出现即拒绝加载；
+  `$schema` 同样废除，plugin.json 字段以 `docs/plugins.md` 第 4 节表格为准。
+  `internal/plugin` 不 import `service` / `repository` /
+  `model`，`service` 也不 import `plugin`。
+- **静态插件**没有 HTTP 出口，也就没有响应形状问题。**coded 插件（onRequest 模型）**：
+  路由、状态码、响应形状全由插件自定
+  （内置 SDK `@edwinhuish/gowork-plugin-sdk` 的 `createRouter` / `jsonResponse` /
+  `decodeBase64`，正本在 monorepo 的 `packages/sdk` 包（ES + TS 单文件，default 与 nodejs
+  共用同一份实现），本端 `internal/plugin/sdk` 持有
+  构建副本由 install 任务同步，宿主 esbuild alias 解析，不发布 npm）；宿主只补头治理与框架层错误
+  envelope。
 - 未启用、未安装、已隔离的插件路由一律 404，不要用 403 暴露内部管理状态。
 - 包内只约定一个资源目录：`public/` 自动挂到 `/x/<plugin>/public/` 且不走信封，
-  **直接可读**——不需要声明 `routes`，也不需要插件有 `entry`；插件自己的模板、提示词等资源
+  **直接可读**——不需要插件有任何代码；插件自己的模板、提示词等资源
   由作者自行处理，宿主不开私有只读目录，也不许另开静态目录。
 
 ## 5.5. 定时任务（infra/scheduler）
@@ -1178,7 +1209,7 @@ handler `internal/handler/mail.go`（Fuego，tag `mailCenter`）。
 `cache.driver` 改成 `redis` / `memory`，业务层零改动。改完至少跑一次 `task test`，再接真实库验证。
 
 **开发默认是 SQLite + 内存缓存**（零外部依赖）：`configs/config.yaml`（本地副本，已忽略）
-打底，同目录 `.env`（godotenv 加载，已忽略）用裸变量名覆盖同名字段——本机连演示库
+打底，configs/ 下 `.env`（godotenv 加载，已忽略）用裸变量名覆盖同名字段——本机连演示库
 `gowork` 就是靠这份 `.env`（`DATABASE_DRIVER=mysql`，`auto_migrate: false` 不建表）。
 入库模板 `config.sqlite.yaml` / `config.mysql.yaml` / `config.postgres.yaml` 三档齐备；
 `config.mysql.yaml` 连接既有 233 表，`auto_migrate: false`（结构由既有系统维护）。
@@ -1205,7 +1236,7 @@ handler `internal/handler/mail.go`（Fuego，tag `mailCenter`）。
 
 ## 7. 配置与密钥
 
-加载用 **godotenv + viper**：`Load` 先由 godotenv 读工作目录下的 `.env`（不存在则跳过，
+加载用 **godotenv + viper**：`Load` 先由 godotenv 读配置文件同目录的 `.env`（不存在则跳过，
 它也不覆盖进程里已有的变量），再由 viper 读 `-config` 指定的 yaml。优先级：
 **配置文件 < `.env` < 进程环境变量**（容器编排注入的变量始终最高）。
 
@@ -1270,7 +1301,7 @@ handler `internal/handler/mail.go`（Fuego，tag `mailCenter`）。
 在本目录执行（不必依赖仓库根的入口）：
 
 ```bash
-task install             # go mod download + tidy
+task install             # go mod download + tidy（仓库根 task install 会代跑）
 task install -- --ci     # 只 go mod download，不改 go.mod / go.sum
 task dev                 # air 热重载，默认 SQLite + 内存缓存（零外部依赖）
 task dev -- --db=mysql   # 连 MySQL 演示库 gowork + Redis：先拉起容器，再热重载
@@ -1278,13 +1309,15 @@ task dev -- --db=pg      # PostgreSQL + Redis：先拉起本端容器，再热�
 task dev -- --once       # 单次启动、不监听（可与 --db 组合）
 task dev -- --down       # 停掉上面拉起的容器（数据卷保留）
 task fmt                 # gofmt
-task lint                # go vet + staticcheck（后者管「写了没人调用」这类死代码）
+task lint                # 静态检查（go vet）
 task test                # 单元测试
 task build               # 产物到 bin/app-server，版本号构建期注入
 ```
 
 默认档（SQLite）读 `configs/config.yaml`（本地副本，已在 `.gitignore` 里，各机器可随意改），
-再叠加工作目录 `.env` 的覆盖。连演示库 `gowork` 有两种方式：本机 `.env` 写
+再叠加 `configs/.env` 的覆盖（`.env` 与配置文件同目录，`Load` 按配置文件路径锚定查找，
+不看进程工作目录——外部编排从别的目录拉起子进程时不会误读别处的 `.env`）。
+连演示库 `gowork` 有两种方式：本机 `configs/.env` 写
 `DATABASE_DRIVER=mysql` + `DATABASE_LEGACY=true` 等裸变量名（本机现在就是这样连的），
 或 `task dev -- --db=mysql` 读入库模板 `config.mysql.yaml` 并拉起容器。演示库的结构与数据
 在容器首次创建时由 `gowork.schema.sql` 与 `gowork.data.sql` 导入，且必须

@@ -3,7 +3,7 @@
 // 规则（plugins.md 第 6 节）：
 //   - payload 与结果只能是 JSON 可序列化的值，过桥一律 JSON 字符串，宿主侧限 1MB；
 //   - 未知动作返回 unknown action: <name>（部署配置错误，映射 500）；
-//   - 只有 requires 声明过且权限允许的动作可被调用，越权 403 并记 warn；
+//   - 只有权限允许（permissions 前缀匹配）的动作可被调用，越权 403 并记 warn；
 //   - 内嵌引擎的 Promise 需要宿主泵：resolve 后必须再进一次执行才 drain 微任务；
 //   - 动作在同一执行体内串行：一个执行体一把锁。
 //
@@ -52,7 +52,7 @@ func (r *Registry) Lookup(name string) (ActionFunc, bool) {
 	return fn, ok
 }
 
-// Caller 是插件侧的动作调用入口：校验权限与 requires，再派发到注册表。
+// Caller 是插件侧的动作调用入口：校验权限，再派发到注册表。
 type Caller struct {
 	reg   *Registry
 	log   *slog.Logger
@@ -60,13 +60,17 @@ type Caller struct {
 	callT time.Duration
 }
 
-// NewCaller 构造派发器。
+// NewCaller 构造派发器。reg 可为 nil（无宿主动作的部署）：此时一切动作
+// 按未知动作拒绝，不 panic。
 func NewCaller(reg *Registry, log *slog.Logger, callTimeout time.Duration) *Caller {
 	if callTimeout <= 0 {
 		callTimeout = 5 * time.Second // 文档：动作默认 5s
 	}
 	if log == nil {
 		log = slog.Default()
+	}
+	if reg == nil {
+		reg = New()
 	}
 	return &Caller{reg: reg, log: log, callT: callTimeout}
 }
@@ -75,7 +79,7 @@ func NewCaller(reg *Registry, log *slog.Logger, callTimeout time.Duration) *Call
 //
 // payload / 结果都是 JSON 字符串；超限、越权、未知动作、超时的错误文案写进
 // 返回的 error，插件侧拿到的就是这段前缀。
-func (c *Caller) Call(ctx context.Context, perms, requires []string, action string, payload json.RawMessage) (json.RawMessage, error) {
+func (c *Caller) Call(ctx context.Context, perms []string, action string, payload json.RawMessage) (json.RawMessage, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -88,10 +92,6 @@ func (c *Caller) Call(ctx context.Context, perms, requires []string, action stri
 	if !sandbox.AllowsCall(perms, action) {
 		c.log.Warn("插件动作越权", "action", action)
 		return nil, fmt.Errorf("forbidden action: %s", action)
-	}
-	if !contains(requires, action) {
-		c.log.Warn("插件动作未在 requires 声明", "action", action)
-		return nil, fmt.Errorf("forbidden action: %s (not in requires)", action)
 	}
 
 	tctx, cancel := context.WithTimeout(ctx, c.callT)
@@ -107,19 +107,10 @@ func (c *Caller) Call(ctx context.Context, perms, requires []string, action stri
 	return out, nil
 }
 
-// LookupHostAction 查宿主登记的动作（不经插件侧 requires 校验，供静态插件
+// LookupHostAction 查宿主登记的动作（不经插件侧权限校验，供静态插件
 // 直调宿主动作）。调用方自行做权限判定。
 func (c *Caller) LookupHostAction(name string) (ActionFunc, bool) {
 	return c.reg.Lookup(name)
-}
-
-func contains(list []string, v string) bool {
-	for _, s := range list {
-		if s == v {
-			return true
-		}
-	}
-	return false
 }
 
 // Runtime 与 Invoke 已下沉到 engine 包（engine.InitRuntime / Runtime.Invoke）：
@@ -127,16 +118,16 @@ func contains(list []string, v string) bool {
 // 「goja 类型不出 engine 包」的边界。本包只保留动作注册表与派发守门。
 
 // Bridge 实现了 engine.RuntimeOptions 的 Call 回调形态：把插件侧的
-// (action, payloadJSON) 字符串桥接回宿主的注册表，并带上权限与 requires。
+// (action, payloadJSON) 字符串桥接回宿主的注册表，并带上权限声明。
+// （原 requires 字段已并入 permissions：动作调用守门只看 permissions。）
 type Bridge struct {
 	Caller *Caller
 	Perms  []string
-	Reqs   []string
 }
 
 // Call 是 engine.RuntimeOptions.Call 的适配器：字符串进出。
 func (b *Bridge) Call(action, payloadJSON string) (string, error) {
-	out, err := b.Caller.Call(context.Background(), b.Perms, b.Reqs, action, json.RawMessage(payloadJSON))
+	out, err := b.Caller.Call(context.Background(), b.Perms, action, json.RawMessage(payloadJSON))
 	if err != nil {
 		return "", err
 	}

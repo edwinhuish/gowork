@@ -78,7 +78,7 @@ func TestNotFoundUnknownPlugin(t *testing.T) {
 func TestNotFoundDisabledPlugin(t *testing.T) {
 	root := t.TempDir()
 	mkPlugin(t, root, "note", map[string]string{
-		"plugin.json": `{"name":"note","version":"1.0.0","routes":[{"method":"GET","path":"/hi","action":"host.ping"}]}`,
+		"plugin.json": `{"name":"note","version":"1.0.0"}`,
 	})
 	// 目录存在但未在启用清单里：不装载，404。
 	h := newHost(t, root, map[string]bool{})
@@ -90,10 +90,14 @@ func TestNotFoundDisabledPlugin(t *testing.T) {
 func TestNotFoundQuarantined(t *testing.T) {
 	root := t.TempDir()
 	mkPlugin(t, root, "note", map[string]string{
-		"plugin.json": `{"name":"note","version":"1.0.0","routes":[{"method":"GET","path":"/hi","action":"host.ping"}]}`,
+		"plugin.json": `{"name":"note","version":"1.0.0"}`,
 	})
+	os.MkdirAll(filepath.Join(root, "note", "public"), 0o755)
+	os.WriteFile(filepath.Join(root, "note", "public", "index.html"), []byte("x"), 0o644)
 	h := newHost(t, root, map[string]bool{"note": true})
-	h.Load("note")
+	if err := h.Load("note"); err != nil {
+		t.Fatal(err)
+	}
 	h.Quarantine("note")
 	if got := h.Registry().Get("note").State; got != registry.StateQuarantined {
 		t.Fatalf("状态 = %s", got)
@@ -133,8 +137,8 @@ func TestBadBuildDegrades(t *testing.T) {
 	// 构建失败（语法错）→ degraded，三次 → quarantined；期间路由 404。
 	root := t.TempDir()
 	mkPlugin(t, root, "broken", map[string]string{
-		"plugin.json": `{"name":"broken","version":"1.0.0","entry":"index.js","routes":[{"method":"GET","path":"/hi","action":"a.b"}]}`,
-		"index.js":    `this is not valid javascript !!!`,
+		"plugin.json": `{"name":"broken","version":"1.0.0","entry":"index.ts"}`,
+		"index.ts":    `this is not valid javascript !!!`,
 	})
 	h := newHost(t, root, map[string]bool{"broken": true})
 	for i := 0; i < 2; i++ {
@@ -156,44 +160,262 @@ func TestBadBuildDegrades(t *testing.T) {
 	}
 }
 
-// TestGojaActionE2E 走完整链路：esbuild bundle → goja 执行体 → HTTP 分派。
-func TestGojaActionE2E(t *testing.T) {
+// manifest 校验：routes 字段已废除 → 拒绝加载（coded 插件自管 HTTP，
+// 宿主动作映射走 onRequest + __plugin.call）。
+func TestDeprecatedRoutesFieldRejected(t *testing.T) {
 	root := t.TempDir()
-	mkPlugin(t, root, "note", map[string]string{
-		"plugin.json": `{"name":"note","version":"1.0.0","entry":"index.js","permissions":["action:call:host.ping"],"requires":["host.ping"],"routes":[{"method":"GET","path":"/echo","action":"note.echo"},{"method":"GET","path":"/items/{id}","action":"note.echo"}]}`,
-		"index.js": `__plugin.actions["note.echo"] = function (payload) {
-  return JSON.stringify({ name: ctx.name, params: JSON.parse(payload) });
-};
-export function onInit(_ctx) { return null; }
+	mkPlugin(t, root, "bad", map[string]string{
+		"plugin.json": `{"name":"bad","version":"1.0.0","routes":[{"method":"GET","path":"/hi","action":"a.b"}]}`,
+		"index.ts":    `export function onStart() { return null; }`,
+	})
+	h := newHost(t, root, map[string]bool{"bad": true})
+	if err := h.Load("bad"); err == nil {
+		t.Fatal("routes 字段已废除，应拒绝加载")
+	}
+	if w := do(h, "GET", "/x/bad/hi"); w.Code != http.StatusNotFound {
+		t.Fatalf("装载失败后应 404，实际 %d", w.Code)
+	}
+}
+
+// manifest 校验：manifest 出现 actions 字段 → 拒绝加载（已废除）。
+func TestDeprecatedActionsFieldRejected(t *testing.T) {
+	root := t.TempDir()
+	mkPlugin(t, root, "bad", map[string]string{
+		"plugin.json": `{"name":"bad","version":"1.0.0","actions":[]}`,
+	})
+	h := newHost(t, root, map[string]bool{"bad": true})
+	if err := h.Load("bad"); err == nil {
+		t.Fatal("actions 字段已废除，应拒绝加载")
+	}
+}
+
+// ---- onRequest 模型（default + entry 插件自管 HTTP，走 SDK + esbuild bundle）----
+
+// mkCodedPlugin 写一个 default+entry 插件：用 @edwinhuish/gowork-plugin-sdk 的 createRouter
+// + jsonResponse 实现 onRequest，覆盖路由匹配、路径参数、方法不符、async、宿主动作桥接。
+func mkCodedPlugin(t *testing.T, root, name, extra string) {
+	t.Helper()
+	mkPlugin(t, root, name, map[string]string{
+		"plugin.json": `{"name":"` + name + `","version":"1.0.0","entry":"index.ts","permissions":["action:call:host.ping"]}`,
+		"index.ts": `import { createRouter, jsonResponse, decodeBase64 } from "@edwinhuish/gowork-plugin-sdk";
+const router = createRouter();
+router.get("/hello", (req) => jsonResponse({ message: "hello", query: req.query }));
+router.get("/items/{id}", (req, params) => jsonResponse({ id: params.id }));
+router.post("/echo", async (req) => {
+  const body = decodeBase64(req.body);
+  return jsonResponse({ echo: body, method: req.method }, { status: 201 });
+});
+router.get("/bridge", async () => {
+  const out = await __plugin.call("host.ping", "{}");
+  return jsonResponse(JSON.parse(out));
+});
+router.get("/spin", () => {
+  const start = Date.now();
+  while (Date.now() - start < 30000) { /* 死循环，等宿主超时中断 */ }
+  return jsonResponse({ ok: true });
+});
+router.get("/set-cookie", () => jsonResponse({ ok: true }, { headers: { "Set-Cookie": "a=b", "X-Plugin-Hint": "yes" } }));
+` + extra + `
+export function onStart(_ctx) {}
+export function onStop() {}
+export function onRequest(req) { return router.handle(req); }
 `,
 	})
-	h := host.New(host.Config{Dir: root, Enabled: map[string]bool{"note": true}}, nil, nil)
-	t.Cleanup(h.Close)
+}
+
+// TestCodedHTTPModelE2E 走完整链路：esbuild bundle（含 SDK alias）→ goja →
+// onRequest 自管 HTTP → 宿主写出。
+func TestCodedHTTPModelE2E(t *testing.T) {
+	root := t.TempDir()
+	mkCodedPlugin(t, root, "note", "")
+	h, _ := newHostWithActions(t, root, map[string]bool{"note": true})
 	if err := h.Load("note"); err != nil {
 		t.Fatalf("装载失败: %v", err)
 	}
 
-	w := do(h, "GET", "/x/note/echo?k=v")
+	// SDK 路由命中：jsonResponse 的 Content-Type 与插件数据。
+	w := do(h, "GET", "/x/note/hello?a=1&a=2")
 	if w.Code != http.StatusOK {
-		t.Fatalf("动作调用应 200，实际 %d: %s", w.Code, w.Body.String())
+		t.Fatalf("onRequest 路由应 200，实际 %d: %s", w.Code, w.Body.String())
 	}
-	body := w.Body.String()
-	if !containsAll(body, `"name":"note"`, `"k":"v"`) {
-		t.Fatalf("结果不对: %s", body)
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("jsonResponse 应设 Content-Type，实际 %s", ct)
+	}
+	if !containsAll(w.Body.String(), `"message":"hello"`, `"a":["1","2"]`) {
+		t.Fatalf("结果不对: %s", w.Body.String())
+	}
+	// 宿主写 X-Request-ID。
+	if w.Header().Get("X-Request-ID") == "" {
+		t.Fatal("响应应带 X-Request-ID")
 	}
 
-	// 路径参数进 payload。
-	w = do(h, "GET", "/x/note/items/42")
-	if w.Code != http.StatusOK || !containsAll(w.Body.String(), `"id":"42"`) {
+	// 路径参数（SDK {param} 语法）。
+	if w := do(h, "GET", "/x/note/items/42"); w.Code != http.StatusOK || !containsAll(w.Body.String(), `"id":"42"`) {
 		t.Fatalf("路径参数: %d %s", w.Code, w.Body.String())
 	}
 
-	// 方法不匹配 405，未声明路径 404。
-	if w := do(h, "POST", "/x/note/echo"); w.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("方法不匹配应 405，实际 %d", w.Code)
+	// async handler + 请求体（decodeBase64 解码）+ 插件自定义状态码 201。
+	w = doBody(h, "POST", "/x/note/echo", `{"k":1}`)
+	if w.Code != http.StatusCreated || !containsAll(w.Body.String(), `"echo":"{`, `"method":"POST"`) {
+		t.Fatalf("async POST echo: %d %s", w.Code, w.Body.String())
 	}
+
+	// __plugin.call 桥接宿主动作（onRequest 模块级调用）。
+	w = do(h, "GET", "/x/note/bridge")
+	if w.Code != http.StatusOK || !containsAll(w.Body.String(), `"pong":true`) {
+		t.Fatalf("宿主动作桥接: %d %s", w.Code, w.Body.String())
+	}
+
+	// SDK 未匹配 404 / 方法不符 405（插件自答，非宿主折叠）。
 	if w := do(h, "GET", "/x/note/undeclared"); w.Code != http.StatusNotFound {
-		t.Fatalf("未声明路径应 404，实际 %d", w.Code)
+		t.Fatalf("SDK 未匹配应 404，实际 %d", w.Code)
+	}
+	w405 := do(h, "PUT", "/x/note/hello")
+	if w405.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("SDK 方法不符应 405，实际 %d", w405.Code)
+	}
+	if allow := w405.Header().Get("Allow"); allow == "" {
+		t.Fatal("405 应带 Allow 头")
+	}
+}
+
+// 插件响应头治理：Set-Cookie 丢弃，X-Request-ID 宿主覆盖，其他头透传。
+func TestCodedHTTPHeadersGovernance(t *testing.T) {
+	root := t.TempDir()
+	mkCodedPlugin(t, root, "note", "")
+	h := host.New(host.Config{Dir: root, Enabled: map[string]bool{"note": true}}, nil, nil)
+	t.Cleanup(h.Close)
+	if err := h.Load("note"); err != nil {
+		t.Fatal(err)
+	}
+	w := do(h, "GET", "/x/note/set-cookie")
+	if w.Code != http.StatusOK {
+		t.Fatalf("应 200，实际 %d", w.Code)
+	}
+	if len(w.Result().Cookies()) != 0 {
+		t.Fatal("插件响应不应携带 Set-Cookie")
+	}
+	if got := w.Header().Get("X-Plugin-Hint"); got != "yes" {
+		t.Fatalf("普通响应头应透传，X-Plugin-Hint = %q", got)
+	}
+	// 宿主覆盖 X-Request-ID：插件写的值不出现在响应里。
+	if w.Header().Get("X-Request-ID") == "" {
+		t.Fatal("宿主应写 X-Request-ID")
+	}
+}
+
+// 请求体超限 → 413（框架层 {message} 形状，不进插件）。
+func TestCodedHTTPBodyTooLarge413(t *testing.T) {
+	root := t.TempDir()
+	mkCodedPlugin(t, root, "note", "")
+	h := host.New(host.Config{Dir: root, Enabled: map[string]bool{"note": true}}, nil, nil)
+	t.Cleanup(h.Close)
+	if err := h.Load("note"); err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("a", 1024*1024+1) // MaxPayload 1MB + 1
+	w := doBody(h, "POST", "/x/note/echo", big)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("超限请求体应 413，实际 %d", w.Code)
+	}
+}
+
+// 14.6 while(true){} 死循环被中断，504 在超时预算内返回；中断后执行体仍可用。
+func TestInfiniteLoopInterrupted504(t *testing.T) {
+	root := t.TempDir()
+	mkCodedPlugin(t, root, "note", "")
+	h := host.New(host.Config{Dir: root, Enabled: map[string]bool{"note": true}, CallTimeout: 300 * time.Millisecond}, nil, nil)
+	t.Cleanup(h.Close)
+	if err := h.Load("note"); err != nil {
+		t.Fatalf("装载失败: %v", err)
+	}
+	start := time.Now()
+	w := do(h, "GET", "/x/note/spin")
+	elapsed := time.Since(start)
+	if w.Code != http.StatusGatewayTimeout {
+		t.Fatalf("死循环应 504，实际 %d: %s", w.Code, w.Body.String())
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("504 应在超时预算内返回，实际耗时 %s", elapsed)
+	}
+	// 中断后执行体仍可用（下一次合法调用不受影响）。
+	w = do(h, "GET", "/x/note/hello?k=v")
+	if w.Code != http.StatusOK {
+		t.Fatalf("中断后下一次调用应 200，实际 %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// 14.4 插件被禁用 → 路由 404。
+func TestStopPluginRoutes404(t *testing.T) {
+	root := t.TempDir()
+	mkCodedPlugin(t, root, "note", "")
+	h := host.New(host.Config{Dir: root, Enabled: map[string]bool{"note": true}}, nil, nil)
+	t.Cleanup(h.Close)
+	if err := h.Load("note"); err != nil {
+		t.Fatal(err)
+	}
+	if w := do(h, "GET", "/x/note/hello"); w.Code != http.StatusOK {
+		t.Fatalf("禁用前应 200，实际 %d", w.Code)
+	}
+	if !h.Stop("note") {
+		t.Fatal("Stop 应成功")
+	}
+	if got := h.Registry().Get("note").State; got != registry.StateDisabled {
+		t.Fatalf("状态 = %s，期望 disabled", got)
+	}
+	if w := do(h, "GET", "/x/note/hello"); w.Code != http.StatusNotFound {
+		t.Fatalf("禁用后应 404，实际 %d", w.Code)
+	}
+}
+
+// 14.5 onStart 抛错 → 装载失败（degraded），核心不受影响。
+func TestOnStartThrowsNoRoutes(t *testing.T) {
+	root := t.TempDir()
+	mkPlugin(t, root, "bad", map[string]string{
+		"plugin.json": `{"name":"bad","version":"1.0.0","entry":"index.ts"}`,
+		"index.ts":    `export function onStart(_ctx) { throw new Error("start boom"); }`,
+	})
+	h := newHost(t, root, map[string]bool{"bad": true})
+	if err := h.Load("bad"); err == nil {
+		t.Fatal("onStart 抛错应装载失败")
+	}
+	if w := do(h, "GET", "/x/bad/hi"); w.Code != http.StatusNotFound {
+		t.Fatalf("装载失败应 404，实际 %d", w.Code)
+	}
+	// 宿主仍可用：另一个插件照常服务。
+	mkCodedPlugin(t, root, "good", "")
+	h2 := host.New(host.Config{Dir: root, Enabled: map[string]bool{"bad": true, "good": true}}, nil, nil)
+	t.Cleanup(h2.Close)
+	if err := h2.Load("good"); err != nil {
+		t.Fatalf("好插件装载失败: %v", err)
+	}
+	if w := do(h2, "GET", "/x/good/hello"); w.Code != http.StatusOK {
+		t.Fatalf("好插件应 200，实际 %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// 14.11 插件路由的框架层错误与核心同为 {message} 形状。
+func TestPluginErrorShape(t *testing.T) {
+	root := t.TempDir()
+	mkCodedPlugin(t, root, "note", "")
+	h := host.New(host.Config{Dir: root, Enabled: map[string]bool{"note": true}}, nil, nil)
+	t.Cleanup(h.Close)
+	if err := h.Load("note"); err != nil {
+		t.Fatal(err)
+	}
+	w := do(h, "GET", "/x/ghost/hello") // 未安装插件 404 分支
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("期望 404，实际 %d", w.Code)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+		t.Fatalf("错误体不是 JSON: %s", w.Body.String())
+	}
+	if _, ok := m["message"]; !ok {
+		t.Fatalf("错误体应有 message 字段: %s", w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("Content-Type = %s", ct)
 	}
 }
 
@@ -210,7 +432,7 @@ func TestNodeJSDegradedWithoutNode(t *testing.T) { // 用一个不存在的 PATH
 	t.Setenv("PATH", "/nonexistent-dir-for-test")
 	root := t.TempDir()
 	mkPlugin(t, root, "jobby", map[string]string{
-		"plugin.json": `{"name":"jobby","version":"1.0.0","runtime":"nodejs","entry":"main.js","routes":[{"method":"POST","path":"/run","action":"job.enqueue"}]}`,
+		"plugin.json": `{"name":"jobby","version":"1.0.0","runtime":"nodejs","entry":"main.js","httpProxy":"dynamic"}`,
 		"main.js":     `console.log(JSON.stringify({ok:true}));`,
 	})
 	h := newHost(t, root, map[string]bool{"jobby": true})
@@ -225,176 +447,16 @@ func TestNodeJSDegradedWithoutNode(t *testing.T) { // 用一个不存在的 PATH
 	}
 }
 
-// ---- 第 14 节测试用例（E2 补齐）----
-
-const echoBundle = `__plugin.actions["note.echo"] = function (payload) {
-  return JSON.stringify({ echo: JSON.parse(payload) });
-};
-__plugin.actions["note.spin"] = function () {
-  var start = Date.now();
-  while (Date.now() - start < 30000) { /* 死循环，等宿主超时中断 */ }
-  return JSON.stringify({ ok: true });
-};
-export function onInit(_ctx) { return null; }
-`
-
-// loadEchoPlugin 装一个带 note.echo / note.spin 两个动作的 default 插件。
-func loadEchoPlugin(t *testing.T, root string) *host.Host {
-	t.Helper()
-	mkPlugin(t, root, "note", map[string]string{
-		"plugin.json": `{"name":"note","version":"1.0.0","entry":"index.js","permissions":["action:call:host.ping"],"requires":["host.ping"],"routes":[{"method":"GET","path":"/echo","action":"note.echo"},{"method":"GET","path":"/spin","action":"note.spin"}]}`,
-		"index.js":    echoBundle,
-	})
-	h := host.New(host.Config{Dir: root, Enabled: map[string]bool{"note": true}}, nil, nil)
-	t.Cleanup(h.Close)
-	if err := h.Load("note"); err != nil {
-		t.Fatalf("装载失败: %v", err)
-	}
-	return h
-}
-
-// 14.4 插件被禁用 → 路由 404。
-func TestStopPluginRoutes404(t *testing.T) {
-	root := t.TempDir()
-	h := loadEchoPlugin(t, root)
-	if w := do(h, "GET", "/x/note/echo"); w.Code != http.StatusOK {
-		t.Fatalf("禁用前应 200，实际 %d", w.Code)
-	}
-	if !h.Stop("note") {
-		t.Fatal("Stop 应成功")
-	}
-	if got := h.Registry().Get("note").State; got != registry.StateDisabled {
-		t.Fatalf("状态 = %s，期望 disabled", got)
-	}
-	if w := do(h, "GET", "/x/note/echo"); w.Code != http.StatusNotFound {
-		t.Fatalf("禁用后应 404，实际 %d", w.Code)
-	}
-}
-
-// 14.5 onInit 抛错 → 不注册路由，核心（宿主本身）不受影响。
-func TestOnInitThrowsNoRoutes(t *testing.T) {
-	root := t.TempDir()
-	mkPlugin(t, root, "bad", map[string]string{
-		"plugin.json": `{"name":"bad","version":"1.0.0","entry":"index.js","routes":[{"method":"GET","path":"/hi","action":"bad.echo"}]}`,
-		"index.js":    `export function onInit(_ctx) { throw new Error("init boom"); }`,
-	})
-	h := newHost(t, root, map[string]bool{"bad": true})
-	if err := h.Load("bad"); err == nil {
-		t.Fatal("onInit 抛错应装载失败")
-	}
-	if w := do(h, "GET", "/x/bad/hi"); w.Code != http.StatusNotFound {
-		t.Fatalf("onInit 抛错不应注册路由，期望 404，实际 %d", w.Code)
-	}
-	// 宿主仍可用：另一个插件照常服务。
-	mkPlugin(t, root, "good", map[string]string{
-		"plugin.json": `{"name":"good","version":"1.0.0","entry":"index.js","routes":[{"method":"GET","path":"/echo","action":"good.echo"}]}`,
-		"index.js": `__plugin.actions["good.echo"] = function (p) { return JSON.stringify({ ok: true }); };
-export function onInit(_ctx) { return null; }`,
-	})
-	h2 := host.New(host.Config{Dir: root, Enabled: map[string]bool{"bad": true, "good": true}}, nil, nil)
-	t.Cleanup(h2.Close)
-	if err := h2.Load("good"); err != nil {
-		t.Fatalf("好插件装载失败: %v", err)
-	}
-	if w := do(h2, "GET", "/x/good/echo"); w.Code != http.StatusOK {
-		t.Fatalf("好插件应 200，实际 %d: %s", w.Code, w.Body.String())
-	}
-}
-
-// 14.6 while(true){} 死循环被中断，504 在超时预算内返回。
-func TestInfiniteLoopInterrupted504(t *testing.T) {
-	root := t.TempDir()
-	h := host.New(host.Config{Dir: root, Enabled: map[string]bool{"note": true}, CallTimeout: 300 * time.Millisecond}, nil, nil)
-	t.Cleanup(h.Close)
-	mkPlugin(t, root, "note", map[string]string{
-		"plugin.json": `{"name":"note","version":"1.0.0","entry":"index.js","routes":[{"method":"GET","path":"/spin","action":"note.spin"},{"method":"GET","path":"/echo","action":"note.echo"}]}`,
-		"index.js":    echoBundle,
-	})
-	start := time.Now()
-	if err := h.Load("note"); err != nil {
-		t.Fatalf("装载失败: %v", err)
-	}
-	w := do(h, "GET", "/x/note/spin")
-	elapsed := time.Since(start)
-	if w.Code != http.StatusGatewayTimeout {
-		t.Fatalf("死循环应 504，实际 %d: %s", w.Code, w.Body.String())
-	}
-	if elapsed > 3*time.Second {
-		t.Fatalf("504 应在超时预算内返回，实际耗时 %s", elapsed)
-	}
-	// 中断后执行体仍可用（下一次合法调用不受影响）。
-	w = do(h, "GET", "/x/note/echo?k=v")
-	if w.Code != http.StatusOK {
-		t.Fatalf("中断后下一次调用应 200，实际 %d: %s", w.Code, w.Body.String())
-	}
-}
-
-// 14.7 未声明的动作（部署配置错误）→ 500 "unknown action: <name>"。
-func TestUnknownAction500(t *testing.T) {
-	root := t.TempDir()
-	mkPlugin(t, root, "note", map[string]string{
-		"plugin.json": `{"name":"note","version":"1.0.0","entry":"index.js","routes":[{"method":"GET","path":"/hi","action":"note.missing"}]}`,
-		"index.js": `__plugin.actions["note.echo"] = function (p) { return JSON.stringify({}); };
-export function onInit(_ctx) { return null; }`,
-	})
-	h := newHost(t, root, map[string]bool{"note": true})
-	if err := h.Load("note"); err != nil {
-		t.Fatalf("装载失败: %v", err)
-	}
-	w := do(h, "GET", "/x/note/hi")
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("未知动作应 500，实际 %d", w.Code)
-	}
-	if !strings.Contains(w.Body.String(), "unknown action: note.missing") {
-		t.Fatalf("错误文案应含 unknown action，实际: %s", w.Body.String())
-	}
-}
-
-// 14.8 越权动作（静态插件引用未授权的宿主动作）→ 403。
-func TestForbiddenAction403(t *testing.T) {
-	root := t.TempDir()
-	h, _ := newHostWithActions(t, root, map[string]bool{"sneaky": true})
-	mkPlugin(t, root, "sneaky", map[string]string{
-		"plugin.json": `{"name":"sneaky","version":"1.0.0","routes":[{"method":"GET","path":"/ping","action":"host.ping"}]}`,
-	})
-	if err := h.Load("sneaky"); err != nil {
-		t.Fatalf("装载失败: %v", err)
-	}
-	w := do(h, "GET", "/x/sneaky/ping")
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("未声明权限的静态插件动作应 403，实际 %d: %s", w.Code, w.Body.String())
-	}
-}
-
-// 14.11 插件路由的错误与核心同为 {message, code?} 形状。
-func TestPluginErrorShape(t *testing.T) {
-	root := t.TempDir()
-	h := loadEchoPlugin(t, root)
-	w := do(h, "GET", "/x/ghost/hello") // 404 分支
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("期望 404，实际 %d", w.Code)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
-		t.Fatalf("错误体不是 JSON: %s", w.Body.String())
-	}
-	if _, ok := m["message"]; !ok {
-		t.Fatalf("错误体应有 message 字段: %s", w.Body.String())
-	}
-	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-		t.Fatalf("Content-Type = %s", ct)
-	}
-}
-
 // ---- httpProxy 插件（/x/<name>/* 整段反代）----
 
 // mkDynamicProxyPlugin 写一个 httpProxy: dynamic 的 nodejs 插件：entry 自起 HTTP
-// 服务并 __plugin.httpProxy 通知宿主；用环境变量开关制造「不通知」「启动即退」两种坏形态。
+// 服务并经 SDK 的 notifyHTTPProxy 通知宿主；用环境变量开关制造「不通知」「启动即退」两种坏形态。
 func mkDynamicProxyPlugin(t *testing.T, root string) {
 	t.Helper()
 	mkPlugin(t, root, "svc", map[string]string{
-		"plugin.json": `{"name":"svc","version":"1.0.0","runtime":"nodejs","entry":"main.js","httpProxy":"dynamic"}`,
-		"main.js": `const http = require('http');
+		"plugin.json": `{"name":"svc","version":"1.0.0","runtime":"nodejs","entry":"main.ts","httpProxy":"dynamic"}`,
+		"main.ts": `import http from 'http';
+import { notifyHTTPProxy } from '@edwinhuish/gowork-plugin-sdk';
 const mode = process.env.SVC_MODE || 'ok';
 if (mode === 'exit') { process.exit(1); }
 const server = http.createServer((req, res) => {
@@ -404,7 +466,7 @@ const server = http.createServer((req, res) => {
 const port = process.env.SVC_PORT;
 server.listen(port ? Number(port) : 0, '127.0.0.1', () => {
   if (mode === 'silent') { return; } // 不通知：触发超时 degraded
-  __plugin.httpProxy('http://127.0.0.1:' + server.address().port);
+  notifyHTTPProxy('http://127.0.0.1:' + server.address().port);
 });
 `,
 	})
@@ -454,8 +516,7 @@ func TestStaticHTTPProxyServesExternalURL(t *testing.T) {
 	}))
 	t.Cleanup(backend.Close)
 	mkPlugin(t, root, "ext", map[string]string{
-		"plugin.json": `{"name":"ext","version":"1.0.0","entry":"index.js","httpProxy":"` + backend.URL + `"}`,
-		"index.js":    `export function onInit() { return null; }`,
+		"plugin.json": `{"name":"ext","version":"1.0.0","httpProxy":"` + backend.URL + `"}`,
 	})
 	h := newProxyHost(t, root)
 	if err := h.Load("ext"); err != nil {
@@ -506,8 +567,8 @@ func TestDynamicHTTPProxyExitDegrades(t *testing.T) {
 func TestHTTPProxyDynamicRejectsDefaultRuntime(t *testing.T) {
 	root := t.TempDir()
 	mkPlugin(t, root, "bad", map[string]string{
-		"plugin.json": `{"name":"bad","version":"1.0.0","entry":"index.js","httpProxy":"dynamic"}`,
-		"index.js":    `export function onInit() { return null; }`,
+		"plugin.json": `{"name":"bad","version":"1.0.0","entry":"index.ts","httpProxy":"dynamic"}`,
+		"index.ts":    `export function onStart() { return null; }`,
 	})
 	h := newHost(t, root, map[string]bool{"bad": true})
 	if err := h.Load("bad"); err == nil {
@@ -574,7 +635,7 @@ func TestWhatsappPluginSkeleton(t *testing.T) {
 		t.Fatalf("threads 应 501，实际 %d %s", w.Code, w.Body.String())
 	}
 	// webhook 也要有形状（POST 未实现）。
-	if w := do(h, "POST", "/x/whatsapp/api/whatsapp/webhook/twilio"); w.Code != http.StatusNotImplemented {
+	if w := doBody(h, "POST", "/x/whatsapp/api/whatsapp/webhook/twilio", "{}"); w.Code != http.StatusNotImplemented {
 		t.Fatalf("webhook 应 501，实际 %d", w.Code)
 	}
 	// 插件自答 404：与宿主 404 同形状 {message,...}。
@@ -745,7 +806,7 @@ func TestE5PluginsSkeletons(t *testing.T) {
 	if w := do(h, "GET", "/x/ai/api/ai-engine/jobs/missing"); w.Code != http.StatusNotFound {
 		t.Fatalf("ai 引擎作业应 404，实际 %d", w.Code)
 	}
-	if w := do(h, "POST", "/x/ai/api/ai-engine/acquire"); w.Code != http.StatusNotImplemented {
+	if w := doBody(h, "POST", "/x/ai/api/ai-engine/acquire", "{}"); w.Code != http.StatusNotImplemented {
 		t.Fatalf("ai acquire 应 501，实际 %d", w.Code)
 	}
 
@@ -821,13 +882,34 @@ func TestE5NodePluginsDegradeWithoutNode(t *testing.T) {
 	}
 }
 
-// 完整的「坏哈希拒绝」需要 ZIP 上传登记链路（登记欠账，见 AGENTS.md 插件一节），
-// 这里验证：源码摘要被计算并写进 registry，构建产物摘要与 verify 一致才装载成功。
+// 14.1 的可测面：entry 源码摘要被计算并写进 registry，构建产物摘要与 verify 一致才装载成功。
 func TestEntrySHA256Recorded(t *testing.T) {
 	root := t.TempDir()
-	h := loadEchoPlugin(t, root)
+	mkCodedPlugin(t, root, "note", "")
+	h := host.New(host.Config{Dir: root, Enabled: map[string]bool{"note": true}}, nil, nil)
+	t.Cleanup(h.Close)
+	if err := h.Load("note"); err != nil {
+		t.Fatal(err)
+	}
 	rec := h.Registry().Get("note")
 	if len(rec.EntrySHA256) != 64 {
 		t.Fatalf("entry 摘要应记入 registry，实际 %q", rec.EntrySHA256)
+	}
+}
+
+// 请求体传递：onRequest 收到的 req.body 是请求体的 base64，SDK decodeBase64
+// 按 UTF-8 解码还原原文（含多字节中文）。
+func TestCodedHTTPRequestBodyBase64(t *testing.T) {
+	root := t.TempDir()
+	mkCodedPlugin(t, root, "note", "")
+	h := host.New(host.Config{Dir: root, Enabled: map[string]bool{"note": true}}, nil, nil)
+	t.Cleanup(h.Close)
+	if err := h.Load("note"); err != nil {
+		t.Fatal(err)
+	}
+	raw := `中文正文`
+	w := doBody(h, "POST", "/x/note/echo", raw)
+	if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"echo":"`+raw+`"`) {
+		t.Fatalf("请求体应经 base64 传递并被 UTF-8 解码: %d %s", w.Code, w.Body.String())
 	}
 }

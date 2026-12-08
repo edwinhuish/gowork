@@ -60,7 +60,7 @@ projects() {
 # 会让人以为这个端被跳过了，实际是它坏了。
 project_tasks() {
   local out
-  if ! out="$(task -d "$APPS/$1" --list-all 2>&1)"; then
+  if ! out="$(task -d "$APPS/$1" --list-all 2>&1 | sed -e 's/\x1b\[[0-9;]*m//g')"; then
     printf '✗ 读取 apps/%s 的任务列表失败：\n%s\n' "$1" "$out" >&2
     return 1
   fi

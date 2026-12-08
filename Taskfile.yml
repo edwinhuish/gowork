@@ -62,15 +62,30 @@ tasks:
     env:
       TASK_ARGS: '{{.CLI_ARGS}}'
     cmds:
+      # SDK 副本同步先于 Go 依赖：server 的 go:embed 用的是 internal/plugin/sdk/sdk.ts。
+      - node scripts/sync-sdk.mjs
       - 'scripts/task-entry.sh install'
 
   build:
+    # 内置插件第一段构建（packages/builtin-plugins → apps/server/plugins/）挂在
+    # 子项目构建前面：产物副本随包提交，server 装载期还会做第二段 bundle。
+    deps: [plugins:build]
     desc: 构建所有子项目的产物
     silent: true
     env:
       TASK_ARGS: '{{.CLI_ARGS}}'
     cmds:
       - 'scripts/task-entry.sh build'
+
+  plugins:build:
+    desc: 构建内置插件第一段产物（可接插件名列表；缺省全部，task plugins:build -- ai）
+    env:
+      TASK_ARGS: '{{.CLI_ARGS}}'
+    cmds:
+      - |
+        set -euf
+        eval "set -- ${TASK_ARGS:-}"
+        node scripts/build-plugin.mjs "$@"
 
   clean:
     desc: 清理所有子项目的构建产物

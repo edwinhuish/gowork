@@ -1,9 +1,13 @@
-// Package builder 用 esbuild 把 default 插件的 entry bundle 成单文件 IIFE。
+// Package builder 用 esbuild 预构建插件源码：default 插件 bundle 成 IIFE 给
+// 内嵌引擎（goja），nodejs 插件 bundle 成 CJS 给 node 子进程。产物统一由宿主
+// 写入 runtime/plugins/<plugin>/（装载期构建，.dist 语义），插件源码目录保持
+// 纯源码（ES + TS），不落任何 node_modules shim。
 //
-// 构建目标定在最低公共子集（plugins.md 8.1 节）：bundle: true、format=iife、
-// globalName=__plugin、target=es2020；入口导出 onInit(ctx)。磁盘只缓存 bundle 源码
-// （key = sha256），编译产物只在进程内缓存。
-// 插件源码出现 node:* 或 require( 在构建期即报错，不留到运行期。
+// 构建目标定在最低公共子集（plugins.md 8.1 节）：target=es2020；default 形态
+// bundle: true、format=iife、globalName=__plugin_exports；nodejs 形态
+// format=cjs、platform=node。入口导出 onStart / onRequest / onStop（default）
+// 或自起 HTTP 服务后经 SDK 的 notifyHTTPProxy(url) 通知宿主（nodejs dynamic）。
+// default 插件源码出现 node:* 或 require( 在构建期即报错，不留到运行期。
 package builder
 
 import (
@@ -15,49 +19,32 @@ import (
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
+
+	"example.com/app/internal/plugin/sdk"
 )
 
 // Result 是一次构建的产物。
 type Result struct {
-	// Bundle 是 IIFE 源码。
+	// Bundle 是构建产物源码（default 为 IIFE，nodejs 为 CJS）。
 	Bundle []byte
 	// EntrySHA256 是 entry 原始源码的摘要；ZipSHA256 由调用方算。
 	EntrySHA256 string
 }
 
-// Build 在插件根目录内 bundle entry，返回 IIFE 与 entry 摘要。
-//
-// IIFE 的 globalName 是 __plugin_exports 而不是 __plugin：宿主在 bundle 执行前
-// 注入 __plugin = { actions: {} } 作为动作注册表，插件顶层往 __plugin.actions
-// 上登记动作；如果 IIFE 也叫 __plugin，`var __plugin = ...` 会在执行后覆盖
-// 注册表、丢掉全部登记。entry 的导出仍可用（挂在 __plugin_exports 上），
-// onInit 导出由宿主从那里找。
-//
-// 插件源码出现 node:* 或 require( 在构建期即报错，不留到运行期。
-func Build(root, entry string) (*Result, error) {
+// build 是两种形态共用的 esbuild 构建：读 entry 源码、算摘要、按 opts bundle。
+func build(root, entry string, opts api.BuildOptions) (*Result, error) {
 	entryPath := filepath.Join(root, filepath.FromSlash(entry))
 	src, err := os.ReadFile(entryPath)
 	if err != nil {
 		return nil, fmt.Errorf("读取 entry %s: %w", entry, err)
 	}
 	sum := sha256.Sum256(src)
-	res := api.Build(api.BuildOptions{
-		EntryPoints: []string{entryPath},
-		Outdir:      filepath.Join(root, ".build"),
-		// 最低公共子集：换引擎（quickjs 等）也能跑这份产物。
-		Target:     api.ES2020,
-		Format:     api.FormatIIFE,
-		GlobalName: "__plugin_exports",
-		Bundle:     true,
-		Sourcemap:  api.SourceMapNone,
-		// 插件进程内没有 Node：node:* 与 require 在构建期报错，不留到运行期。
-		Platform: api.PlatformBrowser,
-		// entry 是源码（可带 import），由 esbuild 在包内解析相对路径。
-		AbsWorkingDir: root,
-		Write:         false,
-		LogLevel:      api.LogLevelSilent,
-		External:      nil,
-	})
+	opts.EntryPoints = []string{entryPath}
+	opts.AbsWorkingDir = root
+	opts.Write = false
+	opts.LogLevel = api.LogLevelSilent
+	opts.Plugins = []api.Plugin{sdk.BuildPlugin()}
+	res := api.Build(opts)
 	if len(res.Errors) > 0 {
 		msgs := make([]string, 0, len(res.Errors))
 		for _, e := range res.Errors {
@@ -65,13 +52,46 @@ func Build(root, entry string) (*Result, error) {
 		}
 		return nil, fmt.Errorf("构建插件 %s 失败: %s", entry, strings.Join(msgs, "; "))
 	}
-	for _, w := range res.Warnings {
-		_ = w
-	}
 	if len(res.OutputFiles) == 0 {
 		return nil, fmt.Errorf("构建插件 %s 没有产物", entry)
 	}
 	return &Result{Bundle: res.OutputFiles[0].Contents, EntrySHA256: hex.EncodeToString(sum[:])}, nil
+}
+
+// Build 在插件根目录内 bundle entry，返回 IIFE 与 entry 摘要（runtime: default）。
+//
+// IIFE 的 globalName 是 __plugin_exports 而不是 __plugin：宿主在 bundle 执行前
+// 注入 __plugin = { call }（宿主动作调用入口）；如果 IIFE 也叫 __plugin，
+// `var __plugin = ...` 会在执行后覆盖宿主注入。entry 的导出挂在 __plugin_exports
+// 上，onStart / onRequest / onStop 导出由宿主从那里找（也兼容顶层登记与全局函数）。
+//
+// 平台取 browser：插件进程内没有 Node，node:* 与 require 在构建期报错，
+// 不留到运行期。
+func Build(root, entry string) (*Result, error) {
+	return build(root, entry, api.BuildOptions{
+		Outdir:     filepath.Join(root, ".build"),
+		Target:     api.ES2020,
+		Format:     api.FormatIIFE,
+		GlobalName: "__plugin_exports",
+		Bundle:     true,
+		Sourcemap:  api.SourceMapNone,
+		Platform:   api.PlatformBrowser,
+	})
+}
+
+// BuildNodeBundle 在插件根目录内 bundle entry，返回 CJS 产物与 entry 摘要
+// （runtime: nodejs）。平台取 node，产物由宿主写入 runtime/plugins/<plugin>/
+// 后作为 node 子进程的入口执行——插件包内不需要 node_modules，SDK 由
+// esbuild 插件在构建期解析。
+func BuildNodeBundle(root, entry string) (*Result, error) {
+	return build(root, entry, api.BuildOptions{
+		Outdir:    filepath.Join(root, ".build"),
+		Target:    api.ES2020,
+		Format:    api.FormatCommonJS,
+		Bundle:    true,
+		Sourcemap: api.SourceMapNone,
+		Platform:  api.PlatformNode,
+	})
 }
 
 // SHA256 计算 ZIP（或任意字节）的摘要。

@@ -1,6 +1,6 @@
 # CI：把「本地怎么装、CI 就怎么装」固定下来。
 #
-# 关键点：前端安装只认 pnpm-lock.yaml（--frozen-lockfile），
+# 关键点：JS 依赖安装只认仓库根 pnpm-lock.yaml（--frozen-lockfile），
 # 锁文件和 package.json 对不上时 CI 直接红，而不是悄悄解析出新版本。
 # 锁文件在仓库里；改依赖要连它一起提交，只改 package.json 会让安装步骤直接失败。
 
@@ -58,13 +58,10 @@ jobs:
 
   web:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/web
     steps:
       - uses: actions/checkout@v7
 
-      # pnpm 版本从 package.json 的 packageManager 读，
+      # pnpm 版本从根 package.json 的 packageManager 读，
       # 不在这里写死版本号，避免和本地 / corepack 各说一套。
       #
       # 缓存不在这里开：setup-node v5 起会按 packageManager 字段自动接管缓存，
@@ -72,22 +69,25 @@ jobs:
       # 下面的 setup-node（cache: pnpm），这里只负责装 pnpm 本身。
       - uses: pnpm/action-setup@v6
         with:
-          package_json_file: apps/web/package.json
+          package_json_file: package.json
 
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'pnpm'
-          cache-dependency-path: apps/web/pnpm-lock.yaml
+          cache-dependency-path: pnpm-lock.yaml
 
-      - name: 安装依赖（严格按锁文件）
+      - name: 安装依赖（严格按锁文件，workspace 全量）
         run: pnpm install --frozen-lockfile
 
+      - name: 内置插件第一段构建
+        run: node scripts/build-plugin.mjs
+
       - name: 类型检查
-        run: pnpm run typecheck
+        run: pnpm --filter gowork-web run typecheck
 
       - name: 构建
-        run: pnpm run build
+        run: pnpm --filter gowork-web run build
 
   # 文档自检。这三条在本地靠人手跑，漏一次就是「文档与代码各说一套」，
   # 而且没有任何编译错误会提醒——所以放进 CI。

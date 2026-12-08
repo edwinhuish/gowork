@@ -214,6 +214,16 @@ func TestConfigTemplatesLoad(t *testing.T) {
 				}
 				t.Fatalf("读取模板: %v", err)
 			}
+			// 本机的 configs/.env 会覆盖模板（开发用 mysql 就靠它）；
+			// 这里校验的是模板本身，先把可能生效的覆盖变量清成空
+			// （空串按未设置处理，applyEnv 会跳过）。
+			for _, name := range []string{
+				"DATABASE_DRIVER", "DATABASE_HOST", "DATABASE_PORT", "DATABASE_NAME",
+				"DATABASE_USER", "DATABASE_PASSWORD", "DATABASE_DSN", "JWT_SECRET",
+				"CACHE_DRIVER", "CACHE_PREFIX", "APP_ENV",
+			} {
+				t.Setenv(name, "")
+			}
 			cfg, err := Load(path)
 			if err != nil {
 				t.Fatalf("模板未通过校验: %v", err)
@@ -228,6 +238,8 @@ func TestConfigTemplatesLoad(t *testing.T) {
 
 // writeConfig 把内容写进临时目录，返回路径。
 // 用 t.TempDir() 而不是手写清理：测试结束自动删除，失败时也不会留垃圾。
+// 临时目录里没有 .env：Load 锚定配置文件所在目录找 .env，环境变量只来自
+// 测试自己 Setenv 的值，不受开发机 .env（apps/server/configs/.env）影响。
 func writeConfig(t *testing.T, content string) string {
 	t.Helper()
 

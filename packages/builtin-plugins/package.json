@@ -1,0 +1,8 @@
+{
+  "name": "@edwinhuish/builtin-plugins",
+  "private": true,
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@edwinhuish/gowork-plugin-sdk": "workspace:*"
+  }
+}

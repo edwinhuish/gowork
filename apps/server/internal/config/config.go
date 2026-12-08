@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
@@ -239,8 +240,13 @@ type Log struct {
 //
 // 顺序是 godotenv 先把 .env 灌进进程环境，再由 viper 读配置文件、最后应用环境变量：
 // .env 里的值会覆盖配置文件，而进程里已有的环境变量（容器编排注入的）又高于 .env。
+//
+// .env 的查找锚定配置文件所在目录，而不是进程工作目录：工作目录随调用方漂移
+// （go run 从端根起、task 从 workspace 根起、容器里另有编排），相对读会碰上
+// 「谁的目录里有 .env 就读谁的」这种环境泄漏——task 下跑测试曾因此把仓库根的
+// 本地 .env 读进了默认值断言。
 func Load(path string) (*Config, error) {
-	if err := loadDotEnv(".env"); err != nil {
+	if err := loadDotEnv(filepath.Join(filepath.Dir(path), ".env")); err != nil {
 		return nil, err
 	}
 

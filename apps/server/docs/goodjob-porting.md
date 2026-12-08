@@ -32,7 +32,7 @@
    `apps/web/AGENTS.md` 第 2 节加消费摘要；`docs/TODO.md` 对应行更新。
 10. **过程文件**：`.ai/plan/<topic>.md` 落 Node 口径 distilled（见第 4 节）。
 
-收尾：`task -d apps/server test` 与 `task lint` 过了才 commit。
+收尾：`task -d . test` 与 `task lint` 过了才 commit。
 
 ## 2. 复用工具清单（不要再 grep 一遍）
 
