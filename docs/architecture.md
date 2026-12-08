@@ -17,7 +17,6 @@
 │       └── AGENTS.md      前端规范正本
 ├── docs/
 │   ├── architecture.md    本文件：跨端全景
-│   ├── TODO.md            全部 AI 代办任务的唯一清单（只列未完成项）
 │   └── contracts/api.md   接口协议与错误码正本（两端共用）
 ├── scripts/               全局入口（task-entry.sh）、发版与发布流水线脚本、迁移对拍（customer-parity.sh）
 ├── Taskfile.yml           命令总入口：includes 提供 <子项目>:<命令>，8 个全局命令转调脚本
@@ -137,5 +136,4 @@ repository 只接 ctx 与 *gorm.DB、service 依赖仓储接口、handler 只做
 | 插件怎么设计、怎么加 | [`../apps/server/docs/plugins.md`](../apps/server/docs/plugins.md) |
 | 前端怎么改 | [`../apps/web/AGENTS.md`](../apps/web/AGENTS.md) |
 | 接口形状、错误码、分页、鉴权 | [`contracts/api.md`](contracts/api.md) |
-| 还有哪些任务没做、做到什么程度算完成 | [`TODO.md`](TODO.md) |
 | 改哪端、读哪份、命名规则、自治边界 | [`../AGENTS.md`](../AGENTS.md) |

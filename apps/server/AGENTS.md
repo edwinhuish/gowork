@@ -133,8 +133,7 @@ grade/status 非法值清洗（→C / →active）而不是拒绝；`leadTimeDay
   可见性一律 `authz.CanSeeOwner`，不可见或不存在 → 404「线索不存在或无权访问」。
   写端点全部包事务（单表也包）。
 
-**线索写端点批次 2 已接**（指派 / 社交触达 / 转化，共 7 条；`send-email` 依赖出站邮件
-基础设施，未实现，登记 `docs/TODO.md`）：
+**线索写端点批次 2 已接**（指派 / 社交触达 / 转化 / send-email，共 8 条）：
 - `GET /api/leads/assignable-members`：需 `lead.assign` 权限（与客户域指派同口径：
   admin/manager 或 IAM 快照），否则 403「没有指派线索的权限」。返回同团队在职、
   排除自己与 `super_admin` 的员工 `{id,name,role,avatar}`（avatar 空值补空串）。
