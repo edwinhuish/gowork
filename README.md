@@ -8,7 +8,7 @@ Go 后端 + React 管理端的 monorepo 模板：分层清晰、零依赖即可�
 | 你改的是 | 先读 |
 |---|---|
 | 后端 | [`apps/server/AGENTS.md`](apps/server/AGENTS.md) |
-| 后端插件体系 | [`apps/server/docs/plugins.md`](apps/server/docs/plugins.md) |
+| 后端插件体系 | [`apps/server/docs/plugins.md`](apps/server/docs/plugins.md)（实现原理）+ [`apps/server/docs/plugin-dev.md`](apps/server/docs/plugin-dev.md)（插件开发指南） |
 | 前端 | [`apps/web/AGENTS.md`](apps/web/AGENTS.md) |
 | 接口字段 / 错误码（跨端） | [`docs/contracts/api.md`](docs/contracts/api.md) |
 | 想看全局 | [`docs/architecture.md`](docs/architecture.md) 与 [`AGENTS.md`](AGENTS.md) |
@@ -101,7 +101,8 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   │   ├── docker-compose.yml    本端开发容器（postgres / mysql / redis，按需拉起）
 │   │   ├── gowork.schema.sql     演示库结构导出（mysql 容器 initdb 只读挂载）
 │   │   ├── gowork.data.sql       演示库数据导出（同上）
-│   │   ├── docs/plugins.md       插件体系设计（manifest、runtime、权限、public 静态路由）
+│   │   ├── docs/plugins.md       插件实现原理（宿主结构、装载管线、引擎、生命周期、裁决、测试）
+│   │   ├── docs/plugin-dev.md    插件开发指南（包形态、manifest、权限、SDK API、示例）
 │   │   ├── plugins/              内置插件源码正本（ai/documents/mcp/whatsapp；entry= index.ts，
 │   │   │                         目录名=插件名；宿主装载期直接编译；sdk.d.ts 是生成的类型声明）
 │   │   ├── .air.toml             热重载配置

@@ -5,9 +5,10 @@
 //
 // 构建目标定在最低公共子集（plugins.md 8.1 节）：target=es2020；default 形态
 // bundle: true、format=iife、globalName=__plugin_exports；nodejs 形态
-// format=cjs、platform=node。入口导出 onStart / onRequest / onStop（default）
-// 或自起 HTTP 服务后经 SDK 的 notifyHTTPProxy(url) 通知宿主（nodejs dynamic）。
-// default 插件源码出现 node:* 或 require( 在构建期即报错，不留到运行期。
+// format=cjs、platform=node。插件入口导出 definePlugin 产物（CompiledPlugin
+// 契约：init/start/stop/dispatch），宿主 goja 引擎与 nodejs 外壳（shell_nodejs.go
+// 注入）各自对接同一套四方法。default 插件源码出现 node:* 或 require( 在构建期
+// 即报错，不留到运行期。
 package builder
 
 import (
@@ -62,13 +63,14 @@ func build(root, entry string, opts api.BuildOptions) (*Result, error) {
 //
 // IIFE 的 globalName 是 __plugin_exports 而不是 __plugin：宿主在 bundle 执行前
 // 注入 __plugin = { call }（宿主动作调用入口）；如果 IIFE 也叫 __plugin，
-// `var __plugin = ...` 会在执行后覆盖宿主注入。entry 的导出挂在 __plugin_exports
-// 上，onStart / onRequest / onStop 导出由宿主从那里找（也兼容顶层登记与全局函数）。
+// `var __plugin = ...` 会在执行后覆盖宿主注入。entry 的 definePlugin 产物挂在
+// __plugin_exports.default 上（SDK 是 ES 模块，CJS 转换后 default 即产物），
+// init / start / stop / dispatch 由宿主从那里找。
 //
 // 平台取 browser：插件进程内没有 Node，node:* 与 require 在构建期报错，
-// 不留到运行期。SDK 的 startNodeServer（nodejs 外壳）只在 runtime: nodejs
-// 产物里被调用；default 形态把 require 替换为运行期抛错桩，避免构建期
-// 解析 node 内置模块——插件代码若真调 require 会在运行期立刻暴露。
+// 不留到运行期。SDK 的 nodejs 启动外壳只追加在 nodejs 产物里（BuildNodeBundle）；
+// default 形态把 require 替换为运行期抛错桩，避免构建期解析 node 内置模块——
+// 插件代码若真调 require 会在运行期立刻暴露。
 func Build(root, entry string) (*Result, error) {
 	return build(root, entry, api.BuildOptions{
 		Outdir:     filepath.Join(root, ".build"),
@@ -85,9 +87,11 @@ func Build(root, entry string) (*Result, error) {
 // BuildNodeBundle 在插件根目录内 bundle entry，返回 CJS 产物与 entry 摘要
 // （runtime: nodejs）。平台取 node，产物由宿主写入 runtime/plugins/<plugin>/
 // 后作为 node 子进程的入口执行——插件包内不需要 node_modules，SDK 由
-// esbuild 插件在构建期解析。
+// esbuild 插件在构建期解析。产物尾部追加 nodejs 启动外壳（shell_nodejs.go）：
+// 插件源码只写 definePlugin，init/start/起服务/通知宿主/信号处理全在外壳里
+// （正本 plugin-dev.md 9.1 节——启动样板由 builder 注入）。
 func BuildNodeBundle(root, entry string) (*Result, error) {
-	return build(root, entry, api.BuildOptions{
+	res, err := build(root, entry, api.BuildOptions{
 		Outdir:    filepath.Join(root, ".build"),
 		Target:    api.ES2020,
 		Format:    api.FormatCommonJS,
@@ -95,6 +99,15 @@ func BuildNodeBundle(root, entry string) (*Result, error) {
 		Sourcemap: api.SourceMapNone,
 		Platform:  api.PlatformNode,
 	})
+	if err != nil {
+		return nil, err
+	}
+	bundle := make([]byte, 0, len(res.Bundle)+len(nodeShellJS)+1)
+	bundle = append(bundle, res.Bundle...)
+	bundle = append(bundle, '\n')
+	bundle = append(bundle, nodeShellJS...)
+	res.Bundle = bundle
+	return res, nil
 }
 
 // SHA256 计算 ZIP（或任意字节）的摘要。

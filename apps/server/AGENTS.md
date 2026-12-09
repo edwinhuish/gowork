@@ -54,7 +54,7 @@
 | 事件流 | `GET /api/events/stream`，SSE 长连接（`text/event-stream`），详见下文「SSE 事件流」 |
 | 文件下载 | `POST /api/customs-documents/export`，xlsx 字节流（`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`），详见下文「报关资料导出」 |
 | 文件中心 | `/api/files/...`，分块上传（会话 → 分片 → 合并）与 Range 断点续传下载，端点清单与协议详见下文「文件中心」 |
-| 插件路由 | `/x/<plugin>/...`；`x` 是保留段，核心资源不得占用。宿主在同一前缀下统一裁决：public/ 静态、coded 插件（default + entry）整段交给插件的 onRequest 自管 HTTP、httpProxy 插件整段反代（见本端 `docs/plugins.md` 第 10 节）。未启用 / 未安装 / 已隔离 / 降级一律 404 |
+| 插件路由 | `/x/<plugin>/...`；`x` 是保留段，核心资源不得占用。宿主在同一前缀下统一裁决：public/ 静态、httpProxy 路由命中、default 插件整段交给插件的 dispatch（ctx 统一上下文模型，见本端 `docs/plugins.md` 第 10 节）。未启用 / 未安装 / 已隔离 / 降级一律 404 |
 | 方法 | `GET` / `POST` / `PUT` / `PATCH` / `DELETE` |
 | 鉴权 | 令牌来源：`Authorization: Bearer <token>` 优先，`gj_session` cookie 兜底；缺失或失效返回 401 |
 | CSRF | 令牌来自 cookie 且方法非 `GET/HEAD/OPTIONS` 时，要求 `x-csrf-token` 头与 `gj_csrf` cookie 相等；失败返回 403，并重新下发 `gj_session` |
@@ -900,8 +900,10 @@ service 判数据范围、`ctxs.Principal.IsAdmin` 判能不能进管理端接�
 ## 5. 插件
 
 插件是**编译期之外**的能力单元：新增能力不重编主程序，单个插件崩溃或卡死不拖垮核心。
-完整设计（manifest、权限串、`public/` 静态路由、生命周期、测试清单）在
-[`docs/plugins.md`](docs/plugins.md)；本节只写「加插件时代码该放哪、不能碰什么」。
+完整设计与实现原理（宿主结构、装载管线、引擎、生命周期、路由裁决、测试清单）在
+[`docs/plugins.md`](docs/plugins.md)，插件怎么写（包形态、manifest 字段表、权限串表、
+SDK API、示例）在 [`docs/plugin-dev.md`](plugin-dev.md)；
+本节只写「加插件时代码该放哪、不能碰什么」。
 
 **宿主已落地（E1）**：`internal/plugin/` 下 manifest / sandbox / registry / builder /
 engine（goja）/ sdk / bridge / static / node / host 九个子包，装配产物是 `bootstrap.App.PluginHost`
@@ -911,21 +913,21 @@ engine（goja）/ sdk / bridge / static / node / host 九个子包，装配产�
 默认目录 `plugins`，名单为空 = 一个都不启用）。**测试覆盖（E2）**：plugins.md 第 14 节
 16 条用例全部落测（manifest / builder / static / sandbox / bridge / engine / host / registry
 各子包 `_test.go`）。当前欠账：宿主动作注册表为空（`bootstrap` 里 `bridge.New()` 之后没人
-`Register`），静态插件引用宿主动作会 500；管理面（启用/禁用/隔离的运维接口）与热重载未做；
+`Register`），插件引用宿主动作会 500；管理面（启用/禁用/隔离的运维接口）与热重载未做；
 ZIP 上传与哈希登记链路未做（用例 1 的「坏哈希拒绝」只能测到 entry 摘要计算与 verify↔build
 比对，ZIP 级比对随上传链路补测）；engine 只有 goja 一个实现（用例 16 的双实现自检随第二个
 引擎补测）。
 
-**whatsapp 插件（E3）骨架已落地**：`plugins/whatsapp/`（`runtime: nodejs` +
-`httpProxy: "dynamic"`），功能全在插件代码里，对外走 `/x/whatsapp/*` 反代，核心**不新增**
-whatsapp 业务服务。骨架已实现 health、binding-modes（manual 恒可用）与 18 条路由形状
+**whatsapp 插件（E3）骨架已落地**：`plugins/whatsapp/`（`runtime: nodejs`，整段
+dynamic proxy 反代），功能全在插件代码里，对外走 `/x/whatsapp/*` 反代，核心**不新增**
+whatsapp 业务服务。骨架已实现 health、binding-modes（manual 恒可用）与 17 条路由形状
 （对拍既有系统 `routes/communication.ts`），其余端点返回 501 + `{message, code}`。
 欠账：web-scan 通道（whatsapp-web.js / puppeteer）、twilio SDK 与 webhook 签名校验、
 存储持久化、AI 翻译（待 bridge 宿主动作注册表开放）。旧「协议部分保留在 Communication
 服务」的决策作废。
 
-**mcp 插件（E4）骨架已落地**：`plugins/mcp/`（`runtime: nodejs` +
-`httpProxy: "dynamic"`，独立 worker，同 whatsapp 模式）。对拍调研结论：既有系统的
+**mcp 插件（E4）骨架已落地**：`plugins/mcp/`（`runtime: nodejs`，整段 dynamic proxy
+反代，独立 worker，同 whatsapp 模式）。对拍调研结论：既有系统的
 「MCP」不是 stdio 子进程，而是集成控制面里的 `native_mcp` 连接器类型——连接器 manifest
 携带一个 HTTP endpoint（streamable HTTP 型 MCP server，来自 `INTEGRATION_FAKE_MCP_URL`
 等环境变量），工具经 discover（BullMQ 队列）→ 审核（approve/reject）→ stableAlias
@@ -941,7 +943,7 @@ bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型�
 **ai / documents / agent-skills 插件（E5）骨架已落地**：`plugins/{ai,documents,agent-skills}/`。
 对拍调研结论（既有系统源码，三个模块各自判断形态，不一刀切）：
 
-- **ai**（`plugins/ai/`，`runtime: default`，onRequest 模型，模块拆分为
+- **ai**（`plugins/ai/`，`runtime: default`，ctx 统一上下文模型，模块拆分为
   `constants.ts` / `settings.ts` / `sanitize.ts` / `routes.ts`）：既有系统 AI 引擎有真实后端状态机——引擎作业
   （running/succeeded/failed/cancelled + `GET /api/ai-engine/jobs/:id` 最多 20s 长轮询 +
   结果留档幂等）、获客 prompt 组装与派单、背调三源（crm/ai/cli）、竞标日报、团队设置落库
@@ -951,8 +953,8 @@ bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型�
   `GET /api/ai-engine/jobs/:id`（404 形状）；其余端点 501 + `{message, code}`。
   欠账：引擎作业状态机与持久化、获客派单（Runner 通道）、背调三源、竞标日报、设置落库
   （重启即回出厂默认）、权限 `system.settings.manage`（待宿主透传用户身份）。
-- **documents**（`plugins/documents/`，`runtime: nodejs` + `httpProxy: "dynamic"`，独立
-  worker）：既有系统贸易单据域 39 条端点（导入分析/OCR、单据 CRUD、审批状态机
+- **documents**（`plugins/documents/`，`runtime: nodejs`，整段 dynamic proxy 反代，
+  独立 worker）：既有系统贸易单据域 39 条端点（导入分析/OCR、单据 CRUD、审批状态机
   draft→pending→approved/rejected、转换导出、Excel 渲染 xlsx XML 级操作、单据资产、
   报关导出）。骨架已实现 `GET /api/documents/health`、
   `GET /api/trade-document-templates`（7 份内置模板清单，字段与
@@ -960,7 +962,7 @@ bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型�
   （团队默认配置形状，进程内存态）；其余端点 501 + `{message, code}`。
   欠账：Excel 渲染器（xlsx + 7 份模板 build 函数）、业务库存储（需经 bridge 宿主动作）、
   导入分析与 OCR、审批流、转换导出、报关导出、单据资产上传。
-- **agent-skills**（`plugins/agent-skills/`，**纯静态插件**——既有系统该模块没有路由表，
+- **agent-skills**（`plugins/agent-skills/`，**无 setup 的纯元数据插件**——既有系统该模块没有路由表，
   `src/agent-skills.ts` 只是 8 个技能的清单/加载器，匹配选择算法在 Agent 对话侧；
   `resources/agent-skills/` 8 个目录各含 `skill.json` + `SKILL.md`，无服务端状态）：
   `public/index.html`（占位目录页）与 `public/skills.json`（8 个内置技能的公开字段清单，
@@ -972,64 +974,95 @@ bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型�
 E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → 端点可用
 （`TestE5PluginsSkeletons`）；禁用 documents 不影响 ai / agent-skills
 （`TestE5DisableOneDoesNotAffectOthers`）；缺 Node 时 ai/documents degraded 而非启动失败、
-静态 agent-skills 照常 ready（`TestE5NodePluginsDegradeWithoutNode`）。
+无 setup 的 agent-skills 照常 ready（`TestE5NodePluginsDegradeWithoutNode`）。
 
-- 命名统一用**插件 / plugin**（`internal/plugin`、`plugin.json`），
+- 命名统一用**插件 / plugin**（`internal/plugin`），
   不用「扩展 / extension / addon / module / capability」这些别名。
 - 只有一个分类维度：`runtime` = `default`（默认，宿主进程内）/ `nodejs`（Node 子进程）。
   **取值里不出现引擎名**——插件对引擎无感，将来换 quickjs-go manifest 不用改。
-- **「有没有代码」只由 `entry` 决定**：`entry` 为空即静态插件（只有 `public/` 静态资源
-  也是合法插件）；`entry` 非空时 `runtime` 决定走
-  内嵌引擎还是 Node 子进程。entry 是 ES + TS 源码（内置插件 `index.ts` + ES `import`），
-  宿主装载时 esbuild 预构建（default→IIFE、nodejs→CJS）并把产物写入
+- **entry 对所有插件必填**（目录约定 `index.{ts,js,cjs,mjs}`）：没有 entry 就无法装载，
+  不存在零代码插件。entry 是 ES + TS 源码（ES `import`），宿主装载时 esbuild
+  预构建（default→IIFE、nodejs→CJS）并把产物写入
   `runtime/plugins/<plugin>/`（相对进程工作目录，可由 `host.Config.RuntimeDir` 覆盖），
   goja 执行 IIFE 产物、node 执行 CJS 产物；`entrySHA256` 防篡改口径仍是 entry 源文件。
-  插件包内不落 node_modules（SDK 在构建期 bundle 进产物）。`runtime: nodejs` 缺 `entry`
-  直接拒绝加载。manifest 出现
-  已废除的 `actions` 或 `routes` 字段（含空数组）一律拒绝加载——插件对外出口只有三种：
-  onRequest 自管 HTTP、`public/` 静态资源、httpProxy 反代；宿主动作映射由 coded 插件经
-  `onRequest` + `__plugin.call` 实现。
+  插件包内不落 node_modules（SDK 在构建期 bundle 进产物）。
+  **manifest 事实源是 `definePlugin` 定义**：`plugin.json` 已废除（包内存在即拒绝加载，
+  不猜意图；内置与 ZIP 包统一走 definePlugin 求值），
+  name/version/runtime/permissions/minHostVersion 写在源码 `definePlugin({...})` 里，
+  宿主装载期按目录约定发现 entry（`index.{ts,js,cjs,mjs}`）→ esbuild 求值顶层 → 读
+  default 导出挂载的 `__manifest` 生成 Manifest（求值环境不注入 process/require/console，
+  顶层副作用不执行）。
+  **反代出口不在 manifest 里**：唯一入口是插件在 `setup` 内调
+  `app.router.httpProxy(route, targetUrl)`（default，路由级；nodejs 整段反代不用声明，
+  外壳自起服务）——`targetUrl` 校验 `http(s)://<host>:<port>`，端口可省略（宿主拨号时
+  按协议补 80/443），端口 0 拒绝。manifest 出现已废除的 `actions` 或 `routes` 字段
+  （含空数组）一律拒绝加载——插件对外出口只有三种：ctx 统一上下文模型自管 HTTP、
+  `public/` 静态资源、`httpProxy` 路由级反代；宿主动作映射由插件经 ctx 路由 +
+  `ctx.call` 实现。
 - **`default` 的引擎藏在 `internal/plugin/engine` 之后**：`*goja.Runtime`、`*goja.Value`
   不得越过该包边界，`bridge` 只认 `engine.VM` 接口。换引擎只改这一层（加 build tag）。
 - **不做运行期引擎探测**：不要让 goja 自己判断哪段代码需要 Node 再转过去——跨引擎传不过
-  闭包与句柄，只能整体序列化，且结果不可复现。执行体由 `runtime` 与 `entry` 在加载时定死。
+  闭包与句柄，只能整体序列化，且结果不可复现。执行体由 `runtime`（外加 default 插件
+  setup 内有无 `httpProxy` 路由声明）在加载时定死。
 - **`nodejs` 是显式豁免**：默认构建与部署都不需要 Node；portable 产物不含 Node，声明了
   `runtime: nodejs` 的插件在那里 `degraded`，核心与其他插件照常。见 `docs/plugins.md` 第 12 节。
 - 插件路由固定在 `/x/<plugin>/...`；`x` 保留，核心资源不得占用。宿主在同一前缀下统一
-  裁决：`public/` 静态由宿主直接返回；**coded 插件（default + entry，onRequest 模型）的
-  `/x/<name>/<rest>` 整段交给插件的 onRequest 自管 HTTP**——宿主组装
-  `{method, path, query, headers(小写键剥 Cookie), body(base64)}` 调 `onRequest(req)`
-  （可 async），插件返回 `{status, headers?, body(base64)}`，状态码与响应形状全由插件自定；
+  裁决，顺序：`public/` 静态（宿主直接返回）→ `httpProxy` 路由命中 → 沙箱 dispatch →
+  404。**default 插件（ctx 统一上下文模型）的 `/x/<name>/<rest>` 整段交给插件的
+  `dispatch(req)`（CompiledPlugin 入口，宿主按 `__plugin_exports` / `__plugin` / 全局
+  三级查找）**——宿主组装 `{method, path, query, headers(小写键剥 Cookie), body(UTF-8
+  文本)}`，插件返回 `{status, headers?, body(UTF-8 文本 | Uint8Array | ArrayBuffer),
+  file?(包内相对路径，文件引用不进沙箱、不受 1MB 限)}`，状态码与响应形状全由插件自定
+  （路由、中间件 `(ctx, next)`、error 钩子、`createRouter` 子路由器都由 SDK 提供）；
   宿主只做治理：请求体上限 1MB（超 413）、调用超时（默认 3s，超 504）、`X-Request-ID`
   归宿主、`Set-Cookie` 丢弃、`Content-Type` 缺省 `application/octet-stream`，框架层错误
-  仍走 `{message}` envelope。静态插件只有 `public/` 一个出口。httpProxy 插件整段反代——
-  只接受 `httpProxy: "dynamic"`（仅 `runtime: nodejs`）：插件自起 HTTP 服务并经 SDK 的
-  `notifyHTTPProxy(url)`（`@edwinhuish/gowork-plugin-sdk`，与 default 共用同一份
-  ES + TS 实现，装载期预构建 bundle 进产物，不落 node_modules）
-  在启动超时内通知宿主地址；宿主统一完成鉴权后
-  用反向代理把 `/x/<plugin>/*` 整段转过去（cookie 不透传）；dynamic 通知超时或进程退出
-  → degraded。进入 httpProxy 模式的插件忽略 public 出口，且不支持运行期退出
-  proxy 模式。coded 插件入口为 `onStart(ctx)` / `onStop()` / `onRequest(req)`
-  （宿主按 `__plugin_exports` / `__plugin` / 全局三级查找），onStart 预算 10s、onStop
-  销毁前调用预算 10s。
-- **插件拿不到数据库**：它只能调用 `bootstrap` 里注册的动作（coded 插件经
+  仍走 `{message}` envelope。无 setup 的插件只有 `public/` 一个出口。
+  声明了 `httpProxy` 的路由整段反代——nodejs（dynamic proxy）：构建期注入的外壳自起
+  本机 HTTP 服务并在启动超时内通知宿主地址（插件源码只写 definePlugin，外壳由宿主
+  注入）；default：宿主直连声明的 http/https targetUrl。宿主统一完成鉴权后把命中
+  `/x/<plugin>/<route>/...` 转到 `target + 剩余路径`（cookie 不透传）；nodejs 通知超时
+  或进程退出 → degraded。反代段忽略 public 出口，不支持运行期退出反代。
+  start / stop 生命周期钩子经 `app.on("start"/"stop", ...)` 注册，start 预算 10s、
+  stop 销毁前调用预算 10s。
+- **插件拿不到数据库**：它只能调用 `bootstrap` 里注册的动作（插件经
   `__plugin.call(action, payloadJSON)` 或 `ctx.call`，受 permissions 守门，payload 与
   结果各限 1MB）。守门只看 manifest 的 `permissions`（运行期前缀匹配，如
   `action:call:crm.customer.get` / `action:call:crm.*`）——要调用的动作必须在 permissions
   里声明。旧 `requires` 字段已并入 permissions，manifest 出现即拒绝加载；
-  `$schema` 同样废除，plugin.json 字段以 `docs/plugins.md` 第 4 节表格为准。
+  `$schema` 同样废除，manifest 字段以 `docs/plugin-dev.md` 第 2 节表格为准。
   `internal/plugin` 不 import `service` / `repository` /
   `model`，`service` 也不 import `plugin`。
-- **静态插件**没有 HTTP 出口，也就没有响应形状问题。**coded 插件（onRequest 模型）**：
-  路由、状态码、响应形状全由插件自定
-  （内置 SDK `@edwinhuish/gowork-plugin-sdk` 的 `createRouter` / `jsonResponse` /
-  `decodeBase64`，正本在 `internal/plugin/sdk/sdk.ts`（ES + TS 单文件，default 与 nodejs
+- **无 setup 的插件**没有 HTTP 出口，也就没有响应形状问题。**default 插件（ctx 统一
+  上下文模型）**：路由、状态码、响应形状全由插件自定
+  （内置 SDK `@edwinhuish/gowork-plugin-sdk` 的 `definePlugin` + `PluginApp`：
+  根路由器 `app.router`（`use` 四形态 / fallback / 方法注册 / `all` / `httpProxy` 路由级
+  反代 / createRouter 派生子路由器，子路由器不继承父中间件）；生命周期钩子经
+  `app.on("start"/"stop"/"error", ...)` 注册（error 钩子最后一次注册为准，返回响应值
+  即生效，否则兜底 500 `{message:'internal error'}`）。路由 handler、中间件与 error 钩子
+  收统一上下文 `ctx`（类型 `Context`）：请求收拢在 `ctx.req`（类型 `Request`，hono 风格，
+  属性仅 `path`（无 query）/ `url`（完整地址）/ `method` 三个；取值方法
+  `req.param(name)` 路径参数 / `req.query(name)`（单值） / `req.queries(name)`
+  （多值） / `req.header(name)` 大小写不敏感读请求头 / `req.json()` 请求体 JSON 解析
+  （空体/非法返回 undefined）），终端构造器 `ctx.json` / `ctx.html` / `ctx.text`（`text/plain;
+  charset=UTF-8`） / `ctx.binary` / `ctx.file(插件内相对路径)`（宿主读盘直写，穿越/缺失
+  折叠 500，不受 1MB 响应体配额） / `ctx.redirect` / `ctx.empty` / `ctx.send` /
+  `ctx.sendStatus`（短路构造响应值，handler return 它），链式草稿
+  `ctx.status(n)` / `ctx.header(k,v)`（设响应头）/ `ctx.type(ct)` **每次返回新草稿**
+  由终端构造器收口（`ctx.header(...); ctx.json(...)` 不生效，必须链式
+  `ctx.header(...).json(...)`）；`ctx.set(k,v)` / `ctx.get(k)` 是请求级变量存储（Hono
+  对齐，set 返回 ctx 自身，请求间隔离），与响应头无关。中间件两参 `(ctx, next)`，
+  `next()` 返回内层响应值可后置改写（不可变，改写要展开重建）；`use(path, fn)` 路径
+  限定中间件、`use(path, router)` 挂载子路由器（剥前缀，未命中默认 404 继续走链）。
+  `ctx.call(action, payload)` 调宿主动作（对象出入参由 SDK 自动 parse/serialize）。
+  SDK 顶层只导出 `definePlugin` 与类型。正本在 `internal/plugin/sdk/sdk.ts`
+  （ES + TS 单文件，default 与 nodejs
   共用同一份实现，go:embed 内嵌、宿主 esbuild alias 注入，不发布 npm）；插件源码在
-  `plugins/`，其 import 的编辑器解析靠构建期生成的 `sdk.d.ts`（apps/server 根目录））；宿主只补头治理与框架层错误
+  `plugins/`，其 import 的编辑器解析靠构建期生成的 `sdk.d.ts`（apps/server 根目录））；
+  宿主只补头治理与框架层错误
   envelope。
 - 未启用、未安装、已隔离的插件路由一律 404，不要用 403 暴露内部管理状态。
 - 包内只约定一个资源目录：`public/` 自动挂到 `/x/<plugin>/public/` 且不走信封，
-  **直接可读**——不需要插件有任何代码；插件自己的模板、提示词等资源
+  **直接可读**——不需要插件写任何路由；插件自己的模板、提示词等资源
   由作者自行处理，宿主不开私有只读目录，也不许另开静态目录。
 
 ## 5.5. 定时任务（infra/scheduler）
@@ -1349,7 +1382,8 @@ docker rm -f probe-redis
 
 - 动了线格式（前缀、响应体、码表、分页字段）→ 更新第 1 节，并在提交信息里点名；
 - 动了配置项 / 环境变量名 → 更新第 7 节的表；
-- 动了插件 manifest 字段、权限串、路由段 → 更新 `docs/plugins.md` 与第 1 节的插件路由那一行；
+- 动了插件 manifest 字段、权限串、路由段 → 更新 `docs/plugin-dev.md`（作者正本）与
+  `docs/plugins.md`（宿主实现）与第 1 节的插件路由那一行；
 - 动了 `Taskfile.yml` 的任务名 → 确认第 0 节列出的名字还在（外部编排按名调用）。
 
 ## 10. 不要做的事

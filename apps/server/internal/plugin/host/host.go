@@ -6,28 +6,29 @@
 // 不重启）；连续 3 次启动失败 → quarantined（进程内计数）。degraded 的 nodejs
 // 插件找到二进制后可恢复：宿主用 Go 侧定时器每 30s 重试一次探测。
 //
-// /x/<plugin>/... 的裁决统一在宿主完成（plugins.md 第 2 节 + AGENTS.md 第 1 节）：
-//   - httpProxy 插件（manifest 声明 httpProxy URL 或 httpProxy: dynamic）：忽略
-//     public/，/x/<name>/* 全部反代到目标地址。静态 URL 由外部进程承载
-//     服务，宿主直连；dynamic 由 nodejs 插件自起 HTTP 服务并在启动超时内经
-//     __plugin.httpProxy(url) 通知宿主地址（超时未通知或启动失败 → degraded）。
-//     反代之前宿主已统一完成登录与 CSRF 鉴权，插件收到的是已鉴权请求；
-//   - default 有 entry 的插件（onRequest 模型）：/x/<name>/<rest> 整段交给插件的
-//     onRequest（原始 method/path/query/headers/body，响应由插件自管，见「HTTP
-//     过桥协议」）；/x/<name>/public/<path> 仍是包内静态出口；
+// /x/<plugin>/... 的裁决统一在宿主完成（plugins.md 第 2 节 + AGENTS.md 第 1 节），
+// 顺序（正本 plugin-dev.md 6.1 节）：public/ 静态（最高）→ httpProxy 路由命中
+// → 沙箱 dispatch → 404：
+//   - public/<path>：包内静态出口（GET/HEAD；文件不存在与未启用同形 404）；
+//   - httpProxy 路由：default 插件 setup 内 app.router.httpProxy(route, target)
+//     声明的路由级反代，命中即整条转发（target + route 后剩余路径，原前缀记
+//     X-Forwarded-Prefix），不再进插件代码；nodejs 插件整段转发到自起服务
+//     （启动超时内经 GOWORK_PLUGIN_ENDPOINT 通知地址，超时未通知 → degraded）；
+//   - default 有 entry 的插件（ctx 模型）：/x/<name>/<rest> 整段交给插件的
+//     dispatch（原始 method/path/query/headers/body，响应由插件自管，见「HTTP
+//     过桥协议」）；
 //   - 静态插件（无 entry）：只暴露 public/ 静态文件；宿主动作映射由 coded
-//     插件经 onRequest + __plugin.call 实现
-//     宿主动作，响应恒为 envelope JSON；
-//   - 未启用 / 未安装 / 已隔离 / 降级一律 404，不区分原因；静态插件未声明的路径
-//     404（已启用只 405 方法不匹配）；未知动作（部署配置错误）500，越权 403
-//     （宿主记 warn），处理超时 504。
+//     插件经 dispatch + __plugin.call 实现宿主动作，响应恒为 envelope JSON。
+//
+// 反代之前宿主已统一完成登录与 CSRF 鉴权，插件收到的是已鉴权请求，会话
+// Cookie 不透传；未启用 / 未安装 / 已隔离 / 降级一律 404，不区分原因；未知
+// 动作（部署配置错误）500，越权 403（宿主记 warn），处理超时 504。
 package host
 
 import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -41,6 +42,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -89,19 +91,23 @@ type Host struct {
 
 	mu       sync.Mutex
 	runtimes map[string]*engine.Runtime // name → default 执行体（ready 才有）
-	servers  map[string]*serverState    // name → http proxy 插件的反代目标（dynamic 模式含子进程）
+	servers  map[string]*serverState    // name → 反代目标（nodejs 含子进程；default 含执行体）
 	pub      map[string]*static.Snapshot
 	failCnt  map[string]int
 	stopCh   chan struct{}
 	stopOnce sync.Once
 }
 
-// serverState 是一个 http proxy 插件的运行期状态：反代目标 + dynamic 模式的
-// 长驻 node 子进程（静态 URL 模式 srv 为 nil，由外部进程承载服务）。
+// serverState 是一个插件的运行期反代状态。两种形态：
+//   - nodejs：srv 非 nil（长驻子进程），proxyURL = 自起服务通知地址，整段转发
+//     （隐式 route "/"：/x/<name>/<rest> → proxyURL + /<rest>）；
+//   - default：srv 为 nil，proxyRoutes = setup 内 app.router.httpProxy 声明的
+//     路由级反代表（注册顺序），命中才转发，未命中仍走沙箱 dispatch。
 type serverState struct {
-	srv      *node.Server // 仅 dynamic 模式非 nil
-	proxyURL string       // 反代目标：静态来自 manifest，dynamic 来自插件通知
-	lastUsed time.Time
+	srv         *node.Server            // nodejs 非 nil；default 为 nil
+	proxyURL    string                  // nodejs：自起服务地址（通知协议 GOWORK_PLUGIN_ENDPOINT）
+	proxyRoutes []engine.HTTPProxyRoute // default：路由级反代表
+	lastUsed    time.Time
 }
 
 // New 构造宿主。动作注册表可为 nil（没有任何宿主动作时的合法形态）。
@@ -177,61 +183,55 @@ func (h *Host) LoadAll() {
 	}
 }
 
+// loadManifest 提取插件 manifest：事实源是 entry 的 definePlugin 定义
+// （plugins.md 第 4 节）。plugin.json 不再是合法声明来源——出现即拒绝，不猜
+// 意图（旧包形态必须迁移到 index.{ts,js,cjs,mjs}）。
+func loadManifest(dir string) (*manifest.Manifest, error) {
+	if _, statErr := os.Stat(filepath.Join(dir, "plugin.json")); statErr == nil {
+		return nil, fmt.Errorf("检测到 plugin.json：新包形态已废除 plugin.json，请在 index.{ts,js,cjs,mjs} 里用 definePlugin 声明")
+	}
+	return manifest.Eval(dir)
+}
+
 // Load 装载单个插件：manifest → verify → build → init → ready。
 func (h *Host) Load(name string) error {
 	dir := filepath.Join(h.cfg.Dir, name)
-	m, err := manifest.Load(dir)
+	m, err := loadManifest(dir)
 	if err != nil {
+		// manifest 失败没有名字可用（eval 前不知 name）→ 记一条占位记录，
+		// 让 markFailure 的计数照常推进（连续 3 次 → quarantined）。
+		h.reg.Upsert(registry.Plugin{Name: name, Dir: dir, State: registry.StateBuildFailed})
 		h.markFailure(name, dir, nil)
 		return err
 	}
 
 	// verify：entry 源码摘要（防篡改比对由部署层拿登记值做，这里负责计算）。
-	var entrySHA string
-	if m.HasCode {
-		src, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(m.Entry)))
-		if err != nil {
-			h.markFailure(name, dir, m)
-			return fmt.Errorf("读取 entry: %w", err)
-		}
-		sum := sha256.Sum256(src)
-		entrySHA = hex.EncodeToString(sum[:])
+	// entry 对所有插件必填（manifest 校验保证非空）。
+	src, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(m.Entry)))
+	if err != nil {
+		h.reg.Upsert(registry.Plugin{Name: m.Name, Dir: dir, State: registry.StateBuildFailed})
+		h.markFailure(name, dir, m)
+		return fmt.Errorf("读取 entry: %w", err)
 	}
+	sum := sha256.Sum256(src)
+	entrySHA := hex.EncodeToString(sum[:])
 
 	// public/ 配额（无 public/ 时返回空快照，不报错）。
 	snap, err := static.Scan(dir, m.PublicDir)
 	if err != nil {
+		h.reg.Upsert(registry.Plugin{Name: m.Name, Dir: dir, State: registry.StateBuildFailed})
 		h.markFailure(name, dir, m)
 		return err
 	}
 
 	rec := registry.Plugin{
-		Name: m.Name, Version: m.Version, Runtime: m.Runtime, HasCode: m.HasCode,
+		Name: m.Name, Version: m.Version, Runtime: m.Runtime,
 		State: registry.StateVerified, Dir: dir,
 		EntrySHA256: entrySHA, PublicDir: m.PublicDir,
 		Permissions: m.Permissions,
-		HTTPProxy:   m.HTTPProxy,
-	}
-
-	// 静态 httpProxy：manifest 直接给出反代目标，外部进程承载服务，插件代码
-	// 不参与 /x/<name>/* 的处理——直接 ready 并登记反代目标，不初始化执行体。
-	if m.HTTPProxy != "" && m.HTTPProxy != manifest.ProxyDynamic {
-		rec.State = registry.StateReady
-		h.reg.Upsert(rec)
-		h.mu.Lock()
-		h.servers[m.Name] = &serverState{proxyURL: m.HTTPProxy, lastUsed: time.Now()}
-		h.mu.Unlock()
-		return nil
 	}
 
 	switch {
-	case !m.HasCode:
-		// 静态插件：无执行体，直接 ready（动作走宿主登记的宿主动作）。
-		rec.State = registry.StateReady
-		h.reg.Upsert(rec)
-		h.setSide(m.Name, nil, snap)
-		return nil
-
 	case m.Runtime == manifest.RuntimeDefault:
 		res, err := builder.Build(dir, m.Entry)
 		if err != nil {
@@ -266,9 +266,22 @@ func (h *Host) Load(name string) error {
 			h.markFailure(name, dir, m)
 			return fmt.Errorf("初始化执行体失败: %w", err)
 		}
-		rec.State = registry.StateReady
-		h.reg.Upsert(rec)
-		h.setSide(m.Name, rt, snap)
+		// setup 内 app.router.httpProxy(route, target) 声明的路由级反代表：
+		// 命中的路由整条转发（不进沙箱），未命中仍走 dispatch。无声明 = 纯
+		// coded 插件，/x/<name>/<rest> 全部进沙箱。
+		routes := rt.DeclaredHTTPProxies()
+		if len(routes) > 0 {
+			h.reg.Upsert(rec)
+			h.setSide(m.Name, rt, snap)
+			h.mu.Lock()
+			h.servers[m.Name] = &serverState{proxyRoutes: routes, lastUsed: time.Now()}
+			h.mu.Unlock()
+		} else {
+			rec.State = registry.StateReady
+			h.reg.Upsert(rec)
+			h.setSide(m.Name, rt, snap)
+		}
+		h.reg.SetState(m.Name, registry.StateReady)
 		return nil
 
 	case m.Runtime == manifest.RuntimeNodeJS:
@@ -302,20 +315,13 @@ func (h *Host) Load(name string) error {
 		}
 		h.reg.Upsert(rec)
 		h.setSide(m.Name, nil, snap)
-		if m.HTTPProxy == manifest.ProxyDynamic {
-			// dynamic proxy 插件：启动长驻子进程执行产物，等插件在超时内经
-			// SDK 的 notifyHTTPProxy(url) 通知地址；通知不到 → degraded
-			//（走 retryDegradedNodeJS 的重试链路）。
-			if err := h.startProxyServer(m, dir, bin, bundlePath); err != nil {
-				h.markFailure(name, dir, m)
-				return fmt.Errorf("httpProxy 插件启动失败: %w", err)
-			}
-			return nil
+		// nodejs 插件一律拉起长驻子进程执行产物：构建期注入的外壳自起本机
+		// HTTP 服务并在启动超时内经通知行（stdout GOWORK_PLUGIN_ENDPOINT）通知
+		// 宿主地址；超时未通知 → degraded（走重试链路）。
+		if err := h.startProxyServer(m, dir, bin, bundlePath); err != nil {
+			h.markFailure(name, dir, m)
+			return fmt.Errorf("nodejs 插件启动失败: %w", err)
 		}
-		// manifest 校验已拒绝 nodejs 非 dynamic 的 httpProxy，这里只剩
-		// 无 httpProxy 的 nodejs 插件——当前没有服务出口，直接 ready（静态
-		// 出口照常服务）。
-		h.reg.SetState(m.Name, registry.StateReady)
 		return nil
 	}
 	h.markFailure(name, dir, m)
@@ -358,9 +364,9 @@ func (h *Host) writeBundle(name, file string, bundle []byte) (string, error) {
 	return path, nil
 }
 
-// startProxyServer 为 dynamic proxy 插件拉起长驻 node 子进程（执行预构建产物
-// bundlePath），并等待插件在 HTTPProxyNotifyTimeout 内经 SDK 的
-// notifyHTTPProxy(url) 通知服务地址。
+// startProxyServer 为 nodejs 插件拉起长驻子进程（执行预构建产物 bundlePath），
+// 并等待插件在 HTTPProxyNotifyTimeout 内经通知行（stdout GOWORK_PLUGIN_ENDPOINT）
+// 通知服务地址（构建期注入的外壳自起的服务；宿主只接受本机回环目标）。
 // 超时未通知 → degraded（插件进程被停掉，走重试链路重新装载）。
 func (h *Host) startProxyServer(m *manifest.Manifest, dir, bin, bundlePath string) error {
 	srv, err := node.StartServer(node.ServerConfig{
@@ -423,15 +429,10 @@ func (w slogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// proxyDied 在 dynamic proxy 子进程退出时把插件落 degraded。
+// proxyDied 在 nodejs proxy 子进程退出时把插件落 degraded。
 func (h *Host) proxyDied(name string) {
 	h.mu.Lock()
 	ss, ok := h.servers[name]
-	if ok && ss.srv == nil {
-		// 静态 URL 模式没有子进程，不会「退出」；reap 也不该碰它。
-		h.mu.Unlock()
-		return
-	}
 	if ok {
 		delete(h.servers, name)
 	}
@@ -443,9 +444,9 @@ func (h *Host) proxyDied(name string) {
 	}
 }
 
-// reapIdleServers 周期回收空闲的 dynamic proxy 子进程：连续 HTTPProxyIdleTimeout
+// reapIdleServers 周期回收空闲的 nodejs proxy 子进程：连续 HTTPProxyIdleTimeout
 // 没有请求的插件停掉进程并落 degraded，下次请求按重试链路重新拉起。
-// 静态 URL 模式（无子进程）不受空闲回收影响。
+// default 声明模式（无子进程）不受空闲回收影响。
 func (h *Host) reapIdleServers() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
@@ -612,17 +613,8 @@ func (h *Host) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// httpProxy 插件（manifest 静态 URL 或插件动态通知）：忽略 public/，
-	// 整段反代。注意用 servers 表（而非 registry 字段）裁决：dynamic 插件在通知
-	// 到达前这里没有条目，走 404。
-	h.mu.Lock()
-	_, hasProxy := h.servers[name]
-	h.mu.Unlock()
-	if rec.HTTPProxy != "" || hasProxy {
-		h.serveProxy(w, r, name, rest)
-		return
-	}
-
+	// 静态路由（public/）最高优先（正本 plugin-dev.md 6.1 节）；文件不存在时
+	// servePublic 内部已 404（与路由未命中同一形状）。
 	if rest == "public" || strings.HasPrefix(rest, "public/") {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -633,8 +625,31 @@ func (h *Host) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// coded 插件（default + entry）：整段交给插件的 onRequest 自管 HTTP。
-	if rec.HasCode && rec.Runtime == manifest.RuntimeDefault {
+	// 反代路由裁决（次高）：default 插件按声明的反代表逐条匹配（注册顺序，
+	// {param} 语义与普通路由一致）；nodejs 插件隐式整段转发（隐式 route "/"）。
+	// 命中即整条转发，不再进入插件的任何代码。宿主鉴权已在前置中间件完成，
+	// 会话 Cookie 不透传。
+	h.mu.Lock()
+	ss := h.servers[name]
+	h.mu.Unlock()
+	if ss != nil {
+		if ss.srv != nil && ss.proxyURL != "" {
+			// nodejs：整段转发到自起服务（空闲回收按这次使用续期）。
+			h.mu.Lock()
+			ss.lastUsed = time.Now()
+			h.mu.Unlock()
+			h.serveProxy(w, r, name, ss.proxyURL, rest)
+			return
+		}
+		if hit := matchProxyRoute(ss.proxyRoutes, rest); hit != nil {
+			// default：路由级转发，目标 = target + 剩余路径。
+			h.serveProxy(w, r, name, hit.target, hit.rest)
+			return
+		}
+	}
+
+	// coded 插件（default）：整段交给插件的 dispatch（统一上下文 ctx 模型）。
+	if rec.Runtime == manifest.RuntimeDefault {
 		h.serveCodedHTTP(w, r, rec, rest)
 		return
 	}
@@ -643,31 +658,72 @@ func (h *Host) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	notFound(w)
 }
 
-// serveProxy 把 /x/<name>/* 反代到插件的目标地址（manifest 静态 URL 或
-// dynamic 插件经 __plugin.httpProxy(url) 通知的地址）。
-// 走到这里时宿主的登录与 CSRF 鉴权已经完成（Fuego 中间件链在前），插件收到的是
-// 已鉴权请求。目标未通知 / 进程不在 → 404（与未启用同一形状，不区分原因）。
-// https 目标经 ReverseProxy 原样转发（TLS 由目标端点终止或验证）。
-func (h *Host) serveProxy(w http.ResponseWriter, r *http.Request, name string, rest string) {
-	h.mu.Lock()
-	ss := h.servers[name]
-	if ss == nil || ss.proxyURL == "" {
-		h.mu.Unlock()
+// proxyHit 是一次反代路由命中：转发目标与目标侧路径。
+type proxyHit struct {
+	target string
+	rest   string
+}
+
+// matchProxyRoute 在插件的反代路由表里按注册顺序找第一个命中的路由。
+// route 段匹配语义与 SDK 路由一致：按 / 切段、{param} 通配一段、段数相等；
+// 命中后 rest = target + route 之后的剩余路径（/db 命中 /db/query → /query）。
+// route 为 "/"（或空）时整段转发（nodejs 隐式模式同形）。
+func matchProxyRoute(routes []engine.HTTPProxyRoute, rest string) *proxyHit {
+	pathOnly := strings.SplitN(rest, "?", 2)[0]
+	segs := strings.Split(strings.Trim(pathOnly, "/"), "/")
+	if len(segs) == 1 && segs[0] == "" {
+		segs = nil
+	}
+	for _, rt := range routes {
+		routeSegs := strings.Split(strings.Trim(rt.Route, "/"), "/")
+		if len(routeSegs) == 1 && routeSegs[0] == "" {
+			routeSegs = nil // route "/"：通配整段
+		}
+		if len(routeSegs) > len(segs) {
+			continue
+		}
+		// 前缀匹配：route 段逐一比对（{param} 通配），剩余段作为转发路径。
+		matched := true
+		for i, rs := range routeSegs {
+			if strings.HasPrefix(rs, "{") && strings.HasSuffix(rs, "}") {
+				continue
+			}
+			if rs != segs[i] {
+				matched = false
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		restSegs := segs[len(routeSegs):]
+		rest := "/" + strings.Join(restSegs, "/")
+		if routeSegs == nil {
+			rest = "/" + strings.Join(segs, "/")
+		}
+		return &proxyHit{target: rt.Target, rest: rest}
+	}
+	return nil
+}
+
+// serveProxy 把请求转发到 target + rest（default：httpProxy 命中 route 的剩余
+// 路径；nodejs：自起服务的整段路径）。走到这里时宿主的登录与 CSRF 鉴权已经
+// 完成（Fuego 中间件链在前），插件收到的是已鉴权请求；目标侧看到的路径不含
+// /x/<name> 前缀，原前缀记到 X-Forwarded-Prefix。target 非法 / nodejs 服务
+// 未通知 → 404（与未启用同一形状，不区分原因）。
+func (h *Host) serveProxy(w http.ResponseWriter, r *http.Request, name, target, rest string) {
+	// nodejs 未通知地址时不会进到这里（裁决要求 proxyURL 非空）；default 的
+	// target 由 SDK 构建期校验（http/https、端口 0 拒绝），这里兜底再验一次。
+	pu, err := neturl.Parse(target)
+	if err != nil || pu == nil || (pu.Scheme != "http" && pu.Scheme != "https") {
 		notFound(w)
 		return
 	}
-	ss.lastUsed = time.Now()
-	proxyURL := ss.proxyURL
-	h.mu.Unlock()
-	target, perr := neturl.Parse(proxyURL)
-	if perr != nil || target == nil || (target.Scheme != "http" && target.Scheme != "https") {
-		writeErr(w, http.StatusBadGateway, "插件服务地址非法")
-		return
-	}
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	// 插件服务只看到自己名下的路径：宿主已裁决过的 rest 直接作为转发路径
-	// （/x/whatsapp/api/... → /api/...）。原前缀记到 X-Forwarded-Prefix，
-	// 插件要拼绝对地址时可还原。
+	proxy := httputil.NewSingleHostReverseProxy(pu)
+	// 插件服务只看到自己名下的路径：宿主已裁决过的转发路径直接生效
+	// （default 命中 /db → 请求 /db/query 转发 /query；nodejs 整段转发
+	// /api/... → /api/...）。原前缀记到 X-Forwarded-Prefix，插件要拼
+	// 绝对地址时可还原。
 	if rest == "" {
 		rest = "/"
 	} else if !strings.HasPrefix(rest, "/") {
@@ -681,13 +737,13 @@ func (h *Host) serveProxy(w http.ResponseWriter, r *http.Request, name string, r
 	proxy.ServeHTTP(w, r)
 }
 
-// codedReqMaxBody 是 onRequest 模式下请求体的字节上限。
+// codedReqMaxBody 是 dispatch 模式下请求体的字节上限。
 const codedReqMaxBody = sandbox.MaxPayload
 
-// serveCodedHTTP 把原始 HTTP 请求交给插件的 onRequest，并把插件返回的
-// HTTPResponse 原样写出（宿主只补 X-Request-ID 与缺省 Content-Type）。
-// 请求/响应过桥形状见 plugins.md「HTTP 过桥协议」；框架层错误（超限 413、
-// 超时 504、插件异常 500）仍走 {message} 形状。
+// serveCodedHTTP 把原始 HTTP 请求交给插件的 dispatch（统一上下文 ctx 模型），
+// 并把插件返回的 Response 原样写出（宿主只补 X-Request-ID 与缺省
+// Content-Type）。请求/响应过桥形状见 plugins.md「HTTP 过桥协议」；框架层
+// 错误（超限 413、超时 504、插件异常 500）仍走 {message} 形状。
 func (h *Host) serveCodedHTTP(w http.ResponseWriter, r *http.Request, rec registry.Plugin, rest string) {
 	h.mu.Lock()
 	rt := h.runtimes[rec.Name]
@@ -697,8 +753,8 @@ func (h *Host) serveCodedHTTP(w http.ResponseWriter, r *http.Request, rec regist
 		return
 	}
 
-	// 组 HTTPRequest JSON：query 保多值、headers 小写键剥 Cookie、body base64。
-	var bodyB64 string
+	// 组 HTTPRequest JSON：query 保多值、headers 小写键剥 Cookie、body UTF-8 文本。
+	var bodyText string
 	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, codedReqMaxBody))
 		if err != nil {
@@ -711,22 +767,24 @@ func (h *Host) serveCodedHTTP(w http.ResponseWriter, r *http.Request, rec regist
 			writeErr(w, http.StatusBadRequest, "读取请求体失败")
 			return
 		}
-		bodyB64 = base64.StdEncoding.EncodeToString(raw)
+		bodyText = string(raw)
 	}
-	headers := map[string]string{}
+	reqHeaders := map[string]string{}
 	for k, v := range r.Header {
 		lk := strings.ToLower(k)
 		if lk == "cookie" {
 			continue // 凭据不出宿主（与 serveProxy 一致）
 		}
-		headers[lk] = strings.Join(v, ", ")
+		reqHeaders[lk] = strings.Join(v, ", ")
 	}
 	reqJSON, err := json.Marshal(map[string]any{
-		"method":  r.Method,
-		"path":    "/" + rest,
+		"method": r.Method,
+		"path":   "/" + rest,
+		// 完整请求地址含 query（SDK 的 req.url，Express 对齐；path 无 query）。
+		"url":     r.URL.RequestURI(),
 		"query":   r.URL.Query(),
-		"headers": headers,
-		"body":    bodyB64,
+		"headers": reqHeaders,
+		"body":    bodyText,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "服务器内部错误")
@@ -736,7 +794,7 @@ func (h *Host) serveCodedHTTP(w http.ResponseWriter, r *http.Request, rec regist
 	// 处理请求超时（plugins.md 5 节）：default 执行体吃 CallTimeout。
 	ctx, cancel := context.WithTimeout(r.Context(), h.cfg.CallTimeout)
 	defer cancel()
-	resJSON, err := rt.InvokeHTTP(ctx, string(reqJSON))
+	frame, binBody, err := rt.InvokeHTTP(ctx, string(reqJSON))
 	if err != nil {
 		h.log.Error("插件 onRequest 失败", "plugin", rec.Name, "path", rest, "err", err)
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -747,20 +805,124 @@ func (h *Host) serveCodedHTTP(w http.ResponseWriter, r *http.Request, rec regist
 		return
 	}
 
-	var res struct {
-		Status  int               `json:"status"`
-		Headers map[string]string `json:"headers"`
-		Body    string            `json:"body"`
-	}
-	if err := json.Unmarshal([]byte(resJSON), &res); err != nil || res.Status < 200 || res.Status > 599 {
-		// 插件 bug：响应不是合法形状/状态码越界，折叠成 500，原因只进日志。
-		h.log.Error("插件 onRequest 返回非法响应", "plugin", rec.Name, "path", rest, "err", err, "status", res.Status)
+	// 响应帧解析（plugins.md「HTTP 过桥协议」）：frame = <status> \x1f <enc> \x1f
+	// <headersJSON> \x1f [body]。按「前 3 个 \x1f」切分，body 吞剩余全部
+	//（payload-last，注入安全——headersJSON 即使被塞入控制字符也只会破坏自身
+	// 段，不前移帧边界）；enc=t 时 body 是第 4 段文本，enc=bin 时第 4 段恒空、
+	// 真实字节在 binBody（Uint8Array Export 直通，零转义零膨胀），enc=file 时
+	// 第 4 段是插件包内相对路径（宿主按 rec.Dir 读盘直写，字节不进沙箱）。帧是
+	// 唯一合法形态，任何不合法（分隔符不足 / status 非数字或越界 / enc 非枚举 /
+	// headersJSON 非法）一律折叠 500，真实原因只进日志。
+	statusStr, frameRest, ok1 := strings.Cut(frame, "\x1f")
+	enc, frameRest, ok2 := strings.Cut(frameRest, "\x1f")
+	hj, frameBody, ok3 := strings.Cut(frameRest, "\x1f")
+	if !ok1 || !ok2 || !ok3 {
+		h.log.Error("插件 onRequest 返回非法响应帧", "plugin", rec.Name, "path", rest)
 		writeErr(w, http.StatusInternalServerError, "服务器内部错误")
 		return
 	}
-	rawBody, derr := base64.StdEncoding.DecodeString(res.Body)
-	if derr != nil || len(rawBody) > codedReqMaxBody {
-		h.log.Error("插件 onRequest 响应体非法", "plugin", rec.Name, "path", rest, "err", derr, "size", len(rawBody))
+	status, serr := strconv.Atoi(statusStr)
+	if serr != nil || status < 200 || status > 599 {
+		// 插件 bug：状态码越界，折叠成 500，原因只进日志。
+		h.log.Error("插件 onRequest 返回非法响应帧", "plugin", rec.Name, "path", rest, "status", statusStr)
+		writeErr(w, http.StatusInternalServerError, "服务器内部错误")
+		return
+	}
+	var headers map[string]string
+	if len(hj) > 2 { // "{}" 短路灯：免解析
+		if herr := json.Unmarshal([]byte(hj), &headers); herr != nil {
+			h.log.Error("插件 onRequest 响应头非法", "plugin", rec.Name, "path", rest, "err", herr)
+			writeErr(w, http.StatusInternalServerError, "服务器内部错误")
+			return
+		}
+	}
+	var rawBody []byte
+	switch enc {
+	case "t":
+		if len(frameBody) > codedReqMaxBody {
+			// 在 []byte 拷贝之前拦截，不为超限响应支付拷贝。
+			h.log.Error("插件 onRequest 响应体非法", "plugin", rec.Name, "path", rest, "size", len(frameBody))
+			writeErr(w, http.StatusInternalServerError, "服务器内部错误")
+			return
+		}
+		rawBody = []byte(frameBody)
+	case "bin":
+		if len(binBody) > codedReqMaxBody { // Export 直通，无解码放大
+			h.log.Error("插件 onRequest 响应体非法", "plugin", rec.Name, "path", rest, "size", len(binBody))
+			writeErr(w, http.StatusInternalServerError, "服务器内部错误")
+			return
+		}
+		rawBody = binBody
+	case "file":
+		// 文件引用：ctx.file(<插件包内相对路径>)。路径必须落在插件目录内
+		//（filepath.IsLocal 拒绝绝对路径与 ".." 穿越）；缺文件 / 读失败是插件
+		// bug，折叠 500，原因只进日志。Content-Type 缺省按扩展名推定（与
+		// public/ 静态路由同一张表）。
+		//
+		// 文件字节不经过沙箱（帧里只有路径），不受 1MB 响应体配额约束——
+		// 那条配额保护的是过桥进宿主内存的帧体 / Export 字节。实现上分两档：
+		// 小文件（≤1MB）整读进 rawBody 走统一写出段；大文件流式直写（io.Copy，
+		// 常量内存），Context 生命周期内逐块下发，ctx.file 由此成为 default
+		// 插件下发包内大文件的合规出口。
+		if !filepath.IsLocal(frameBody) {
+			h.log.Error("插件 onRequest 文件引用非法", "plugin", rec.Name, "path", rest, "file", frameBody)
+			writeErr(w, http.StatusInternalServerError, "服务器内部错误")
+			return
+		}
+		abs := filepath.Join(rec.Dir, filepath.FromSlash(frameBody))
+		f, rerr := os.Open(abs)
+		if rerr != nil {
+			h.log.Error("插件 onRequest 文件读取失败", "plugin", rec.Name, "path", rest, "file", frameBody, "err", rerr)
+			writeErr(w, http.StatusInternalServerError, "服务器内部错误")
+			return
+		}
+		defer f.Close()
+		if headers["Content-Type"] == "" && w.Header().Get("Content-Type") == "" {
+			if ct := contentTypeOf(frameBody); ct != "" {
+				w.Header().Set("Content-Type", ct)
+			}
+		}
+		// 预读探测大小：≤1MB 并入统一写出段（走头治理与 X-Request-ID 路径，
+		// 行为与 t/bin 完全一致）；>1MB 流式直写。
+		head := make([]byte, codedReqMaxBody+1)
+		n, _ := io.ReadFull(f, head)
+		if n <= codedReqMaxBody {
+			rawBody = head[:n]
+			break
+		}
+		// 大文件：此刻尚未 WriteHeader，先落头治理再拷贝，失败即断流
+		//（客户端按连接异常感知，不影响其它请求）。
+		reqID := r.Header.Get("X-Request-ID")
+		if reqID == "" {
+			reqID = newRequestID()
+		}
+		for k, v := range headers {
+			lk := strings.ToLower(k)
+			if lk == "set-cookie" {
+				h.log.Warn("插件响应头 Set-Cookie 被丢弃", "plugin", rec.Name)
+				continue
+			}
+			if lk == "x-request-id" {
+				continue
+			}
+			w.Header().Set(k, v)
+		}
+		if w.Header().Get("Content-Type") == "" {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
+		w.Header().Set("X-Request-ID", reqID)
+		w.WriteHeader(status)
+		// 先落预读缓冲（ReadFull 已消费的前 1MB+1 字节），再拷贝剩余部分。
+		if _, werr := w.Write(head[:n]); werr != nil {
+			h.log.Warn("插件文件流式下发中断", "plugin", rec.Name, "path", rest, "file", frameBody, "err", werr)
+			return
+		}
+		if _, cerr := io.Copy(w, f); cerr != nil && cerr != io.ErrUnexpectedEOF {
+			h.log.Warn("插件文件流式下发中断", "plugin", rec.Name, "path", rest, "file", frameBody, "err", cerr)
+		}
+		return
+	default:
+		h.log.Error("插件 onRequest 返回非法响应帧", "plugin", rec.Name, "path", rest, "enc", enc)
 		writeErr(w, http.StatusInternalServerError, "服务器内部错误")
 		return
 	}
@@ -770,7 +932,7 @@ func (h *Host) serveCodedHTTP(w http.ResponseWriter, r *http.Request, rec regist
 	if reqID == "" {
 		reqID = newRequestID()
 	}
-	for k, v := range res.Headers {
+	for k, v := range headers {
 		lk := strings.ToLower(k)
 		if lk == "set-cookie" {
 			h.log.Warn("插件响应头 Set-Cookie 被丢弃", "plugin", rec.Name)
@@ -785,7 +947,7 @@ func (h *Host) serveCodedHTTP(w http.ResponseWriter, r *http.Request, rec regist
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
 	w.Header().Set("X-Request-ID", reqID)
-	w.WriteHeader(res.Status)
+	w.WriteHeader(status)
 	_, _ = w.Write(rawBody)
 }
 
@@ -829,12 +991,6 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"message": msg})
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
 }
 
 // contentTypeOf 按扩展名给最小 Content-Type 集。

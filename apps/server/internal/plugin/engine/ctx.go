@@ -144,19 +144,6 @@ func (Goja) injectCtx(vm VM, opts RuntimeOptions) error {
 	_ = rt.Set("__require_unsupported", func(name string) (map[string]any, error) {
 		return nil, fmt.Errorf("内嵌引擎不支持 require(%q)：插件进程内没有 Node", name)
 	})
-
-	// __plugin.httpProxy：nodejs 的动态通知已改为 SDK 导出 notifyHTTPProxy
-	//（@edwinhuish/gowork-plugin-sdk 落盘 node_modules）；内嵌引擎里该能力不存在，注入
-	// 显式拒绝的函数而非留空，让误用得到清晰的错误而不是 ReferenceError。
-	if _, err := rt.RunString(`(function () {
-  if (typeof __plugin === "object" && __plugin !== null && typeof __plugin.httpProxy !== "function") {
-    __plugin.httpProxy = function () {
-      throw new Error("内嵌引擎不支持 httpProxy：只有 runtime: nodejs 的插件能自起 HTTP 服务（用 SDK 的 notifyHTTPProxy 通知）");
-    };
-  }
-})();`); err != nil {
-		return fmt.Errorf("注入 __plugin.httpProxy 拒绝桩: %w", err)
-	}
 	return nil
 }
 

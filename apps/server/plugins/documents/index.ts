@@ -8,7 +8,7 @@
 //   stamps / signatures / upload）、团队默认配置（document-defaults）与模板目录
 //   （trade-document-templates）。全部挂在业务库（getStore）与 Excel 渲染器上。
 //
-// 形态选择：nodejs runtime + httpProxy: "dynamic"（独立 worker，同 whatsapp/mcp）。
+// 形态选择：nodejs runtime（builder 注入启动外壳，宿主整段转发 /x/documents/*）。
 // 理由：审批状态机（draft→pending→approved/rejected）与 Excel 渲染（xlsx XML 级操作
 // + 二进制资产）都是真实后端逻辑，必须有独立进程承载；纯静态插件无法承载状态机。
 //
@@ -29,8 +29,8 @@
 //   - 导入分析与 OCR、报关导出、Excel 导入导出未实现；
 //   - 权限（system.settings.manage）依赖宿主透传用户身份，宿主侧未开放。
 
-'use strict';
-import { definePlugin, startNodeServer, HTTPRequest, HTTPResponse } from '@edwinhuish/gowork-plugin-sdk';
+import { definePlugin } from '@edwinhuish/gowork-plugin-sdk';
+import type { Response, Middleware, PluginApp, Context } from '@edwinhuish/gowork-plugin-sdk';
 
 // ---- 内置模板目录（对拍 advanced-document-templates.ts INTERNAL_TEMPLATES 的公开字段）----
 const TEMPLATE_TYPES_ALL = ['PI', 'CI', 'PO', 'CUSTOMS', 'PL', 'CONTRACT', 'QUOTATION', 'COO', 'SHIPPING'];
@@ -162,8 +162,8 @@ function defaultProfile() {
   };
 }
 
-function profileFor(req: HTTPRequest) {
-  const teamId = String(req.headers['x-team-id'] || 'default');
+function profileFor(ctx: Context) {
+  const teamId = String(ctx.req.header('x-team-id') || 'default');
   if (!teamProfiles.has(teamId)) teamProfiles.set(teamId, defaultProfile());
   return teamProfiles.get(teamId);
 }
@@ -191,100 +191,115 @@ function sanitizeProfile(next: Record<string, unknown>, current: Record<string, 
   return p;
 }
 
-// ---- 路由（SDK 路由器，形状与迁移前正则表逐条对应）----
-// handler 收 (req, params)；body 为 base64（SDK 值模型），JSON 端点自行解码。
-function jsonOut(body: unknown, status = 200): HTTPResponse {
-  return { status, headers: { 'Content-Type': 'application/json' }, body: Buffer.from(JSON.stringify(body), 'utf8').toString('base64') };
+// ---- 错误载荷（只构造数据；发出动作留在 handler：ctx.status(...).json(...)）----
+function notImplemented(): Record<string, unknown> {
+  return { message: '该端点尚未实现（单据存储与渲染未接入）', code: 'NOT_IMPLEMENTED' };
 }
 
-function notImplemented(): HTTPResponse {
-  return jsonOut({ message: '该端点尚未实现（单据存储与渲染未接入）', code: 'NOT_IMPLEMENTED' }, 501);
+function fail404(): Record<string, unknown> {
+  return { message: 'documents 插件没有这个路径', code: 'NOT_FOUND' };
 }
 
-function decodeBody(req: HTTPRequest): string {
-  try { return Buffer.from(req.body || '', 'base64').toString('utf8'); } catch { return ''; }
+/** 把 documents 插件的全部路由、中间件与兜底注册到根路由器上（ctx 模型）。 */
+function registerRoutes(app: PluginApp): void {
+  const r = app.router;
+
+  // OPTIONS 预检短路（204 + CORS 头，中间件前置截住，不落路由/兜底）。
+  r.use((ctx, next) => {
+    if (ctx.req.method === 'OPTIONS') {
+      return ctx.status(204)
+        .header('Access-Control-Allow-Origin', ctx.req.header('origin') || '*')
+        .header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
+        .header('Access-Control-Allow-Headers', 'Content-Type, X-Team-Id')
+        .empty(204);
+    }
+    return next();
+  });
+
+  // CORS 后置改写：next() 返回内层响应值，整体复制补头后 return 新对象。
+  const corsMiddleware: Middleware = (ctx, next) => {
+    const out = next();
+    const cors = {
+      'Access-Control-Allow-Origin': ctx.req.header('origin') || '*',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Team-Id',
+    };
+    const merge = (res: Response): Response => ({ ...res, headers: { ...(res.headers || {}), ...cors } });
+    if (out instanceof Promise) return out.then((res) => merge(res));
+    return merge(out);
+  };
+  r.use(corsMiddleware);
+
+  r.get('/api/documents/health', (ctx) => ctx.json({ status: 'ok', version: '0.1.0' }));
+  r.get('/api/trade-document-templates', (ctx) => ctx.json({ templates: INTERNAL_TEMPLATES }));
+  r.get('/api/document-defaults', (ctx) => ctx.json({ profile: profileFor(ctx), canManage: false }));
+  r.put('/api/document-defaults', (ctx) => {
+    const body = ctx.req.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return ctx.status(400).json({ message: '请求体必须是对象', code: 'BAD_REQUEST' });
+    }
+    const teamId = String(ctx.req.header('x-team-id') || 'default');
+    const next = sanitizeProfile(body as Record<string, unknown>, profileFor(ctx));
+    next.teamId = teamId;
+    next.updatedAt = new Date().toISOString();
+    teamProfiles.set(teamId, next);
+    return ctx.json({ profile: next, canManage: true });
+  });
+
+  // 骨架未覆盖的业务端点（导入分析、单据 CRUD、审批流、转换导出、单据资产）一律 501。
+  const ni = (ctx: Context) => ctx.status(501).json(notImplemented());
+  r.get('/api/trade-documents', ni);
+  r.get('/api/trade-documents/history', ni);
+  r.get('/api/quote-history', ni);
+  r.get('/api/trade-document-imports', ni);
+  r.post('/api/trade-document-imports/analyze', ni);
+  r.post('/api/trade-document-imports/analyze-ocr', ni);
+  r.post('/api/trade-document-imports/{id}/confirm', ni);
+  r.post('/api/trade-document-imports/{id}/recognition-template', ni);
+  r.post('/api/trade-document-recognition-templates/{id}/archive', ni);
+  r.post('/api/trade-document-recognition-templates/{id}/restore', ni);
+  r.get('/api/trade-document-recognition-templates', ni);
+  r.get('/api/trade-document-imports/{id}/source', ni);
+  r.delete('/api/trade-document-imports/{id}', ni);
+  r.post('/api/trade-documents', ni);
+  r.patch('/api/trade-documents/{id}', ni);
+  r.post('/api/trade-documents/{id}/revision', ni);
+  r.post('/api/trade-documents/{id}/convert', ni);
+  r.post('/api/trade-documents/{id}/submit-approval', ni);
+  r.post('/api/trade-documents/{id}/approve', ni);
+  r.post('/api/trade-documents/{id}/reject', ni);
+  r.post('/api/trade-documents/{id}/send', ni);
+  r.post('/api/trade-documents/{id}/export', ni);
+  r.post('/api/trade-documents/{id}/export-xlsx', ni);
+  r.post('/api/trade-documents/{id}/preview-xlsx', ni);
+  r.patch('/api/trade-documents/{id}/excel-options', ni);
+  r.get('/api/quote-history/{id}', ni);
+  r.post('/api/customs-documents/export', ni);
+  r.get('/api/document-assets', ni);
+  r.post('/api/document-assets/letterheads', ni);
+  r.post('/api/document-assets/stamps', ni);
+  r.post('/api/document-assets/signatures', ni);
+  r.post('/api/document-assets/upload', ni);
+  r.delete('/api/document-assets/letterheads/{id}', ni);
+  r.delete('/api/document-assets/stamps/{id}', ni);
+  r.delete('/api/document-assets/signatures/{id}', ni);
+
+  // 未匹配兜底（保持原 404 形状）。
+  r.fallback((ctx) => ctx.status(404).json(fail404()));
 }
 
 export default definePlugin({
   name: 'documents',
   version: '0.1.0',
+  runtime: 'nodejs',
 
   setup(app) {
-    // OPTIONS 预检短路 + CORS（与迁移前 applyCors 逐头一致）。
-    app.use((req, res) => {
-      const cors = {
-        'Access-Control-Allow-Origin': req.headers.origin || '*',
-        'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, X-Team-Id',
-      };
-      if (req.method === 'OPTIONS') return { status: 204, headers: cors, body: '' };
-      return { ...res, headers: { ...(res.headers || {}), ...cors } };
+    app.on('start', () => {
+      app.logger.info('[documents] plugin started (nodejs runtime, ctx model)');
     });
-
-    const r = app.createRouter();
-    r.get('/api/documents/health', () => jsonOut({ status: 'ok', version: '0.1.0' }));
-    r.get('/api/trade-document-templates', () => jsonOut({ templates: INTERNAL_TEMPLATES }));
-    r.get('/api/document-defaults', (req) => jsonOut({ profile: profileFor(req), canManage: false }));
-    r.put('/api/document-defaults', (req) => {
-      let body;
-      try { body = JSON.parse(decodeBody(req) || ''); } catch { return jsonOut({ message: '请求体不是合法 JSON', code: 'BAD_REQUEST' }, 400); }
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        return jsonOut({ message: '请求体必须是对象', code: 'BAD_REQUEST' }, 400);
-      }
-      const teamId = String(req.headers['x-team-id'] || 'default');
-      const next = sanitizeProfile(body, profileFor(req));
-      next.teamId = teamId;
-      next.updatedAt = new Date().toISOString();
-      teamProfiles.set(teamId, next);
-      return jsonOut({ profile: next, canManage: true });
+    app.on('stop', () => {
+      // 无长驻资源需要清理
     });
-    // 骨架未覆盖的业务端点（导入分析、单据 CRUD、审批流、转换导出、单据资产）一律 501。
-    const ni = () => notImplemented();
-    r.get('/api/trade-documents', ni);
-    r.get('/api/trade-documents/history', ni);
-    r.get('/api/quote-history', ni);
-    r.get('/api/trade-document-imports', ni);
-    r.post('/api/trade-document-imports/analyze', ni);
-    r.post('/api/trade-document-imports/analyze-ocr', ni);
-    r.post('/api/trade-document-imports/{id}/confirm', ni);
-    r.post('/api/trade-document-imports/{id}/recognition-template', ni);
-    r.post('/api/trade-document-recognition-templates/{id}/archive', ni);
-    r.post('/api/trade-document-recognition-templates/{id}/restore', ni);
-    r.get('/api/trade-document-recognition-templates', ni);
-    r.get('/api/trade-document-imports/{id}/source', ni);
-    r.delete('/api/trade-document-imports/{id}', ni);
-    r.post('/api/trade-documents', ni);
-    r.patch('/api/trade-documents/{id}', ni);
-    r.post('/api/trade-documents/{id}/revision', ni);
-    r.post('/api/trade-documents/{id}/convert', ni);
-    r.post('/api/trade-documents/{id}/submit-approval', ni);
-    r.post('/api/trade-documents/{id}/approve', ni);
-    r.post('/api/trade-documents/{id}/reject', ni);
-    r.post('/api/trade-documents/{id}/send', ni);
-    r.post('/api/trade-documents/{id}/export', ni);
-    r.post('/api/trade-documents/{id}/export-xlsx', ni);
-    r.post('/api/trade-documents/{id}/preview-xlsx', ni);
-    r.patch('/api/trade-documents/{id}/excel-options', ni);
-    r.get('/api/quote-history/{id}', ni);
-    r.post('/api/customs-documents/export', ni);
-    r.get('/api/document-assets', ni);
-    r.post('/api/document-assets/letterheads', ni);
-    r.post('/api/document-assets/stamps', ni);
-    r.post('/api/document-assets/signatures', ni);
-    r.post('/api/document-assets/upload', ni);
-    r.delete('/api/document-assets/letterheads/{id}', ni);
-    r.delete('/api/document-assets/stamps/{id}', ni);
-    r.delete('/api/document-assets/signatures/{id}', ni);
-
-    // 未匹配兜底（保持原 404 形状）。
-    app.onFallback(() => jsonOut({ message: 'documents 插件没有这个路径', code: 'NOT_FOUND' }, 404));
+    registerRoutes(app);
   },
 });
-
-// nodejs 通用外壳：HTTP 服务 + notifyHTTPProxy 握手 + SIGTERM 优雅停机
-//（docs/plugins.md 8.6）。插件本体只剩 definePlugin 定义。
-// IIFE 打包时 module.exports 形状：CJS bundle 里 default 导出即本文件唯一导出。
-const self = typeof module !== 'undefined' && module.exports ? module.exports : undefined;
-if (typeof process !== 'undefined' && process.versions?.node && self && self.default) {
-  startNodeServer(self.default);
-}

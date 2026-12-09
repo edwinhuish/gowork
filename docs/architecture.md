@@ -10,7 +10,7 @@
 ├── apps/
 │   ├── server/            Go 服务（Fuego + gorm）
 │   │   ├── AGENTS.md      后端规范正本
-│   │   ├── docs/          端内专项规范（现有：plugins.md 插件体系）
+│   │   ├── docs/          端内专项规范（现有：plugins.md 插件实现原理、plugin-dev.md 插件开发指南）
 │   │   ├── plugins/       内置插件源码正本（目录名=插件名；纯 TS 源码目录，无 package.json；
 │   │   │                      宿主装载期经 esbuild 编译；sdk.d.ts 是构建期生成的类型声明）
 │   │   ├── docker-compose.yml  本端开发容器（postgres / mysql / redis，按需拉起）
@@ -142,7 +142,8 @@ repository 只接 ctx 与 *gorm.DB、service 依赖仓储接口、handler 只做
 | 怎么跑起来、命令、占位替换 | [`../README.md`](../README.md) |
 | 怎么把前端 / 后端整端换成别的工程 | [`../README.md`](../README.md)「替换前端 / 替换后端」 |
 | 后端怎么改 | [`../apps/server/AGENTS.md`](../apps/server/AGENTS.md) |
-| 插件怎么设计、怎么加 | [`../apps/server/docs/plugins.md`](../apps/server/docs/plugins.md) |
+| 插件宿主怎么实现（原理） | [`../apps/server/docs/plugins.md`](../apps/server/docs/plugins.md) |
+| 插件怎么写（开发指南） | [`../apps/server/docs/plugin-dev.md`](../apps/server/docs/plugin-dev.md) |
 | 前端怎么改 | [`../apps/web/AGENTS.md`](../apps/web/AGENTS.md) |
 | 接口形状、错误码、分页、鉴权 | [`contracts/api.md`](contracts/api.md) |
 | 改哪端、读哪份、命名规则、自治边界 | [`../AGENTS.md`](../AGENTS.md) |

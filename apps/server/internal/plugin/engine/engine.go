@@ -11,9 +11,11 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -183,14 +185,6 @@ func (Goja) evalJSONString(vm VM, res EvalResult) (string, error) {
 	return "", errors.New(errNotString)
 }
 
-func isPromiseValue(v goja.Value) bool {
-	if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
-		return false
-	}
-	_, isPromise := v.Export().(*goja.Promise)
-	return isPromise
-}
-
 // evalLock 防止并发求值踩 goja 单线程运行时（Runtime.Invoke 已有一把锁，
 // 这里是引擎级兜底）。
 var evalLock sync.Mutex
@@ -267,6 +261,54 @@ type Runtime struct {
 // Name 返回插件名（日志 / 健康检查用）。
 func (rt *Runtime) Name() string { return rt.name }
 
+// HTTPProxyRoute 是插件声明的路由级反代表项（definePlugin 里
+// app.router.httpProxy(route, target) 的注册序）。
+type HTTPProxyRoute struct {
+	// Route 是插件内相对路径（可含 {param} 段）。
+	Route string
+	// Target 是转发目标（http/https，可能省略端口 = 拨号时按 80/443 补默认）。
+	Target string
+}
+
+// DeclaredHTTPProxies 读取插件 setup 内 app.router.httpProxy(route, target)
+// 声明的反代路由表（definePlugin 挂在 CompiledPlugin 的 __httpProxies 访问器
+// 上；setup 在 init 期已执行，声明在此可见）。按注册顺序返回；未声明返回 nil。
+// 仅供宿主装载期调用一次。
+func (rt *Runtime) DeclaredHTTPProxies() []HTTPProxyRoute {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	g, ok := rt.eng.(Goja)
+	if !ok {
+		return nil
+	}
+	res, err := g.eval(rt.vm, `(function () {
+  var p = (typeof __plugin === "object" && __plugin !== null && __plugin.compiled) ? __plugin.compiled : null;
+  var arr = (p && typeof p.__httpProxies === "function") ? p.__httpProxies() : [];
+  if (!arr || typeof arr.length !== "number") return "[]";
+  var out = [];
+  for (var i = 0; i < arr.length; i++) {
+    var e = arr[i];
+    if (e && typeof e.route === "string" && typeof e.target === "string") {
+      out.push({ route: e.route, target: e.target });
+    }
+  }
+  return JSON.stringify(out);
+})()`)
+	if err != nil {
+		return nil
+	}
+	s, err := g.evalJSONString(rt.vm, res)
+	if err != nil {
+		return nil
+	}
+	var routes []HTTPProxyRoute
+	if err := json.Unmarshal([]byte(s), &routes); err != nil {
+		slog.Warn("插件反代路由表解析失败", "plugin", rt.name, "err", err)
+		return nil
+	}
+	return routes
+}
+
 // StopTimeout 是 Close 时调 onStop 的默认预算（plugins.md 第 5 节 deinit 10s）。
 const StopTimeout = 10 * time.Second
 
@@ -284,30 +326,57 @@ func (rt *Runtime) Close() {
 	rt.eng.Close(rt.vm)
 }
 
-// InvokeHTTP 调用插件的 onRequest(reqJSON) -> HTTPResponseJSON（可 async）。
+// InvokeHTTP 调用插件的 onRequest(reqJSON) -> 响应帧（可 async）。
 //
 // reqJSON 是宿主组装的 HTTP 请求 JSON 字符串（形状见 plugins.md「HTTP 过桥协议」）；
-// 返回值是插件返回的 HTTP 响应 JSON 字符串。超时用 wall-clock + Interrupt；
-// 中断后 ClearInterrupt 复位闸门。错误文案不外泄栈细节（对外折叠由 host 做）。
-func (rt *Runtime) InvokeHTTP(ctx context.Context, reqJSON string) (string, error) {
+// 返回值是响应帧 <status> \x1f <enc> \x1f <headersJSON> \x1f [body]：enc=t 时
+// body 是帧第 4 段（rawBody 恒 nil）；enc=bin 时帧第 4 段恒空，真实字节经 glue
+// 挂在 __plugin.__res 的 Uint8Array 二次导出进 rawBody。超时用 wall-clock +
+// Interrupt；中断后 ClearInterrupt 复位闸门。错误文案不外泄栈细节（对外折叠由
+// host 做），帧合法性校验也在 host。
+func (rt *Runtime) InvokeHTTP(ctx context.Context, reqJSON string) (frame string, rawBody []byte, err error) {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
 	g, ok := rt.eng.(Goja)
 	if !ok {
-		return "", errors.New("engine: 未知引擎实现")
+		return "", nil, errors.New("engine: 未知引擎实现")
 	}
 	g.ClearInterrupt(rt.vm)
 	// 请求入口查找：CompiledPlugin（callOnInit 时已挂到 __plugin.compiled，若
 	// definePlugin 的 default 导出被识别）一级，其次约定导出链 onRequest：
-	// __plugin_exports（entry 导出）、__plugin（顶层登记）、全局函数。返回值归一
-	// 化为 JSON 字符串：SDK 的 handler 返回 HTTPResponse 对象，插件手写也可直接
-	// 返回 JSON 字符串；async（Promise）在 then 里做同一归一化，微任务由下方
-	// Drain 泵完。
+	// __plugin_exports（entry 导出）、__plugin（顶层登记）、全局函数。返回值经
+	// norm 归一化为响应帧：SDK 的 handler 返回 Response 对象（body 为
+	// string / Uint8Array / ArrayBuffer），非对象返回一律 undefined（宿主折叠
+	// 500，不再接受手写 JSON 字符串）；async（Promise）在 then 里做同一归一化，
+	// 微任务由下方 Drain 泵完。
+	//
+	// norm 要点（响应路径帧化协议 v3）：
+	//   - ArrayBuffer 在 glue 统一归一为 Uint8Array（goja 对 ArrayBuffer 的
+	//     Export 产出 goja.ArrayBuffer 结构体而非 []byte，Go 侧只做单一断言）；
+	//   - 文本 body 显式 String() 归一 + null 兜底（防 "undefined" 字面量与
+	//     "[object Object]"）；
+	//   - __plugin.__res 仅 bin 路径挂载（文本请求零全局引用，免二次置空）；
+	//   - Object.assign / == null：全函数 ES5 风格（对象展开是 ES2018，?? 不被
+	//     旧 goja 支持）。
 	expr := fmt.Sprintf(`(function (req) {
+  function norm(x) {
+    if (x == null || typeof x !== "object") return undefined;
+    if (typeof x.file === "string" && x.file !== "") {
+      // 文件引用：路径进帧第 4 段，字节不进沙箱（宿主按插件目录读盘直写）。
+      // headersJSON 的转义保证路径里的控制字符不可能破坏帧边界。
+      return (x.status || 200) + "\x1f" + "file" + "\x1f"
+           + JSON.stringify(x.headers || {}) + "\x1f" + x.file;
+    }
+    if (x.body instanceof ArrayBuffer) x = Object.assign({}, x, { body: new Uint8Array(x.body) });
+    var bin = x.body instanceof Uint8Array;
+    var body = bin ? "" : String(x.body == null ? "" : x.body);
+    if (bin) __plugin.__res = x;
+    return (x.status || 200) + "\x1f" + (bin ? "bin" : "t") + "\x1f"
+         + JSON.stringify(x.headers || {}) + "\x1f" + body;
+  }
   var p = (typeof __plugin !== "undefined" && __plugin.compiled) ? __plugin.compiled : null;
   if (p !== null) {
-    function norm(x) { return (typeof x === "string") ? x : JSON.stringify(x); }
     var r = p.dispatch(req);
     return (r && typeof r.then === "function") ? r.then(norm) : norm(r);
   }
@@ -316,14 +385,14 @@ func (rt *Runtime) InvokeHTTP(ctx context.Context, reqJSON string) (string, erro
     : (typeof __plugin.onRequest === "function") ? __plugin.onRequest
     : (typeof onRequest === "function") ? onRequest : null;
   if (f === null) return undefined;
-  function norm(x) { return (typeof x === "string") ? x : JSON.stringify(x); }
   var r = f(req);
   return (r && typeof r.then === "function") ? r.then(norm) : norm(r);
 })(%s)`, reqJSON)
 
 	type outcome struct {
-		res string
-		err error
+		frame   string
+		rawBody []byte
+		err     error
 	}
 	done := make(chan outcome, 1)
 	go func() {
@@ -337,7 +406,15 @@ func (rt *Runtime) InvokeHTTP(ctx context.Context, reqJSON string) (string, erro
 			if err != nil && err.Error() == errNotString {
 				err = errors.New("插件未实现 onRequest")
 			}
-			done <- outcome{res: s, err: err}
+			if err == nil && frameEnc(s) == "bin" {
+				// bin 路径：导出 glue 挂在 __plugin.__res 的字节体（导出后函数内
+				// 立即置空——内存即释，不驻留到下次请求）。
+				var b []byte
+				b, err = g.exportBinBody(rt.vm)
+				done <- outcome{frame: s, rawBody: b, err: err}
+				return
+			}
+			done <- outcome{frame: s, err: err}
 			return
 		}
 		done <- outcome{err: err}
@@ -345,12 +422,53 @@ func (rt *Runtime) InvokeHTTP(ctx context.Context, reqJSON string) (string, erro
 
 	select {
 	case o := <-done:
-		return o.res, o.err
+		return o.frame, o.rawBody, o.err
 	case <-ctx.Done():
 		g.Interrupt(rt.vm)
 		<-done // 回收 goroutine
-		return "", ctx.Err()
+		return "", nil, ctx.Err()
 	}
+}
+
+// frameEnc 取响应帧第 2 段 enc（"t" / "bin"）；帧不合法返回空串——engine 只用它
+// 判断是否需要二次导出字节体，帧合法性校验由 host 做。
+func frameEnc(frame string) string {
+	_, rest, ok := strings.Cut(frame, "\x1f")
+	if !ok {
+		return ""
+	}
+	enc, _, _ := strings.Cut(rest, "\x1f")
+	return enc
+}
+
+// exportBinBody 导出 bin 路径响应体：glue 的 norm 已把原始响应对象挂在
+// __plugin.__res，这里取其 body（Uint8Array）Export 为 []byte 并立刻置空
+// __plugin.__res（内存即释）。goja 对 Uint8Array 的 Export 产出共享底层存储的
+// []byte（spike 证实，宿主侧只读使用，不得再改写）；ArrayBuffer 分支为防御
+// （glue 已归一，正常不触达）。
+func (Goja) exportBinBody(vm VM) ([]byte, error) {
+	if _, ok := vm.(gojaVM); !ok {
+		return nil, errors.New("engine: VM 类型不匹配")
+	}
+	res, err := Goja{}.eval(vm, `(function () {
+  var x = (typeof __plugin === "object" && __plugin !== null) ? __plugin.__res : null;
+  __plugin.__res = null;
+  return (x == null) ? null : x.body;
+})()`)
+	if err != nil {
+		return nil, fmt.Errorf("engine: 导出二进制响应体: %w", err)
+	}
+	v, ok := res.v.raw.(goja.Value)
+	if !ok {
+		return nil, errors.New("engine: 结果类型不匹配")
+	}
+	switch b := v.Export().(type) {
+	case []byte:
+		return b, nil
+	case goja.ArrayBuffer:
+		return b.Bytes(), nil
+	}
+	return nil, errors.New("engine: 二进制响应体不是 Uint8Array")
 }
 
 // 接口断言：实现漂移在编译期报错。

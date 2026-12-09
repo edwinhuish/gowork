@@ -135,7 +135,7 @@ default 插件，流式出口放 nodejs 插件——需要「轻量部分在沙�
 ```ts
 // 路由内：ctx.call 自动带上本次请求的追踪与鉴权上下文
 app.router.get("/customers/{id}", async (ctx) => {
-  const { customer } = await ctx.call("crm.customer.get", { id: ctx.req.params.id });
+  const { customer } = await ctx.call("crm.customer.get", { id: ctx.req.param("id") });
   return ctx.json(customer);
 });
 ```
@@ -158,13 +158,13 @@ app.router.get("/customers/{id}", async (ctx) => {
 ### 6.2 普通路由
 
 ```ts
-app.router.get("/notes/{id}", (ctx) => ctx.json({ id: ctx.req.params.id }));
+app.router.get("/notes/{id}", (ctx) => ctx.json({ id: ctx.req.param("id") }));
 ```
 
 - 方法注册器：`get` / `post` / `put` / `patch` / `delete` / `all`（`all` 任意方法命中）。
 - handler 签名统一 `(ctx) => ResponseValue | Promise<ResponseValue>`：`ctx` 是本次请求的
   统一上下文（6.6 节），构造响应值并 `return` 它。
-- 路径参数用 `{param}` 语法，匹配后注入 `ctx.req.params`；query 不参与匹配（只看路径段）。
+- 路径参数用 `{param}` 语法，匹配后经 `ctx.req.param(name)` 取；query 不参与匹配（只看路径段）。
 - 同一路径方法不符返回 `405`（带 `Allow` 头，收集该路径全部已注册方法）。
 
 ### 6.3 中间件：use(ctx, next)
@@ -173,8 +173,8 @@ app.router.get("/notes/{id}", (ctx) => ctx.json({ id: ctx.req.params.id }));
 app.router.use((ctx, next) => { ... });
 ```
 
-`use(fn)` 注册中间件，两参 `(ctx, next)`，在路由匹配**之前**执行（此时尚未匹配具体路由，
-`ctx.req.params` 为空对象），按注册顺序串链：
+`use(fn)` 注册中间件，两参 `(ctx, next)`，在路由匹配**之前**执行（此时未命中具体路由，
+`ctx.req.param(name)` 全部返回 `undefined`），按注册顺序串链：
 
 - `next()` 放行到链上剩余部分，**返回内层产出的响应值**（`ResponseValue |
   Promise<ResponseValue>`，含后续中间件与路由 handler 的产出）——不是无内容的
@@ -200,7 +200,7 @@ app.on("error", (err, ctx) => { ... });
 链上任何同步 throw 或 Promise reject 均终止本次分发，交给 `app.on("error", fn)`
 注册的**全局错误处理**（注册在 app 上，不在路由器上）：
 
-- `fn` 第二个参数是本次请求的 `ctx`（RequestContext，6.6 节）：直接
+- `fn` 第二个参数是本次请求的 `ctx`（Context，6.6 节）：直接
   `ctx.status(500).json(...)` 构造错误响应，或读 `ctx.req.path` 记录错误现场；
 - 返回响应值即作为本次 HTTP 响应；未返回合法响应值（如返回 `undefined` / `null`）或
   再抛错 → 宿主兜底 `500 {message:'internal error'}`，真实原因只进日志；
@@ -265,20 +265,23 @@ export default definePlugin({
 
 ### 6.6 统一上下文 ctx
 
-`ctx` 是按请求新建的统一上下文（类型 `RequestContext`），路由 handler、中间件与
+`ctx` 是按请求新建的统一上下文（类型 `Context`），路由 handler、中间件与
 error 钩子拿到的是同一个对象：请求收拢在 `ctx.req` 下，响应构造器平铺在 `ctx` 顶层，
 请求级动作调用挂在 `ctx.call`（第 5 节）。
 
-`ctx.req`（宿主组装下发）：
+`ctx.req`（类型 `Request`，hono 风格；宿主组装下发，便捷方法由 SDK 注入）：
 
 | 成员 | 说明 |
 |---|---|
-| `method` / `path` | 方法与路径；`path` 无 query，完整地址（含 query）在 `url` |
-| `params` | 路径参数（`{param}` 匹配后注入）；中间件阶段为空对象 |
-| `query` | 多值查询参数 `Record<string, string[]>` |
-| `headers` | 请求头，小写键；Cookie 已被宿主剥除（凭据不出宿主） |
-| `body` | 请求体 UTF-8 文本（已解码）；空体为空串 |
-| `get(name)` | 大小写不敏感读请求头，不存在返回 undefined |
+| `path` / `url` / `method` | 属性仅这三个：路径（无 query）、完整地址（含 query）、方法 |
+| `param(name)` | 取单个路径参数（`{param}` 匹配后注入），不存在返回 `undefined` |
+| `query(name)` | 取单个查询参数（多值取第一个），不存在返回 `undefined` |
+| `queries(name)` | 取查询参数全部值 `string[]`，不存在返回 `undefined` |
+| `header(name)` | 大小写不敏感读请求头，不存在返回 `undefined` |
+| `json()` | 请求体按 JSON 解析；空体 / 非法 JSON 返回 `undefined`（不抛错） |
+
+原始过桥记录（headers / 原始 query / params / body 文本）不对插件暴露——一律经上述
+取值方法访问。
 
 响应构造器（终端构造器直接产出响应值，handler `return` 它）：
 
@@ -389,9 +392,9 @@ setup 注入的 `app.router`，需要反代就用 `app.router.httpProxy`（6.5 �
 |---|---|---|---|
 | `"start"` | 插件加载完成后 | `(ctx: LifecycleContext) => void \| Promise<void>` | 可多次注册，按注册顺序串行执行；抛错或 reject 即装载失败 |
 | `"stop"` | 卸载或宿主关闭前 | `(ctx: LifecycleContext) => void \| Promise<void>` | 可多次注册，按注册顺序串行执行；失败记 warn，不阻塞销毁 |
-| `"error"` | 请求链上任何错误（6.4 节） | `(err, ctx: RequestContext) => ResponseValue \| Promise<ResponseValue> \| void` | 以最后一次注册为准；返回响应值即生效，未返回合法响应值（如返回 `undefined` / `null`）或再抛错 → 默认 500 |
+| `"error"` | 请求链上任何错误（6.4 节） | `(err, ctx: Context) => ResponseValue \| Promise<ResponseValue> \| void` | 以最后一次注册为准；返回响应值即生效，未返回合法响应值（如返回 `undefined` / `null`）或再抛错 → 默认 500 |
 
-上下文类型分两档（6.6 节）：**`RequestContext`**（路由、中间件、error 钩子——含 `req`、
+上下文类型分两档（6.6 节）：**`Context`**（路由、中间件、error 钩子——含 `req`、
 响应构造器、`call`）与 **`LifecycleContext`**（start / stop——仅挂载 `call` 等全局能力）。
 
 宿主只认 default 导出为 `definePlugin` 的产物。
@@ -399,8 +402,8 @@ setup 注入的 `app.router`，需要反代就用 `app.router.httpProxy`（6.5 �
 ### 9.3 路由器
 
 - `get/post/put/patch/delete/all(path, handler)` 注册路由（6.2 节）：handler 统一
-  `(ctx) => ResponseValue | Promise<ResponseValue>`；`{param}` 路径参数注入
-  `ctx.req.params`；query 不参与匹配。
+  `(ctx) => ResponseValue | Promise<ResponseValue>`；`{param}` 路径参数经
+  `ctx.req.param(name)` 取；query 不参与匹配。
 - `use(fn)` 两参 `(ctx, next)` 中间件（6.3 节）：没有路径限定、没有子路由器挂载。
   需要「只对某段路径生效」时在中间件里用 `ctx.req.path` 自行判断；需要分组路由时用
   `createRouter(prefix)`。
@@ -429,7 +432,7 @@ export default definePlugin({
     // 路径限定在中间件里自行判断。
     app.router.use((ctx, next) => {
       if (!ctx.req.path.startsWith("/admin/")) return next();
-      if (ctx.req.get("x-admin-key") === "secret") return next();
+      if (ctx.req.header("x-admin-key") === "secret") return next();
       return ctx.status(401).json({ message: "unauthorized" }); // 前置短路
     });
     // 全局错误处理：第二参是当前请求 ctx（6.6 节），直接构造响应。
@@ -439,18 +442,18 @@ export default definePlugin({
     });
     // 路由：ctx 构造响应值，handler return 它。
     app.router.get("/items/{id}", (ctx) =>
-      ctx.json({ id: ctx.req.params.id, echo: ctx.req.body }));
+      ctx.json({ id: ctx.req.param("id"), echo: ctx.req.json() }));
     app.router.get("/teapot", (ctx) => ctx.status(418).header("X-Why", "teapot").send("short and stout"));
     app.router.post("/items", (ctx) =>
-      ctx.json(JSON.parse(ctx.req.body), { status: 201 }));
+      ctx.json(ctx.req.json(), { status: 201 }));
     // 请求内调宿主动作：await ctx.call，追踪与鉴权上下文由宿主绑定（第 5 节）。
     app.router.get("/customers/{id}", async (ctx) => {
-      const { customer } = await ctx.call("crm.customer.get", { id: ctx.req.params.id });
+      const { customer } = await ctx.call("crm.customer.get", { id: ctx.req.param("id") });
       return ctx.json(customer);
     });
     // 子路由器分组 + 任意方法路由。
     const api = app.router.createRouter("/api");
-    api.get("/whoami", (ctx) => ctx.json({ ua: ctx.req.get("user-agent") || null }));
+    api.get("/whoami", (ctx) => ctx.json({ ua: ctx.req.header("user-agent") || null }));
     app.router.all("/ping-any", (ctx) => ctx.json({ method: ctx.req.method }));
     app.router.fallback((ctx) => ctx.json({ message: "nope" }, { status: 404 }));
     // 生命周期钩子：入参是 LifecycleContext（仅 ctx.call，无 req 与响应构造器）。

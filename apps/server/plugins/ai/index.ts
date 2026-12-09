@@ -1,4 +1,4 @@
-// ai 插件 · 入口（definePlugin 声明式定义 + 批次 1 宿主兼容层）
+// ai 插件 · 入口（definePlugin 声明式定义，统一上下文 ctx 模型）
 //
 // 对拍基准（既有系统 /tmp/deploy-hoisted/src/routes/ai-engine.ts 与
 // ai-engine-settings.ts，调研结论见 AGENTS.md 插件一节）：
@@ -12,15 +12,16 @@
 //   GET  /api/ai-engine/jobs/:id         轮询引擎作业（最多等 20s；结果留档幂等）
 //
 // 形态：default runtime（宿主内嵌引擎）。definePlugin 声明式定义
-// （docs/plugins.md 8.6）：宿主把 default 导出识别为 CompiledPlugin，按
-// init/start/stop/dispatch 四方法对接（basePath/pluginDir/logger 由宿主注入）。
+// （docs/plugin-dev.md 2.2/9 节）：宿主把 default 导出识别为 CompiledPlugin，按
+// init/start/stop/dispatch 四方法对接。setup 只拿 PluginApp——生命周期钩子用
+// app.on("start"/"stop")，路由在 app.router 上注册。
 //
 // 已实现（形状对拍，真实引擎未接）：
 //   GET  /api/ai/health      健康检查
 //   GET  /api/ai-engine/settings           白名单与出厂默认全量返回（可写清单/来源/模型/档位
-//                                            与既有系统一致），runner/cliReady 恒 false（骨架无 Runner）
+//                                              与既有系统一致），runner/cliReady 恒 false（骨架无 Runner）
 //   PUT  /api/ai-engine/settings           校验 + clamp 超时（60..86400）+ 白名单回落，内存态保存
-//   GET  /api/ai-engine/jobs/:id           404 {message}（引擎作业存储未接）
+//   GET  /api/ai-engine/jobs/{id}          404 {message}（引擎作业存储未接）
 // 其余端点 501 + {message, code}，让前端按统一错误形状识别「未实现」。
 //
 // 骨架欠账（见 AGENTS.md 插件一节）：
@@ -38,10 +39,10 @@ export default definePlugin({
   version: '0.1.0',
 
   setup(app) {
-    app.onStart(() => {
-      app.logger.info('[ai] plugin started (default runtime, definePlugin model)');
+    app.on('start', () => {
+      app.logger.info('[ai] plugin started (default runtime, ctx model)');
     });
-    app.onStop(() => {
+    app.on('stop', () => {
       // 无长驻资源需要清理
     });
     registerRoutes(app);

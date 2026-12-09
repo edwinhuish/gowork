@@ -28,17 +28,13 @@ type Plugin struct {
 	Name        string
 	Version     string
 	Runtime     string
-	HasCode     bool
-	Engine      string // 仅 default 且有 entry 时有值
+	Engine      string // 仅 default 有值
 	State       State
 	Dir         string // 插件包目录
 	ZipSHA256   string
 	EntrySHA256 string
 	PublicDir   string
 	Permissions []string
-	// HTTPProxy 为 manifest httpProxy 的静态值（URL 或 dynamic）；运行期实际反代
-	// 目标由 host 维护（dynamic 时等插件通知，URL 时即为该地址）。
-	HTTPProxy string
 }
 
 // Registry 是线程安全的插件集合。
