@@ -83,6 +83,7 @@ var models = []any{
 	&model.Problem{},
 	&model.Product{},
 	&model.TeamSystemSettings{},
+	&model.AppSetting{},
 	&model.Shipment{},
 	&model.CommissionProduct{},
 	&model.CommissionRule{},
@@ -404,7 +405,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 	var pluginActions *pluginbridge.Registry
 	if cfg.Plugin.Dir != "" {
 		pluginActions = pluginbridge.New()
-		registerPluginActions(pluginActions, customerSvc, log)
+		registerPluginActions(pluginActions, customerSvc, repository.NewAppSettingRepository(db), log)
 		pluginHost = pluginhost.New(pluginhost.Config{
 			Dir:                    cfg.Plugin.Dir,
 			Enabled:                cfg.Plugin.PluginEnabled(),
@@ -479,12 +480,15 @@ func pluginHostHandler(h *pluginhost.Host) http.Handler {
 // registerPluginActions 装配宿主动作注册表（bootstrap 是唯一登记处，运行期只读）。
 //
 // 动作名是稳定的对外契约：插件以 action:call:<name> 声明权限后经 ctx.call 调用，
-// payload / 结果都是 JSON。这里登记的是「插件合理需要、宿主已具备」的最小集——
-// 客户只读查询（crm.customer.list / .get）：whatsapp 绑定、documents 出口单据
-// 都要以客户为锚点，宿主 customerService 已有可见性判定，直接复用。
+// payload / 结果都是 JSON。这里登记的是「插件合理需要、宿主已具备」的最小集：
+//   - crm.customer.list / .get：客户只读查询（whatsapp 绑定、documents 出口单据
+//     都要以客户为锚点，宿主 customerService 已有可见性判定，直接复用）；
+//   - kv.get / kv.set：app_settings KV 持久化（ai 引擎设置等；带 gowork.kv: 前缀
+//     命名空间，插件不能读写任意键）。
+//
 // 动作体不做二次鉴权：Caller 已按插件 manifest 的 action:call 权限守门，
 // 业务级可见性由 service 按 actor 判定（actor 取宿主透传的身份）。
-func registerPluginActions(reg *pluginbridge.Registry, customerSvc service.CustomerService, log *slog.Logger) {
+func registerPluginActions(reg *pluginbridge.Registry, customerSvc service.CustomerService, settingRepo repository.AppSettingRepository, log *slog.Logger) {
 	// crm.customer.list：{scope?: "mine"|"public"|"team"} → CustomerListResponse。
 	reg.Register("crm.customer.list", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
 		var req struct {
@@ -524,7 +528,40 @@ func registerPluginActions(reg *pluginbridge.Registry, customerSvc service.Custo
 		return nil, errs.ErrNotFound
 	})
 
-	log.Info("宿主动作注册表已装配", "actions", 2)
+	// kv.get / kv.set：app_settings 持久化（命名空间前缀强制 gowork.kv.，插件
+	// 不能读写任意键；原始 GoodJob 的 app_settings 表同形，键自组命名空间）。
+	const kvPrefix = "gowork.kv."
+	reg.Register("kv.get", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		var req struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(payload, &req); err != nil || req.Key == "" {
+			return nil, errs.BadRequest("payload 必须是 {key}")
+		}
+		val, err := settingRepo.Get(ctx, kvPrefix+req.Key)
+		if err != nil {
+			return nil, err // NotFound 原样上抛（插件 catch 后按未初始化处理）
+		}
+		return json.Marshal(map[string]string{"value": val})
+	})
+	reg.Register("kv.set", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		var req struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		}
+		if err := json.Unmarshal(payload, &req); err != nil || req.Key == "" {
+			return nil, errs.BadRequest("payload 必须是 {key, value}")
+		}
+		if len(req.Value) > 64<<10 {
+			return nil, errs.BadRequest("value 超过 64KB 上限")
+		}
+		if err := settingRepo.Set(ctx, kvPrefix+req.Key, req.Value); err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]bool{"ok": true})
+	})
+
+	log.Info("宿主动作注册表已装配", "actions", reg.Len())
 }
 
 // Close 释放进程级资源，按依赖倒序关闭。调度器先停：任务体可能还在读库，

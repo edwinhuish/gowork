@@ -160,6 +160,8 @@ default 插件，流式出口放 nodejs 插件——需要「轻量部分在沙�
 |---|---|---|---|
 | `crm.customer.list` | `{scope?: "mine"\|"public"\|"team"}` | `{customers: [...], mineCount, publicCount}` | 客户只读清单（宿主可见性口径） |
 | `crm.customer.get` | `{id}` | 客户对象 | 单客户；不存在 / 无权 → 404（catch 到） |
+| `kv.get` | `{key}` | `{value}` | app_settings 读（键强制 `gowork.kv.` 命名空间）；未落库 → 404 |
+| `kv.set` | `{key, value}` | `{ok: true}` | app_settings 写（value ≤ 64KB）；插件域设置持久化 |
 
 ```ts
 // 路由内：ctx.call 自动带上本次请求的追踪与鉴权上下文

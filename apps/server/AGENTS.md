@@ -960,14 +960,14 @@ bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型�
   `constants.ts` / `settings.ts` / `sanitize.ts` / `routes.ts`）：既有系统 AI 引擎有真实后端状态机——引擎作业
   （running/succeeded/failed/cancelled + `GET /api/ai-engine/jobs/:id` 最多 20s 长轮询 +
   结果留档幂等）、获客 prompt 组装与派单、背调三源（crm/ai/cli）、竞标日报、团队设置落库
-  （`TeamAiEngineSettings`）。骨架已实现 `GET /api/ai/health`、
+  （`TeamAiEngineSettings`）。已实现 `GET /api/ai/health`、
   `GET|PUT /api/ai-engine/settings`（三套模型/档位白名单、来源清单、超时 clamp [60,86400]
   与既有系统 `ai-engine-settings.ts` 逐项一致（sanitize 语义同拍：白名单外回落
-  上一次的值、空串=跟随 CLI 默认、档位小写化、非 string 字段不动；进程内存态，键名
-  对拍 `TeamAiEngineSettings`）、
+  上一次的值、空串=跟随 CLI 默认、档位小写化、非 string 字段不动）、
   `GET /api/ai-engine/jobs/:id`（404 形状）；其余端点 501 + `{message, code}`。
-  欠账：引擎作业状态机与持久化、获客派单（Runner 通道）、背调三源、竞标日报、设置落库
-  （重启即回出厂默认）。权限已接：宿主身份透传后 `canManage` = 身份头含
+  欠账：引擎作业状态机与持久化、获客派单（Runner 通道）、背调三源、竞标日报。
+  设置落库已接：kv.set 尽力落库（app_settings `gowork.kv.ai_engine_settings:<teamId>`），
+  GET 异步回填、start 钩子预取——重启不丢。权限已接：宿主身份透传后 `canManage` = 身份头含
   `system.settings.manage`（见「身份透传与 /x/ 鉴权」一段）。
 - **documents**（`plugins/documents/`，`runtime: default`，ctx 统一上下文模型）：既有系统贸易单据域 39 条端点（导入分析/OCR、单据 CRUD、审批状态机
   draft→pending→approved/rejected、转换导出、Excel 渲染 xlsx XML 级操作、单据资产、

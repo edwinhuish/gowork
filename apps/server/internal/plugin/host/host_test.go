@@ -10,10 +10,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"example.com/app/internal/dto"
+	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/plugin/bridge"
 	"example.com/app/internal/plugin/host"
 	"example.com/app/internal/plugin/registry"
@@ -1151,6 +1153,61 @@ func TestAiPluginSkeleton(t *testing.T) {
 	}
 	if w := doBody(h, "POST", "/x/ai/api/ai-engine/acquire", "{}"); w.Code != http.StatusNotImplemented {
 		t.Fatalf("ai acquire 应 501，实际 %d", w.Code)
+	}
+}
+
+// ai 设置落库闭环：kv 动作登记后，PUT settings 经 ctx.call('kv.set') 持久化，
+// 新插件实例 GET settings 回填落库值（重启不丢）。
+func TestAiSettingsPersistence(t *testing.T) {
+	reg := bridge.New()
+	store := map[string]string{}
+	var mu sync.Mutex
+	reg.Register("kv.get", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		var req struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(payload, &req); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		v, ok := store[req.Key]
+		if !ok {
+			return nil, errs.ErrNotFound
+		}
+		return json.Marshal(map[string]string{"value": v})
+	})
+	reg.Register("kv.set", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		var req struct{ Key, Value string }
+		if err := json.Unmarshal(payload, &req); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		store[req.Key] = req.Value
+		mu.Unlock()
+		return json.Marshal(map[string]bool{"ok": true})
+	})
+
+	mk := func() *host.Host {
+		h := host.New(host.Config{Dir: "../../../plugins", Enabled: map[string]bool{"ai": true}}, reg, nil)
+		t.Cleanup(h.Close)
+		loadE5(t, h, "ai")
+		return h
+	}
+
+	// 第一实例：PUT settings（含白名单内自定义值），落库成功。
+	h1 := mk()
+	if w := doBody(h1, "PUT", "/x/ai/api/ai-engine/settings", `{"researchSource":"cli","cliTimeoutSeconds":300}`); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"researchSource":"cli"`) {
+		t.Fatalf("PUT settings: %d %s", w.Code, w.Body.String())
+	}
+
+	// 第二实例（模拟重启）：GET settings 回填落库值，而不是出厂默认。
+	h2 := mk()
+	if w := do(h2, "GET", "/x/ai/api/ai-engine/settings"); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), `"researchSource":"cli"`) ||
+		!strings.Contains(w.Body.String(), `"cliTimeoutSeconds":300`) {
+		t.Fatalf("重启后 settings 应回填落库值: %d %s", w.Code, w.Body.String())
 	}
 }
 

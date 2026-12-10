@@ -16,31 +16,34 @@
 // init/start/stop/dispatch 四方法对接。setup 只拿 PluginApp——生命周期钩子用
 // app.on("start"/"stop")，路由在 app.router 上注册。
 //
-// 已实现（形状对拍，真实引擎未接）：
+// 已实现：
 //   GET  /api/ai/health      健康检查
-//   GET  /api/ai-engine/settings           白名单与出厂默认全量返回（可写清单/来源/模型/档位
-//                                              与既有系统一致），runner/cliReady 恒 false（骨架无 Runner）
-//   PUT  /api/ai-engine/settings           校验 + clamp 超时（60..86400）+ 白名单回落，内存态保存
-//   GET  /api/ai-engine/jobs/{id}          404 {message}（引擎作业存储未接）
+//   GET  /api/ai-engine/settings   白名单与出厂默认全量返回 + kv 落库值回填
+//   PUT  /api/ai-engine/settings   校验 + clamp 超时（60..86400）+ 白名单回落，
+//                              缓存即写即生效，kv.set 尽力落库（重启不丢）
+//   GET  /api/ai-engine/jobs/{id}  404 {message}（引擎作业状态机未接入）
 // 其余端点 501 + {message, code}，让前端按统一错误形状识别「未实现」。
 //
 // 骨架欠账（见 AGENTS.md 插件一节）：
 //   - 引擎作业状态机与持久化（ai_engine_jobs、20s 长轮询、结果留档幂等）未实现；
 //   - 获客 prompt 组装与 CLI 派单（Runner 通道）、背调三源（crm/ai/cli）未实现；
-//   - 竞标日报抓取与生成未实现；
-//   - 设置落库（团队级持久化）未实现——当前是进程内存态，重启即回出厂默认；
-//   - 权限（system.settings.manage）依赖宿主把用户身份传进插件，宿主侧未开放。
+//   - 竞标日报抓取与生成未实现。
 
 import { definePlugin } from '@edwinhuish/gowork-plugin-sdk';
 import { registerRoutes } from './routes';
+import { hydrateSettings } from './settings';
 
 export default definePlugin({
   name: 'ai',
   version: '0.1.0',
+  // bridge 守门：设置持久化走宿主 kv 动作（app_settings，gowork.kv. 命名空间）。
+  permissions: ['action:call:kv'],
 
   setup(app) {
-    app.on('start', () => {
+    app.on('start', (lctx) => {
       app.logger.info('[ai] plugin started (default runtime, ctx model)');
+      // 启动期回填常见团队的落库设置（尽力而为；GET 请求仍会按需再 hydrate）。
+      void hydrateSettings(lctx, ['default']).catch(() => undefined);
     });
     app.on('stop', () => {
       // 无长驻资源需要清理
