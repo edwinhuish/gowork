@@ -1185,9 +1185,11 @@ func TestMcpPluginSkeleton(t *testing.T) {
 		!strings.Contains(w.Body.String(), "-32600") {
 		t.Fatalf("rpc Invalid Request: %d %s", w.Code, w.Body.String())
 	}
+	// tools/call 缺 params.name：按原始语义（调用的工具必须先在发现快照中）回 -32602，
+	// 不再是骨架期的 -32601。
 	if w := rpcDo(`{"jsonrpc":"2.0","id":2,"method":"tools/call"}`); w.Code != http.StatusOK ||
-		!strings.Contains(w.Body.String(), "-32601") {
-		t.Fatalf("rpc 未知 method: %d %s", w.Code, w.Body.String())
+		!strings.Contains(w.Body.String(), "-32602") {
+		t.Fatalf("rpc tools/call 缺 name: %d %s", w.Code, w.Body.String())
 	}
 	if w := doBody(h, "POST", "/x/mcp/api/mcp/connect", ""); w.Code != http.StatusNotImplemented {
 		t.Fatalf("未实现端点应 501，实际 %d", w.Code)

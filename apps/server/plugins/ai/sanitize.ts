@@ -1,5 +1,6 @@
-// ai 插件 · 设置清洗（sanitize 对拍 ai-engine-settings.ts）
-// 白名单外回落旧值；模型接受白名单内或安全字符自定义名；超时 clamp 到 [60, 86400]。
+// ai 插件 · 设置清洗（sanitize 对拍 ai-engine-settings.ts 的 sanitizeTeamAiEngineSettings）
+// 语义逐条对拍：白名单外回落到「上一次的值」（不是清空——清空会产生永不生效的假设置）；
+// 空串是合法值（= 跟随 CLI 默认）；档位小写化；超时只认 number，clamp 到 [60, 86400]。
 import {
   RESEARCH_ENGINE_SOURCES,
   EMAIL_ENGINE_SOURCES,
@@ -22,36 +23,45 @@ export function sanitize(next: Record<string, unknown>, current: TeamSettings): 
   if (next.researchSource !== undefined && RESEARCH_ENGINE_SOURCES.includes(next.researchSource as string)) s.researchSource = next.researchSource as string;
   if (next.emailSource !== undefined && EMAIL_ENGINE_SOURCES.includes(next.emailSource as string)) s.emailSource = next.emailSource as string;
   if (next.cliAdapter !== undefined && AI_ENGINE_ADAPTERS.includes(next.cliAdapter as string)) s.cliAdapter = next.cliAdapter as string;
-  if (next.cliModel !== undefined) {
-    s.cliModel = String(next.cliModel).trim().slice(0, 60);
-    if (s.cliModel && !AI_ENGINE_CLI_MODELS.some((m) => m.id === s.cliModel)) s.cliModel = '';
+  // 模型 / 档位：空串是合法值（= 跟随 CLI 默认）；非空必须在白名单内，否则回落到上一次的值。
+  // 挡在这里的原因：Runner 对非法取值是「静默忽略」，存下去会变成一个永远不生效的假设置。
+  // 非 string 输入字段不动（原始实现 typeof 守卫，落回 fallback）。
+  if (typeof next.cliModel === 'string') {
+    const raw = next.cliModel.trim();
+    if (!raw || AI_ENGINE_CLI_MODELS.some((m) => m.id === raw)) s.cliModel = raw;
   }
-  if (next.cliEffort !== undefined) {
-    s.cliEffort = String(next.cliEffort).trim().slice(0, 20);
-    if (s.cliEffort && !AI_ENGINE_CLI_EFFORTS.includes(s.cliEffort)) s.cliEffort = '';
+  if (typeof next.cliEffort === 'string') {
+    const raw = next.cliEffort.trim().toLowerCase();
+    if (!raw || AI_ENGINE_CLI_EFFORTS.includes(raw)) s.cliEffort = raw;
   }
-  if (next.codexModel !== undefined) {
-    s.codexModel = String(next.codexModel).trim().slice(0, 64);
-    if (s.codexModel && !AI_ENGINE_CODEX_MODELS.some((m) => m.id === s.codexModel)
-      && !AI_ENGINE_CODEX_MODEL_PATTERN.test(s.codexModel)) s.codexModel = current.codexModel;
+  // Codex 模型：空串 = 跟随 Codex 本机配置（合法值，保留）；非空必须符合安全字符规则。
+  if (typeof next.codexModel === 'string') {
+    const raw = next.codexModel.trim();
+    if (!raw || AI_ENGINE_CODEX_MODELS.some((m) => m.id === raw) || AI_ENGINE_CODEX_MODEL_PATTERN.test(raw)) {
+      s.codexModel = raw;
+    }
   }
-  if (next.codexEffort !== undefined) {
-    s.codexEffort = String(next.codexEffort).trim().slice(0, 20);
-    if (s.codexEffort && !AI_ENGINE_CODEX_EFFORTS.includes(s.codexEffort)) s.codexEffort = '';
+  if (typeof next.codexEffort === 'string') {
+    const raw = next.codexEffort.trim().toLowerCase();
+    if (!raw || AI_ENGINE_CODEX_EFFORTS.includes(raw)) s.codexEffort = raw;
   }
-  if (next.museModel !== undefined) {
-    s.museModel = String(next.museModel).trim().slice(0, 64);
-    if (s.museModel && !AI_ENGINE_MUSE_MODELS.some((m) => m.id === s.museModel)
-      && !AI_ENGINE_MUSE_MODEL_PATTERN.test(s.museModel)) s.museModel = current.museModel;
+  // Muse 模型：与 Codex 同样的安全字符规则，空串 = 跟随 Muse 账号默认（合法值，保留）。
+  if (typeof next.museModel === 'string') {
+    const raw = next.museModel.trim();
+    if (!raw || AI_ENGINE_MUSE_MODELS.some((m) => m.id === raw) || AI_ENGINE_MUSE_MODEL_PATTERN.test(raw)) {
+      s.museModel = raw;
+    }
   }
-  if (next.cliWorkspace !== undefined) s.cliWorkspace = String(next.cliWorkspace).trim().slice(0, 1000);
-  if (next.cliTimeoutSeconds !== undefined) {
-    const v = Number(next.cliTimeoutSeconds);
-    s.cliTimeoutSeconds = Number.isFinite(v)
-      ? Math.max(AI_ENGINE_CLI_TIMEOUT_MIN, Math.min(AI_ENGINE_CLI_TIMEOUT_MAX, Math.floor(v)))
+  if (next.cliWorkspace !== undefined && typeof next.cliWorkspace === 'string') {
+    s.cliWorkspace = next.cliWorkspace.trim().slice(0, 1000);
+  }
+  // 超时只认 number（原始实现 typeof === 'number'，非 number 落回 fallback，不走 NaN 兜底）。
+  if (next.cliTimeoutSeconds !== undefined && typeof next.cliTimeoutSeconds === 'number') {
+    s.cliTimeoutSeconds = Number.isFinite(next.cliTimeoutSeconds)
+      ? Math.max(AI_ENGINE_CLI_TIMEOUT_MIN, Math.min(AI_ENGINE_CLI_TIMEOUT_MAX, Math.floor(next.cliTimeoutSeconds)))
       : AI_ENGINE_CLI_TIMEOUT_DEFAULT;
   }
-  if (next.runnerId !== undefined) s.runnerId = String(next.runnerId).trim().slice(0, 80);
+  if (next.runnerId !== undefined && typeof next.runnerId === 'string') s.runnerId = next.runnerId.trim().slice(0, 80);
   return s;
 }
 

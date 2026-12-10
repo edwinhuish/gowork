@@ -18,11 +18,13 @@
 //   GET  /api/mcp/health    健康检查（含 upstream 配置来源）
 //   GET  /api/mcp/catalog   连接器目录形状（对拍 integration catalog：code/name/type）
 //   POST /api/mcp/rpc       JSON-RPC 形状校验：缺 jsonrpc/id/method → -32600；
-//                           method=tools/list 回骨架工具表；其余 method → -32601
+//                           tools/list 回骨架工具表；tools/call 支持内置回声工具
+//                           （unknown 参数/缺 name → -32602「工具未批准」，对拍原始
+//                           INTEGRATION_TOOL_NOT_APPROVED 语义）；其余 → -32601
 // 其余端点 501 + {message, code}，让前端按统一错误形状识别「未实现」。
 //
 // 骨架欠账（见 AGENTS.md 插件一节）：
-//   - 真实 MCP 协议库未接入：tools/call 只回 501，没有 JSON-RPC 会话/SSE 流；
+//   - 真实 MCP 协议库未接入：tools/call 仅支持内置回声工具，没有 JSON-RPC 会话/SSE 流；
 //   - 工具发现（discover 队列）、工具审核（approve/reject）与 stableAlias 只读调用
 //     属集成控制面业务，需要宿主 bridge 动作注册表开放后经 ctx.call 调核心；
 //   - OAuth 型连接器（fake-oauth-mcp）的授权闭环未做；
@@ -68,6 +70,31 @@ function rpc(ctx: Context): Response {
   const m = msg as Record<string, unknown>;
   if (m.method === 'tools/list') {
     return ctx.json({ jsonrpc: '2.0', id: m.id, result: { tools: builtinTools } });
+  }
+  if (m.method === 'tools/call') {
+    // 对拍原始语义：调用的工具必须先出现在发现快照里（stableAlias/remoteName），
+    // 否则报「工具未批准」（原始 INTEGRATION_TOOL_NOT_APPROVED）；参数必须是对象。
+    const params = (m.params && typeof m.params === 'object' && !Array.isArray(m.params))
+      ? (m.params as Record<string, unknown>) : null;
+    const name = params ? String(params.name || '') : '';
+    const tool = builtinTools.find((t) => t.remoteName === name || t.stableAlias === name);
+    if (!tool) {
+      return ctx.json(rpcErrorBody(m.id, -32602, `工具未批准或不存在: ${name || '(缺 name)'}`));
+    }
+    const args = (params!.arguments && typeof params!.arguments === 'object' && !Array.isArray(params!.arguments))
+      ? (params!.arguments as Record<string, unknown>) : {};
+    if (tool.remoteName === 'catalog.echo') {
+      // 回声工具：只回传收到的参数，验证 RPC 形状与宿主链路，无外部副作用。
+      return ctx.json({
+        jsonrpc: '2.0',
+        id: m.id,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify(args) }],
+          isError: false
+        }
+      });
+    }
+    return ctx.json(rpcErrorBody(m.id, -32601, 'Method not found（真实 MCP 协议库未接入）'));
   }
   return ctx.json(rpcErrorBody(m.id, -32601, 'Method not found（真实 MCP 协议库未接入）'));
 }

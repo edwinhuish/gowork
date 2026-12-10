@@ -170,24 +170,32 @@ function profileFor(ctx: Context) {
   return teamProfiles.get(teamId);
 }
 
-const PROFILE_STR_FIELDS = ['seller', 'brandMarkText', 'sellerAddress', 'sellerContact', 'sellerPhone',
-  'sellerEmail', 'sellerWebsite', 'sellerTaxNo', 'bankInfo', 'portLoading', 'notes',
-  'letterheadId', 'stampId', 'signatureId'];
+// ---- 字段上限对拍 documentDefaultProfileSchema（z.string().trim().max(N)）----
+const PROFILE_STR_LIMITS: Record<string, number> = {
+  seller: 240, brandMarkText: 8, sellerAddress: 4000, sellerContact: 200, sellerPhone: 120,
+  sellerEmail: 180, sellerWebsite: 500, sellerTaxNo: 160, bankInfo: 8000, portLoading: 120,
+  notes: 8000, letterheadId: 64, stampId: 64, signatureId: 64
+};
+const LANGUAGES = ['EN', 'ES', 'RU', 'AR', 'ZH'];
+const TEMPLATE_STYLES = ['executive', 'classic', 'compact', 'indigo', 'emerald', 'rose',
+  'slate', 'amber', 'longtec', 'custom-b', 'custom-c'];
 
 function sanitizeProfile(next: Record<string, unknown>, current: Record<string, unknown>) {
   const p = { ...current };
-  for (const f of PROFILE_STR_FIELDS) {
-    if (next[f] !== undefined) p[f] = String(next[f]).trim();
+  for (const [f, max] of Object.entries(PROFILE_STR_LIMITS)) {
+    if (next[f] !== undefined && typeof next[f] === 'string') p[f] = (next[f] as string).trim().slice(0, max);
   }
-  if (next.currency !== undefined) p.currency = String(next.currency).trim().slice(0, 8) || current.currency;
-  if (next.incoterm !== undefined) p.incoterm = String(next.incoterm).trim().slice(0, 16) || current.incoterm;
-  if (next.paymentTerm !== undefined) p.paymentTerm = String(next.paymentTerm).trim().slice(0, 120) || current.paymentTerm;
-  if (next.shippingMethod !== undefined) p.shippingMethod = String(next.shippingMethod).trim().slice(0, 60) || current.shippingMethod;
-  if (next.language !== undefined) p.language = String(next.language).trim().slice(0, 8) || current.language;
-  if (next.templateStyle !== undefined) p.templateStyle = String(next.templateStyle).trim().slice(0, 30) || current.templateStyle;
+  if (next.currency !== undefined && typeof next.currency === 'string') p.currency = next.currency.trim().slice(0, 12) || current.currency;
+  if (next.incoterm !== undefined && typeof next.incoterm === 'string') p.incoterm = next.incoterm.trim().slice(0, 80) || current.incoterm;
+  if (next.paymentTerm !== undefined && typeof next.paymentTerm === 'string') p.paymentTerm = next.paymentTerm.trim().slice(0, 255) || current.paymentTerm;
+  if (next.shippingMethod !== undefined && typeof next.shippingMethod === 'string') p.shippingMethod = next.shippingMethod.trim().slice(0, 120) || current.shippingMethod;
+  // 枚举字段：白名单外回落旧值（原始 z.enum 校验失败即拒绝，这里取保守回落语义）。
+  if (typeof next.language === 'string' && LANGUAGES.includes(next.language.trim())) p.language = next.language.trim();
+  if (typeof next.templateStyle === 'string' && TEMPLATE_STYLES.includes(next.templateStyle.trim())) p.templateStyle = next.templateStyle.trim();
+  // validityDays：coerce 后必须落在 [0, 365]，出界回落 0（原始 min(0).max(365)）。
   if (next.validityDays !== undefined) {
     const v = Number(next.validityDays);
-    p.validityDays = Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+    p.validityDays = Number.isFinite(v) && v >= 0 && v <= 365 ? Math.floor(v) : 0;
   }
   if (next.includeProductImages !== undefined) p.includeProductImages = Boolean(next.includeProductImages);
   return p;

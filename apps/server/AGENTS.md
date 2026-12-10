@@ -934,9 +934,11 @@ whatsapp 业务服务。骨架已实现 health、binding-modes（manual 恒可�
 只读调用，MCP 客户端协议实现在既有 worker 侧、业务源码里没有 spawn。骨架已实现
 `GET /api/mcp/health`、`GET /api/mcp/catalog`（连接器目录形状，内置 fake-mcp 一项）、
 `POST /api/mcp/rpc`
-（JSON-RPC 2.0 形状校验：tools/list 回骨架工具表、坏请求 -32600、未知 method -32601），
+（JSON-RPC 2.0 形状校验：tools/list 回骨架工具表、坏请求 -32600、tools/call 支持内置
+回声工具 `catalog.echo`（unknown 工具/缺 name → -32602，对拍既有系统
+INTEGRATION_TOOL_NOT_APPROVED 语义）、未知 method -32601），
 其余 `/api/mcp/*` 端点返回 501 + `{message, code}`。欠账：真实 MCP 协议库
-未接入（tools/call 501、无 SSE/会话）；工具发现 / 审核 / 只读调用的集成控制面业务待
+未接入（tools/call 仅内置回声工具，无 SSE/会话）；工具发现 / 审核 / 只读调用的集成控制面业务待
 bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型连接器授权闭环未做；
 上游真连未做——接入后用 `app.router.httpProxy` 声明路由级反代，上游地址由宿主配置透传
 （default 插件不读进程 env）。
@@ -950,7 +952,9 @@ bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型�
   结果留档幂等）、获客 prompt 组装与派单、背调三源（crm/ai/cli）、竞标日报、团队设置落库
   （`TeamAiEngineSettings`）。骨架已实现 `GET /api/ai/health`、
   `GET|PUT /api/ai-engine/settings`（三套模型/档位白名单、来源清单、超时 clamp [60,86400]
-  与既有系统 `ai-engine-settings.ts` 逐项一致；进程内存态，键名对拍 `TeamAiEngineSettings`）、
+  与既有系统 `ai-engine-settings.ts` 逐项一致（sanitize 语义同拍：白名单外回落
+  上一次的值、空串=跟随 CLI 默认、档位小写化、非 string 字段不动；进程内存态，键名
+  对拍 `TeamAiEngineSettings`）、
   `GET /api/ai-engine/jobs/:id`（404 形状）；其余端点 501 + `{message, code}`。
   欠账：引擎作业状态机与持久化、获客派单（Runner 通道）、背调三源、竞标日报、设置落库
   （重启即回出厂默认）、权限 `system.settings.manage`（待宿主透传用户身份）。
@@ -959,18 +963,21 @@ bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型�
   报关导出）。骨架已实现 `GET /api/documents/health`、
   `GET /api/trade-document-templates`（7 份内置模板清单，字段与
   `advanced-document-templates.ts` 逐字段一致）、`GET|PUT /api/document-defaults`
-  （团队默认配置形状，进程内存态）；其余端点 501 + `{message, code}`。
+  （团队默认配置形状，字段上限/枚举/validityDays [0,365] 对拍
+  `documentDefaultProfileSchema`，进程内存态）；其余端点 501 + `{message, code}`。
   欠账：Excel 渲染器（xlsx + 7 份模板 build 函数）、业务库存储（需经 bridge 宿主动作）、
   导入分析与 OCR、审批流、转换导出、报关导出、单据资产上传；若未来引入 Node 专用
   依赖（图像库处理二进制资产等）再升级 nodejs runtime。
 - **agent-skills**（`plugins/agent-skills/`，**无 setup 的纯元数据插件**——既有系统该模块没有路由表，
   `src/agent-skills.ts` 只是 8 个技能的清单/加载器，匹配选择算法在 Agent 对话侧；
   `resources/agent-skills/` 8 个目录各含 `skill.json` + `SKILL.md`，无服务端状态）：
-  `public/index.html`（占位目录页）与 `public/skills.json`（8 个内置技能的公开字段清单，
-  字段对拍既有系统 `publicAgentSkill` 投影：id/name/version/category/description/status/
-  priority/triggers/keywords/modules/toolRefs/sourceType/…/directory，按 priority 降序）。
-  欠账：技能指令正文（SKILL.md 全文）未随包迁移（内容大，属 Agent 对话上下文，待明确
-  消费方再搬）；匹配/选择算法不在服务端，不属本插件范围。
+  `public/index.html`（目录页，指向技能清单）与 `public/skills.json`（8 个内置技能的
+  公开字段清单，字段对拍既有系统 `publicAgentSkill` 投影：id/name/version/category/
+  description/status/priority/triggers/keywords/modules/toolRefs/sourceType/…/directory，
+  按 priority 降序）以及 `public/skills/<id>/`（每技能的 `skill.json` 原始 manifest 与
+  `SKILL.md` 指令正文，已整体迁移，静态配额 32MB 内实际约 116KB）。
+  欠账：匹配/选择算法（rankAgentSkills/selectAgentSkills）属 Agent 对话编排层，归宿主
+  Agent 能力域，不属本插件范围。
 
 E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → 端点可用
 （`TestE5PluginsSkeletons`）；禁用 documents 不影响 ai / agent-skills
