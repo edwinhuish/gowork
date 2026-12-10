@@ -148,9 +148,18 @@ default 插件，流式出口放 nodejs 插件——需要「轻量部分在沙�
 - `action`：动作名，段式命名，如 `crm.customer.get`；
 - `payload`：请求参数对象（可省略），返回值为 JSON 对象；
 - 受 `permissions` 守门：definePlugin 未声明 `action:call:*` 的动作调用被拒绝（403）；
+  前缀匹配按段边界：声明 `action:call:crm.customer` 即覆盖 `crm.customer.get` 与
+  `crm.customer.list`（不写 `*` 通配）；
 - payload 与返回值各限 1MB；
 - 动作调用串行执行：同一插件内多个并发调用排队处理，不需要也不应该在插件内自建锁；
 - 失败抛错（动作不存在、参数无效、无权限等），用 `try/catch` 处理。
+
+宿主已登记的动作（正本清单在宿主 `bootstrap.registerPluginActions`，加动作先改那里）：
+
+| 动作 | payload | 返回 | 语义 |
+|---|---|---|---|
+| `crm.customer.list` | `{scope?: "mine"\|"public"\|"team"}` | `{customers: [...], mineCount, publicCount}` | 客户只读清单（宿主可见性口径） |
+| `crm.customer.get` | `{id}` | 客户对象 | 单客户；不存在 / 无权 → 404（catch 到） |
 
 ```ts
 // 路由内：ctx.call 自动带上本次请求的追踪与鉴权上下文

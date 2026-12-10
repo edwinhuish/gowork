@@ -12,6 +12,9 @@ const (
 	Admin      = "admin"
 	Manager    = "manager"
 	Sales      = "sales"
+	// System 是无请求上下文的进程内调用方身份（ctxs.SystemActor）：
+	// 不是 users.role 的取值，只用于 service 区分「系统调用」与登录用户。
+	System = "system"
 )
 
 // SeesAllData 报告该角色能否看到全部数据。

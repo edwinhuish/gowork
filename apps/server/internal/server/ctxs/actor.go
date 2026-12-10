@@ -81,3 +81,11 @@ func ActorFrom(ctx context.Context) (*Principal, bool) {
 	p, ok := ctx.Value(actorKey{}).(*Principal)
 	return p, ok && p != nil
 }
+
+// SystemActor 构造无请求上下文的系统身份（无 HTTP 请求链路的调用方使用）：
+// 插件宿主的动作调用（bridge Caller 以 context.Background 派发）与进程内定时
+// 任务都以它调 service——service 按 TeamID() == "" 的口径自然收紧可见性，
+// 不会放宽成看全部。这不是登录身份，不能写进响应的派生字段。
+func SystemActor() *Principal {
+	return &Principal{UserID: "system", Name: "system", Role: role.System, Status: "active"}
+}

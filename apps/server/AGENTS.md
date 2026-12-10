@@ -912,11 +912,12 @@ engine（goja）/ sdk / bridge / static / node / host 九个子包，装配产�
 `plugin.http_proxy_idle_timeout`（默认 10m）（`internal/config/config.go` 的 `Plugin` 结构，
 默认目录 `plugins`，名单为空 = 一个都不启用）。**测试覆盖（E2）**：plugins.md 第 14 节
 16 条用例全部落测（manifest / builder / static / sandbox / bridge / engine / host / registry
-各子包 `_test.go`）。当前欠账：宿主动作注册表为空（`bootstrap` 里 `bridge.New()` 之后没人
-`Register`），插件引用宿主动作会 500；管理面（启用/禁用/隔离的运维接口）与热重载未做；
+各子包 `_test.go`）。当前欠账：管理面（启用/禁用/隔离的运维接口）与热重载未做；
 ZIP 上传与哈希登记链路未做（用例 1 的「坏哈希拒绝」只能测到 entry 摘要计算与 verify↔build
 比对，ZIP 级比对随上传链路补测）；engine 只有 goja 一个实现（用例 16 的双实现自检随第二个
-引擎补测）。
+引擎补测）。~~宿主动作注册表为空~~已落地：`bootstrap.registerPluginActions` 登记
+`crm.customer.list` / `.get`（宿主 customerService 只读）；nodejs 插件的动作通道
+（回环 HTTP + 令牌，见 plugins.md 6.1）随注册表非空自动启动。
 
 **身份透传与 /x/ 鉴权（已落地）**：`internal/server/router.go` 的 `/x/` 挂载点包
 `middleware.Auth`（与业务接口同一套 Bearer/cookie + CSRF 口径，OPTIONS 预检由根 CORS
@@ -928,11 +929,12 @@ ZIP 上传与哈希登记链路未做（用例 1 的「坏哈希拒绝」只能�
 
 **whatsapp 插件（E3）骨架已落地**：`plugins/whatsapp/`（`runtime: nodejs`，整段
 dynamic proxy 反代），功能全在插件代码里，对外走 `/x/whatsapp/*` 反代，核心**不新增**
-whatsapp 业务服务。骨架已实现 health、binding-modes（manual 恒可用）与 17 条路由形状
-（对拍既有系统 `routes/communication.ts`），其余端点返回 501 + `{message, code}`。
-欠账：web-scan 通道（whatsapp-web.js / puppeteer）、twilio SDK 与 webhook 签名校验、
-存储持久化、AI 翻译（待 bridge 宿主动作注册表开放）。旧「协议部分保留在 Communication
-服务」的决策作废。
+whatsapp 业务服务。已实现：health、binding-modes（manual 恒可用）、threads 聚合、
+客户对话记录、manual 绑定（E.164 校验）、手动录入消息（读/删/已读）、重译 400——
+数据经 `ctx.call('crm.customer.list'/.get')` 锚定宿主客户，会话与消息存插件进程内
+Map（nodejs 长驻子进程）。欠账：存储持久化（待 kv 动作）、AI 翻译通道、web-scan
+通道（whatsapp-web.js / puppeteer）、twilio SDK 与 webhook 签名校验、followup-sync
+与 transcript（待线索创建动作）。旧「协议部分保留在 Communication 服务」的决策作废。
 
 **mcp 插件（E4）骨架已落地**：`plugins/mcp/`（`runtime: default`，ctx 统一上下文模型）。
 对拍调研结论：既有系统的

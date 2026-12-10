@@ -27,7 +27,7 @@ package host
 
 import (
 	"context"
-	"crypto/rand"
+	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -36,6 +36,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	neturl "net/url"
@@ -106,13 +107,21 @@ type Host struct {
 	calls *bridge.Caller
 	eng   engine.Engine
 
+	// bridgeHTTP 是 nodejs 插件的动作调用通道（goja 走注入的 __plugin.call，
+	// node 子进程拿不到宿主内存，改走本机回环 HTTP——见 serveBridge）。
+	bridgeHTTP *http.Server
+	bridgeAddr string
+	bridgeTok  map[string]string // plugin → 每次装载期生成的调用令牌
+
 	mu       sync.Mutex
 	runtimes map[string]*engine.Runtime // name → default 执行体（ready 才有）
 	servers  map[string]*serverState    // name → 反代目标（nodejs 含子进程；default 含执行体）
 	pub      map[string]*static.Snapshot
 	failCnt  map[string]int
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	// manifests 是已装载插件的 manifest（nodejs 动作通道取权限声明用）。
+	manifests map[string]*manifest.Manifest
+	stopCh    chan struct{}
+	stopOnce  sync.Once
 }
 
 // serverState 是一个插件的运行期反代状态。两种形态：
@@ -156,22 +165,137 @@ func New(cfg Config, actions *bridge.Registry, log *slog.Logger) *Host {
 	if abs, err := filepath.Abs(cfg.RuntimeDir); err == nil {
 		cfg.RuntimeDir = abs
 	}
-	return &Host{
-		cfg:      cfg,
-		reg:      registry.New(),
-		log:      log,
-		calls:    bridge.NewCaller(actions, log, 5*time.Second),
-		eng:      engine.New(),
-		runtimes: map[string]*engine.Runtime{},
-		servers:  map[string]*serverState{},
-		pub:      map[string]*static.Snapshot{},
-		failCnt:  map[string]int{},
-		stopCh:   make(chan struct{}),
+	h := &Host{
+		cfg:       cfg,
+		reg:       registry.New(),
+		log:       log,
+		calls:     bridge.NewCaller(actions, log, 5*time.Second),
+		eng:       engine.New(),
+		runtimes:  map[string]*engine.Runtime{},
+		servers:   map[string]*serverState{},
+		pub:       map[string]*static.Snapshot{},
+		failCnt:   map[string]int{},
+		manifests: map[string]*manifest.Manifest{},
+		stopCh:    make(chan struct{}),
+		bridgeTok: map[string]string{},
 	}
+	// 动作调用通道只在登记了宿主动作时起（空注册表起服务也没人调得到）。
+	if actions != nil && actions.Len() > 0 {
+		if addr, err := h.startBridgeHTTP(); err == nil {
+			h.bridgeAddr = addr
+		} else {
+			log.Warn("动作调用通道启动失败，nodejs 插件的 ctx.call 将不可用", "err", err)
+		}
+	}
+	return h
 }
 
 // Registry 暴露生命周期状态（健康检查 / 运维查询用）。
 func (h *Host) Registry() *registry.Registry { return h.reg }
+
+// ---- nodejs 动作调用通道 ----------------------------------------------------
+//
+// goja 插件的 ctx.call 走宿主注入的 __plugin.call（同进程内存直调）；nodejs
+// 插件跑在子进程里，够不到宿主内存，改走本机回环 HTTP：宿主起一个只绑
+// 127.0.0.1 的调用端点，装载 nodejs 插件时经环境变量 GOWORK_BRIDGE_URL 下发
+// 地址与令牌，nodejs 外壳据此注入 __plugin.call（POST JSON）。
+//
+// 安全面很窄：只绑回环、令牌只在宿主内存与子进程环境里、动作派发仍走 Caller
+// 的权限守门（manifest 的 action:call:*）与 1MB 限额。
+
+func (h *Host) startBridgeHTTP() (string, error) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/call", h.serveBridge)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	h.bridgeHTTP = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		_ = h.bridgeHTTP.Serve(ln)
+	}()
+	return "http://" + ln.Addr().String(), nil
+}
+
+// bridgeEnvFor 返回装载 nodejs 插件时要追加的动作通道环境变量；
+// 通道未启动 / 不是 nodejs 插件时返回 nil。
+func (h *Host) bridgeEnvFor(name string) []string {
+	if h.bridgeAddr == "" {
+		return nil
+	}
+	tok, _ := cryptoRandToken()
+	h.mu.Lock()
+	h.bridgeTok[name] = tok
+	h.mu.Unlock()
+	return []string{
+		"GOWORK_BRIDGE_URL=" + h.bridgeAddr + "/call",
+		"GOWORK_BRIDGE_TOKEN=" + tok,
+		"GOWORK_PLUGIN_NAME=" + name,
+	}
+}
+
+// serveBridge 处理子进程的动作调用：POST body 是 {action, payload} JSON。
+// 令牌与插件名必须成对匹配（防串插件调用），派发走 Caller（权限 + 限额 + 串行）。
+func (h *Host) serveBridge(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	plugin := r.URL.Query().Get("plugin")
+	tok := r.Header.Get("X-Bridge-Token")
+	h.mu.Lock()
+	want, ok := h.bridgeTok[plugin]
+	h.mu.Unlock()
+	if !ok || want == "" || tok != want {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	var req struct {
+		Action  string          `json:"action"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, sandbox.MaxPayload+64<<10))
+	if err != nil {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	if err := json.Unmarshal(body, &req); err != nil || req.Action == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	m, ok := h.manifestOf(plugin)
+	if !ok {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	out, err := h.calls.Call(r.Context(), m.Permissions, req.Action, req.Payload)
+	if err != nil {
+		h.log.Warn("nodejs 动作调用失败", "plugin", plugin, "action", req.Action, "err", err)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":` + strconv.Quote(err.Error()) + `}`))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write(out)
+}
+
+// manifestOf 读已装载插件的 manifest（只取权限声明；不存在返回 false）。
+func (h *Host) manifestOf(name string) (*manifest.Manifest, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m, ok := h.manifests[name]
+	return m, ok
+}
+
+// cryptoRandToken 生成 128-bit 十六进制随机令牌。
+func cryptoRandToken() (string, error) {
+	b := make([]byte, 16)
+	if _, err := crand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
 
 // Start 装载全部启用的插件并启动 degraded 重试循环。
 // 单个插件失败只记日志并落状态，不阻断其余插件。
@@ -247,6 +371,10 @@ func (h *Host) Load(name string) error {
 		EntrySHA256: entrySHA, PublicDir: m.PublicDir,
 		Permissions: m.Permissions,
 	}
+	// manifest 存旁表（nodejs 动作通道按它做权限守门；Unload 时清除）。
+	h.mu.Lock()
+	h.manifests[name] = m
+	h.mu.Unlock()
 
 	switch {
 	case m.Runtime == manifest.RuntimeDefault:
@@ -390,7 +518,7 @@ func (h *Host) startProxyServer(m *manifest.Manifest, dir, bin, bundlePath strin
 		NodeBin:   bin,
 		Entry:     bundlePath,
 		Dir:       dir,
-		Env:       h.cfg.HTTPProxyEnv,
+		Env:       append(h.cfg.HTTPProxyEnv, h.bridgeEnvFor(m.Name)...),
 		StderrLog: slogWriter{h.log},
 		OnExit: func() {
 			// 子进程意外退出：落 degraded，路由立即 404，由重试循环恢复。
@@ -590,7 +718,12 @@ func (h *Host) Close() {
 	h.runtimes = map[string]*engine.Runtime{}
 	servers := h.servers
 	h.servers = map[string]*serverState{}
+	h.manifests = map[string]*manifest.Manifest{}
+	h.bridgeTok = map[string]string{}
 	h.mu.Unlock()
+	if h.bridgeHTTP != nil {
+		_ = h.bridgeHTTP.Close()
+	}
 	for _, rt := range rts {
 		rt.Close()
 	}
@@ -991,7 +1124,7 @@ func (h *Host) serveCodedHTTP(w http.ResponseWriter, r *http.Request, rec regist
 // newRequestID 生成 16 字节 hex 的请求 ID。
 func newRequestID() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	if _, err := crand.Read(b[:]); err != nil {
 		return fmt.Sprintf("%x", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(b[:])

@@ -52,6 +52,13 @@ func (r *Registry) Lookup(name string) (ActionFunc, bool) {
 	return fn, ok
 }
 
+// Len 报告已登记的动作数（bootstrap 决定是否起 nodejs 动作通道用）。
+func (r *Registry) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.actions)
+}
+
 // Caller 是插件侧的动作调用入口：校验权限，再派发到注册表。
 type Caller struct {
 	reg   *Registry

@@ -41,6 +41,45 @@ const nodeShellJS = `;(function () {
   var server = null;
   var stopping = false;
 
+  // 动作调用桥（host.go「nodejs 动作调用通道」）：宿主装载时经环境变量下发
+  // 回环端点与令牌，这里注入 __plugin.call（goja 形态由宿主直接注入，形状一致）。
+  // 无环境变量 = 宿主没起通道（无登记动作 / 起失败）：SDK 侧按不可用拒绝。
+  if (process.env.GOWORK_BRIDGE_URL && process.env.GOWORK_BRIDGE_TOKEN) {
+    var bridgeURL = process.env.GOWORK_BRIDGE_URL;
+    var bridgeToken = process.env.GOWORK_BRIDGE_TOKEN;
+    globalThis.__plugin = {
+      call: function (action, payloadJSON) {
+        return new Promise(function (resolve, reject) {
+          var u = bridgeURL + '?plugin=' + encodeURIComponent(process.env.GOWORK_PLUGIN_NAME || '');
+          var data = JSON.stringify({ action: action, payload: payloadJSON == null ? {} : JSON.parse(payloadJSON) });
+          var req = http.request(u, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(data),
+              'X-Bridge-Token': bridgeToken,
+            },
+            timeout: 10000,
+          }, function (res) {
+            var chunks = [];
+            res.on('data', function (c) { chunks.push(c); });
+            res.on('end', function () {
+              var text = Buffer.concat(chunks).toString('utf8');
+              if (res.statusCode !== 200) {
+                reject(new Error(text || ('bridge call failed: ' + res.statusCode)));
+                return;
+              }
+              resolve(text);
+            });
+          });
+          req.on('error', reject);
+          req.on('timeout', function () { req.destroy(new Error('bridge call 超时')); });
+          req.end(data);
+        });
+      },
+    };
+  }
+
   var logger = {
     debug: function () {},
     info: function () { var s = Array.prototype.slice.call(arguments).join(' '); process.stderr.write('[plugin] ' + s + '\n'); },

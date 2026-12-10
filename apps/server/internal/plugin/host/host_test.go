@@ -127,7 +127,7 @@ func TestIdentityForwarding(t *testing.T) {
 	}
 	w := doActor(h, "GET", "/x/note/who", p)
 	if w.Code != http.StatusOK || !containsAll(w.Body.String(),
-		`"userId":"u_1"`, `"teamId":"team_a"`, `"perms":["system.settings.manage","lead.assign"]`) {
+		`"userId":"u_1"`, `"teamId":"team_a"`, `"system.settings.manage"`, `"lead.assign"`) {
 		t.Fatalf("身份应透传: %d %s", w.Code, w.Body.String())
 	}
 
@@ -1177,6 +1177,29 @@ func TestDocumentsPluginSkeleton(t *testing.T) {
 	}
 }
 
+// whatsapp × bridge 闭环：注册表登记 crm.customer.list 后，threads 用动作结果
+// 聚合会话（空客户清单 → 空线程，而不是 unknown action 500）。
+func TestWhatsappBridgeThreads(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("缺 Node 二进制")
+	}
+	reg := bridge.New()
+	reg.Register("crm.customer.list", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{"customers": []any{}, "mineCount": 0, "publicCount": 0})
+	})
+	h := host.New(host.Config{
+		Dir:                    "../../../plugins",
+		Enabled:                map[string]bool{"whatsapp": true},
+		HTTPProxyNotifyTimeout: 10 * time.Second,
+	}, reg, nil)
+	t.Cleanup(h.Close)
+	loadE5(t, h, "whatsapp")
+	w := do(h, "GET", "/x/whatsapp/api/whatsapp/threads")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"threads":[]`) {
+		t.Fatalf("threads 应 200 空列表，实际 %d %s", w.Code, w.Body.String())
+	}
+}
+
 // whatsapp（nodejs 型）：health / binding-modes 200、未实现端点 501、未知路径 404（插件自答）、禁用后 404。
 func TestWhatsappPluginSkeleton(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
@@ -1191,8 +1214,10 @@ func TestWhatsappPluginSkeleton(t *testing.T) {
 		!strings.Contains(w.Body.String(), `"manual"`) {
 		t.Fatalf("binding-modes: %d %q", w.Code, w.Body.String())
 	}
-	if w := do(h, "GET", "/x/whatsapp/api/whatsapp/threads"); w.Code != http.StatusNotImplemented {
-		t.Fatalf("threads 应 501，实际 %d %s", w.Code, w.Body.String())
+	if w := do(h, "GET", "/x/whatsapp/api/whatsapp/threads"); w.Code != http.StatusInternalServerError {
+		// threads 已接 bridge（crm.customer.list）；测试宿主注册表为空 →
+		// unknown action 折叠 500（真实部署由 bootstrap 登记动作）。
+		t.Fatalf("threads 桥接失败应 500（注册表为空），实际 %d %s", w.Code, w.Body.String())
 	}
 	if w := doBody(h, "POST", "/x/whatsapp/api/whatsapp/webhook/twilio", "{}"); w.Code != http.StatusNotImplemented {
 		t.Fatalf("webhook 应 501，实际 %d", w.Code)

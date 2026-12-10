@@ -23,16 +23,54 @@
 //   GET    /api/whatsapp/followup-transcript/:activityId
 //   POST   /api/whatsapp/webhook/twilio
 //
-// 骨架欠账（真实协议未接入，见 AGENTS.md 插件一节）：
-//   - web-scan 通道需要 whatsapp-web.js（ puppeteer/chrome 依赖）；
+// 存储欠账（AGENTS.md 插件一节）已闭环的部分：
+//   - 绑定 / 消息 / 翻译的存储：插件进程内存（nodejs 形态长驻子进程），经
+//     ctx.call('crm.customer.*') 锚定宿主客户（动作见 bootstrap registerPluginActions）；
+//   - 翻译：无 AI 通道（宿主 ai 能力未开放动作），contentTranslated 恒空串，
+//     与原始实现「无可用模型返回空不阻断录入」的口径一致；
+// 仍欠账（保持 501）：
+//   - web-scan 通道需要 whatsapp-web.js（puppeteer/chrome 依赖）；
 //   - twilio 通道需要 twilio SDK 与 webhook 签名校验；
-//   - 存储（绑定 / 消息 / 翻译）需要本地持久化或经 bridge 调宿主动作；
-//   - AI 翻译需要经 ctx.call 调用宿主 ai 能力（宿主动作注册表尚未开放）。
+//   - followup-sync / transcript 需要宿主线索创建动作（未开放）。
 // 本骨架先把路由形状、健康检查与绑定模式（manual 恒可用）做出来，
 // 其余端点返回 501 + {message, code}，让前端能按统一错误形状识别「未实现」。
 
 import { definePlugin } from '@edwinhuish/gowork-plugin-sdk';
-import type { Response, Middleware, PluginApp } from '@edwinhuish/gowork-plugin-sdk';
+import type { Context, Response, Middleware, PluginApp } from '@edwinhuish/gowork-plugin-sdk';
+
+// ---------------------------------------------------------------------------
+// 进程内存储（对拍 store.whatsappBindings / whatsappMessages 的形状）。
+// nodejs 形态是长驻子进程：模块级 Map 存活整个进程生命周期。持久化待宿主
+// 开放 kv 动作后接 bridge（欠账见 AGENTS.md 插件一节）。
+// ---------------------------------------------------------------------------
+interface WhatsAppBinding {
+  id: string;
+  customerId: string;
+  phoneNumber: string;
+  waProfileName: string;
+  lastMessageAt: string;
+  unreadCount: number;
+  createdAt: string;
+  bindingMode: 'manual' | 'web-scan' | 'twilio-api';
+  twilioPhoneNumber?: string;
+  connectionStatus: string;
+  lastConnectedAt?: string;
+}
+
+interface WhatsAppMessage {
+  id: string;
+  customerId: string;
+  direction: 'inbound' | 'outbound';
+  content: string;
+  contentTranslated: string;
+  mediaUrl: string;
+  status: string;
+  waMessageId: string;
+  createdAt: string;
+}
+
+const bindings = new Map<string, WhatsAppBinding>();
+const messages = new Map<string, WhatsAppMessage>();
 
 // 错误载荷只构造数据；发出动作留在 handler：ctx.status(...).json(...)。
 function notImplemented(): Record<string, unknown> {
@@ -41,6 +79,38 @@ function notImplemented(): Record<string, unknown> {
 
 function fail404(): Record<string, unknown> {
   return { message: 'whatsapp 插件没有这个路径', code: 'NOT_FOUND' };
+}
+
+// 宿主锚定客户（bridge 动作 crm.customer.get；原始口径：非公池且 owner 是本人）。
+// 动作 404（客户不存在 / 无权 / 非本人）统一按原始文案映射。
+async function findCustomer(ctx: Context, customerId: string): Promise<Record<string, unknown> | null> {
+  try {
+    return await ctx.call('crm.customer.get', { id: customerId });
+  } catch {
+    return null;
+  }
+}
+
+// 原始 canManageWhatsAppBinding：owner 本人（插件经 bridge 拿到的客户带 ownerId）。
+function canManage(customer: Record<string, unknown> | null, userId: string): boolean {
+  return Boolean(customer) && customer!.ownerId === userId;
+}
+
+function publicBinding(binding: WhatsAppBinding | undefined): Record<string, unknown> | null {
+  if (!binding) return null;
+  return {
+    id: binding.id,
+    customerId: binding.customerId,
+    phoneNumber: binding.phoneNumber,
+    waProfileName: binding.waProfileName,
+    lastMessageAt: binding.lastMessageAt,
+    unreadCount: binding.unreadCount,
+    createdAt: binding.createdAt,
+    bindingMode: binding.bindingMode,
+    twilioPhoneNumber: binding.twilioPhoneNumber || '',
+    connectionStatus: binding.connectionStatus,
+    lastConnectedAt: binding.lastConnectedAt || '',
+  };
 }
 
 /** 把 whatsapp 插件的全部路由、中间件与兜底注册到根路由器上（ctx 模型）。 */
@@ -81,13 +151,170 @@ function registerRoutes(app: PluginApp): void {
       twilioApi: { available: false, name: 'WhatsApp Business API', risk: '官方通道' }
     }
   }));
-  r.get('/api/whatsapp/threads', (ctx) => ctx.status(501).json(notImplemented()));
-  r.get('/api/whatsapp/customers/{customerId}/messages', (ctx) => ctx.status(501).json(notImplemented()));
-  r.post('/api/whatsapp/customers/{customerId}/binding', (ctx) => ctx.status(501).json(notImplemented()));
-  r.post('/api/whatsapp/customers/{customerId}/messages', (ctx) => ctx.status(501).json(notImplemented()));
-  r.post('/api/whatsapp/customers/{customerId}/read', (ctx) => ctx.status(501).json(notImplemented()));
-  r.post('/api/whatsapp/messages/{id}/translate', (ctx) => ctx.status(501).json(notImplemented()));
-  r.delete('/api/whatsapp/messages/{id}', (ctx) => ctx.status(501).json(notImplemented()));
+
+  // 会话列表：本人（mine 口径等价——bridge 客户动作已按宿主可见性过滤）名下
+  // 有绑定或有消息的客户聚合成 thread，按最近消息倒序（对拍原始实现）。
+  r.get('/api/whatsapp/threads', async (ctx) => {
+    const userId = String(ctx.req.header('x-user-id') || '');
+    const { customers } = await ctx.call<{ customers: Array<Record<string, unknown>> }>(
+      'crm.customer.list', { scope: 'mine' });
+    const threads = customers
+      .map((customer) => {
+        const binding = bindings.get(String(customer.id));
+        const msgs = [...messages.values()]
+          .filter((m) => m.customerId === customer.id)
+          .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+        const last = msgs[msgs.length - 1];
+        if (!binding && msgs.length === 0) return null;
+        return {
+          customerId: customer.id,
+          company: customer.company,
+          country: customer.country,
+          contact: customer.contact,
+          phoneNumber: binding ? binding.phoneNumber : '',
+          waProfileName: binding ? binding.waProfileName : '',
+          unreadCount: binding ? binding.unreadCount : 0,
+          lastMessage: last ? last.content : '',
+          lastMessageAt: last ? last.createdAt : binding ? binding.lastMessageAt : '',
+          messageCount: msgs.length,
+          bindingMode: binding ? binding.bindingMode : 'manual',
+          connectionStatus: binding ? binding.connectionStatus : 'disconnected',
+          canManage: canManage(customer, userId),
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => (String(b.lastMessageAt) < String(a.lastMessageAt) ? -1 : 1));
+    return ctx.json({ threads });
+  });
+
+  // 某客户的对话记录 + 绑定信息。
+  r.get('/api/whatsapp/customers/{customerId}/messages', async (ctx) => {
+    const customerId = ctx.req.param('customerId') || '';
+    const customer = await findCustomer(ctx, customerId);
+    if (!customer) return ctx.status(404).json({ message: '客户不存在或无权访问' });
+    const msgs = [...messages.values()]
+      .filter((m) => m.customerId === customerId)
+      .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+    return ctx.json({
+      binding: publicBinding(bindings.get(customerId)),
+      messages: msgs,
+      canManage: canManage(customer, String(ctx.req.header('x-user-id') || '')),
+      customer: {
+        id: customer.id,
+        company: customer.company,
+        country: customer.country,
+        contact: customer.contact,
+      },
+    });
+  });
+
+  // 绑定 / 更新 WhatsApp 手机号（manual 模式；E.164 校验对拍原始 zod schema）。
+  r.post('/api/whatsapp/customers/{customerId}/binding', async (ctx) => {
+    const customerId = ctx.req.param('customerId') || '';
+    const customer = await findCustomer(ctx, customerId);
+    if (!customer) return ctx.status(404).json({ message: '客户不存在或无权访问' });
+    const userId = String(ctx.req.header('x-user-id') || '');
+    if (!canManage(customer, userId)) {
+      return ctx.status(403).json({ message: '只有客户负责人可以修改 WhatsApp 绑定' });
+    }
+    const body = (ctx.req.json() || {}) as Record<string, unknown>;
+    const phoneNumber = String(body.phoneNumber || '').trim();
+    if (!/^\+[1-9]\d{6,14}$/.test(phoneNumber)) {
+      return ctx.status(400).json({ message: '请输入包含国家码的 E.164 号码', code: 'BAD_REQUEST' });
+    }
+    const now = new Date().toISOString();
+    let binding = bindings.get(customerId);
+    if (binding) {
+      binding.phoneNumber = phoneNumber;
+      binding.waProfileName = String(body.waProfileName || '') || binding.waProfileName;
+      binding.bindingMode = 'manual';
+      binding.connectionStatus = 'disconnected';
+    } else {
+      binding = {
+        id: 'wab_' + Date.now(),
+        customerId,
+        phoneNumber,
+        waProfileName: String(body.waProfileName || ''),
+        lastMessageAt: '',
+        unreadCount: 0,
+        createdAt: now,
+        bindingMode: 'manual',
+        connectionStatus: 'disconnected',
+      };
+      bindings.set(customerId, binding);
+    }
+    return ctx.json({ binding: publicBinding(binding) });
+  });
+
+  // 手动录入一条对话（收/发）；manual 模式 outbound 视为已记录。
+  r.post('/api/whatsapp/customers/{customerId}/messages', async (ctx) => {
+    const customerId = ctx.req.param('customerId') || '';
+    const customer = await findCustomer(ctx, customerId);
+    if (!customer) return ctx.status(404).json({ message: '客户不存在或无权访问' });
+    const userId = String(ctx.req.header('x-user-id') || '');
+    if (!canManage(customer, userId)) {
+      return ctx.status(403).json({ message: '只有客户负责人可以发起 WhatsApp 绑定' });
+    }
+    const body = (ctx.req.json() || {}) as Record<string, unknown>;
+    const direction = String(body.direction || '');
+    if (direction !== 'inbound' && direction !== 'outbound') {
+      return ctx.status(400).json({ message: 'direction 必须是 inbound 或 outbound', code: 'BAD_REQUEST' });
+    }
+    const content = String(body.content || '');
+    if (!content || content.length > 4000) {
+      return ctx.status(400).json({ message: 'content 长度需在 1-4000 之间', code: 'BAD_REQUEST' });
+    }
+    const binding = bindings.get(customerId);
+    const deliveryMode = binding ? binding.bindingMode : 'manual';
+    const delivered = direction === 'outbound' ? deliveryMode === 'manual' : false;
+    const status = direction === 'outbound' ? 'recorded' : 'read';
+    const now = new Date().toISOString();
+    const message: WhatsAppMessage = {
+      id: 'wam_' + Date.now(),
+      customerId,
+      direction: direction as 'inbound' | 'outbound',
+      content,
+      // 翻译通道未接（宿主 ai 能力未开放动作）：空串=未配置翻译模型，不阻断录入。
+      contentTranslated: '',
+      mediaUrl: String(body.mediaUrl || ''),
+      status,
+      waMessageId: '',
+      createdAt: now,
+    };
+    messages.set(message.id, message);
+    if (binding) binding.lastMessageAt = now;
+    return ctx.json({ message, delivery: { mode: deliveryMode, delivered } });
+  });
+
+  r.post('/api/whatsapp/customers/{customerId}/read', async (ctx) => {
+    const customerId = ctx.req.param('customerId') || '';
+    const customer = await findCustomer(ctx, customerId);
+    if (!customer) return ctx.status(404).json({ message: '客户不存在或无权访问' });
+    const binding = bindings.get(customerId);
+    if (binding && binding.unreadCount) binding.unreadCount = 0;
+    return ctx.json({ ok: true });
+  });
+
+  // 重新翻译：翻译通道未接，返回 400 与原始「翻译失败」口径一致。
+  r.post('/api/whatsapp/messages/{id}/translate', async (ctx) => {
+    const id = ctx.req.param('id') || '';
+    const message = messages.get(id);
+    if (!message) return ctx.status(404).json({ message: '消息不存在' });
+    const customer = await findCustomer(ctx, message.customerId);
+    if (!customer) return ctx.status(403).json({ message: '无权访问该消息' });
+    return ctx.status(400).json({ message: '翻译失败，请检查是否已配置并启用 AI 模型' });
+  });
+
+  r.delete('/api/whatsapp/messages/{id}', async (ctx) => {
+    const id = ctx.req.param('id') || '';
+    const message = messages.get(id);
+    if (!message) return ctx.status(404).json({ message: '消息不存在' });
+    const customer = await findCustomer(ctx, message.customerId);
+    if (!customer) return ctx.status(403).json({ message: '无权访问该消息' });
+    messages.delete(id);
+    return ctx.json({ ok: true, id });
+  });
+
   r.post('/api/whatsapp/binding/web-scan/start', (ctx) => ctx.status(501).json(notImplemented()));
   r.get('/api/whatsapp/binding/web-scan/qr/{clientId}', (ctx) => ctx.status(501).json(notImplemented()));
   r.get('/api/whatsapp/binding/web-scan/status/{clientId}', (ctx) => ctx.status(501).json(notImplemented()));
@@ -106,6 +333,9 @@ export default definePlugin({
   name: 'whatsapp',
   version: '0.1.0',
   runtime: 'nodejs',
+  // bridge 守门：绑定 / 消息要锚定宿主客户（crm.customer.list / .get，bootstrap
+  // 登记；AllowsCall 前缀匹配按段边界，声明父段即覆盖全部子动作）。
+  permissions: ['action:call:crm.customer'],
 
   setup(app) {
     app.on('start', () => {

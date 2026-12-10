@@ -6,6 +6,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,6 +25,7 @@ import (
 	"example.com/app/internal/infra/sse"
 	"example.com/app/internal/model"
 	"example.com/app/internal/pkg/errs"
+	"example.com/app/internal/server/ctxs"
 	pluginbridge "example.com/app/internal/plugin/bridge"
 	pluginhost "example.com/app/internal/plugin/host"
 	"example.com/app/internal/repository"
@@ -395,13 +397,14 @@ func New(cfg *config.Config, version string) (*App, error) {
 	}
 
 	// ---- 插件宿主（TODO E1）----
-	// 配置给了插件目录才启用；动作注册表目前为空——宿主动作（面向静态插件与
-	// 内嵌插件的 ctx.call）在 E2 接入业务时登记。nodejs 插件缺 Node 二进制时
-	// 进 degraded，不阻断启动。
+	// 配置给了插件目录才启用；动作注册表在此装配（原 E2 欠账）：插件经 ctx.call
+	// 调宿主能力，权限由各插件 manifest 的 action:call:* 声明 + Caller 守门。
+	// nodejs 插件缺 Node 二进制时进 degraded，不阻断启动。
 	var pluginHost *pluginhost.Host
 	var pluginActions *pluginbridge.Registry
 	if cfg.Plugin.Dir != "" {
 		pluginActions = pluginbridge.New()
+		registerPluginActions(pluginActions, customerSvc, log)
 		pluginHost = pluginhost.New(pluginhost.Config{
 			Dir:                    cfg.Plugin.Dir,
 			Enabled:                cfg.Plugin.PluginEnabled(),
@@ -471,6 +474,57 @@ func pluginHostHandler(h *pluginhost.Host) http.Handler {
 		return nil
 	}
 	return h.Handler()
+}
+
+// registerPluginActions 装配宿主动作注册表（bootstrap 是唯一登记处，运行期只读）。
+//
+// 动作名是稳定的对外契约：插件以 action:call:<name> 声明权限后经 ctx.call 调用，
+// payload / 结果都是 JSON。这里登记的是「插件合理需要、宿主已具备」的最小集——
+// 客户只读查询（crm.customer.list / .get）：whatsapp 绑定、documents 出口单据
+// 都要以客户为锚点，宿主 customerService 已有可见性判定，直接复用。
+// 动作体不做二次鉴权：Caller 已按插件 manifest 的 action:call 权限守门，
+// 业务级可见性由 service 按 actor 判定（actor 取宿主透传的身份）。
+func registerPluginActions(reg *pluginbridge.Registry, customerSvc service.CustomerService, log *slog.Logger) {
+	// crm.customer.list：{scope?: "mine"|"public"|"team"} → CustomerListResponse。
+	reg.Register("crm.customer.list", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		var req struct {
+			Scope string `json:"scope"`
+		}
+		if len(payload) > 0 {
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, errs.BadRequest("payload 必须是 JSON 对象")
+			}
+		}
+		// 动作调用没有 HTTP 请求上下文，可见性按系统身份判定：插件拿到的清单
+		// 不超过团队口径（actor.TeamID 即宿主透传的 x-team-id 来源）。
+		out, err := customerSvc.List(ctx, ctxs.SystemActor(), req.Scope)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
+	})
+
+	// crm.customer.get：{id} → 单个客户（从 team 口径清单里找，找不到 404）。
+	reg.Register("crm.customer.get", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(payload, &req); err != nil || req.ID == "" {
+			return nil, errs.BadRequest("payload 必须是 {id}")
+		}
+		out, err := customerSvc.List(ctx, ctxs.SystemActor(), service.CustomerScopeTeam)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range out.Customers {
+			if c.ID == req.ID {
+				return json.Marshal(c)
+			}
+		}
+		return nil, errs.ErrNotFound
+	})
+
+	log.Info("宿主动作注册表已装配", "actions", 2)
 }
 
 // Close 释放进程级资源，按依赖倒序关闭。调度器先停：任务体可能还在读库，

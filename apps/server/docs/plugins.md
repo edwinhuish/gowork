@@ -197,7 +197,9 @@ installed → verified → built → loaded → initialized → ready
 - 内嵌引擎的 Promise 需要宿主泵：宿主 resolve 后必须再进入一次执行才会 drain 微任务
   （start / stop 钩子与 ctx 模型 async handler 都由宿主在调用后 Drain 泵完）。
   泵的时机写在本节，实现里不要发明第二种。
-- 插件之间不直接引用，只能通过动作；动作注册表在 `bootstrap` 构建，运行期只读。
+- 插件之间不直接引用，只能通过动作；动作注册表在 `bootstrap` 构建（`registerPluginActions`，
+  唯一登记处），运行期只读。已登记的最小集：`crm.customer.list` / `crm.customer.get`
+  （宿主 customerService 只读查询，客户锚点类插件的公共依赖）。
 - 只有 `public/`、无 setup 路由的插件（如 `agent-skills`）是完全合法的形态：
   `public/` 静态资源无须声明即可访问，其余路径 404。
   宿主动作映射由插件经 ctx 模型路由 + `ctx.call` 实现（第 6.1 节）。
@@ -216,6 +218,14 @@ installed → verified → built → loaded → initialized → ready
 - payload 与结果各限 1MB（`sandbox.MaxPayload`）。
 - 宿主没有动作注册表时，一切动作按 `unknown action: <name>` 拒绝。
 - 宿主 resolve 后立即 Drain 一次微任务，插件侧的 `then` 回调同步跑完。
+- **两种 runtime 的通道不同**（插件侧 API 完全一致）：
+  - default（goja）：宿主在 VM 里直接注入 `__plugin.call`（内存直调）；
+  - nodejs（子进程）：够不到宿主内存，宿主起**本机回环 HTTP 通道**
+    （`127.0.0.1` 随机端口），装载时经环境变量 `GOWORK_BRIDGE_URL` /
+    `GOWORK_BRIDGE_TOKEN` / `GOWORK_PLUGIN_NAME` 下发，nodejs 外壳据此注入
+    `__plugin.call`（POST JSON）。通道只在注册表非空时启动；安全面：只绑回环、
+    令牌仅存在于宿主内存与子进程环境、派发仍走 Caller 的权限守门与限额。
+    通道不可用（未登记动作 / 端口起失败）时调用按「桥不可用」拒绝。
 
 ## 7. 权限
 
