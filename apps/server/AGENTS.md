@@ -926,19 +926,20 @@ whatsapp 业务服务。骨架已实现 health、binding-modes（manual 恒可�
 存储持久化、AI 翻译（待 bridge 宿主动作注册表开放）。旧「协议部分保留在 Communication
 服务」的决策作废。
 
-**mcp 插件（E4）骨架已落地**：`plugins/mcp/`（`runtime: nodejs`，整段 dynamic proxy
-反代，独立 worker，同 whatsapp 模式）。对拍调研结论：既有系统的
+**mcp 插件（E4）骨架已落地**：`plugins/mcp/`（`runtime: default`，ctx 统一上下文模型）。
+对拍调研结论：既有系统的
 「MCP」不是 stdio 子进程，而是集成控制面里的 `native_mcp` 连接器类型——连接器 manifest
 携带一个 HTTP endpoint（streamable HTTP 型 MCP server，来自 `INTEGRATION_FAKE_MCP_URL`
 等环境变量），工具经 discover（BullMQ 队列）→ 审核（approve/reject）→ stableAlias
 只读调用，MCP 客户端协议实现在既有 worker 侧、业务源码里没有 spawn。骨架已实现
-`GET /api/mcp/health`、`GET /api/mcp/catalog`（连接器目录形状）、`POST /api/mcp/rpc`
+`GET /api/mcp/health`、`GET /api/mcp/catalog`（连接器目录形状，内置 fake-mcp 一项）、
+`POST /api/mcp/rpc`
 （JSON-RPC 2.0 形状校验：tools/list 回骨架工具表、坏请求 -32600、未知 method -32601），
-其余 `/api/mcp/*` 端点返回 501 + `{message, code}`。上游可用环境变量
-`GOWORK_MCP_UPSTREAM`（仅登记在插件代码里，宿主配置不感知）。欠账：真实 MCP 协议库
+其余 `/api/mcp/*` 端点返回 501 + `{message, code}`。欠账：真实 MCP 协议库
 未接入（tools/call 501、无 SSE/会话）；工具发现 / 审核 / 只读调用的集成控制面业务待
 bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型连接器授权闭环未做；
-`GOWORK_MCP_UPSTREAM` 反代透传未做。
+上游真连未做——接入后用 `app.router.httpProxy` 声明路由级反代，上游地址由宿主配置透传
+（default 插件不读进程 env）。
 
 **ai / documents / agent-skills 插件（E5）骨架已落地**：`plugins/{ai,documents,agent-skills}/`。
 对拍调研结论（既有系统源码，三个模块各自判断形态，不一刀切）：
@@ -953,15 +954,15 @@ bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型�
   `GET /api/ai-engine/jobs/:id`（404 形状）；其余端点 501 + `{message, code}`。
   欠账：引擎作业状态机与持久化、获客派单（Runner 通道）、背调三源、竞标日报、设置落库
   （重启即回出厂默认）、权限 `system.settings.manage`（待宿主透传用户身份）。
-- **documents**（`plugins/documents/`，`runtime: nodejs`，整段 dynamic proxy 反代，
-  独立 worker）：既有系统贸易单据域 39 条端点（导入分析/OCR、单据 CRUD、审批状态机
+- **documents**（`plugins/documents/`，`runtime: default`，ctx 统一上下文模型）：既有系统贸易单据域 39 条端点（导入分析/OCR、单据 CRUD、审批状态机
   draft→pending→approved/rejected、转换导出、Excel 渲染 xlsx XML 级操作、单据资产、
   报关导出）。骨架已实现 `GET /api/documents/health`、
   `GET /api/trade-document-templates`（7 份内置模板清单，字段与
   `advanced-document-templates.ts` 逐字段一致）、`GET|PUT /api/document-defaults`
   （团队默认配置形状，进程内存态）；其余端点 501 + `{message, code}`。
   欠账：Excel 渲染器（xlsx + 7 份模板 build 函数）、业务库存储（需经 bridge 宿主动作）、
-  导入分析与 OCR、审批流、转换导出、报关导出、单据资产上传。
+  导入分析与 OCR、审批流、转换导出、报关导出、单据资产上传；若未来引入 Node 专用
+  依赖（图像库处理二进制资产等）再升级 nodejs runtime。
 - **agent-skills**（`plugins/agent-skills/`，**无 setup 的纯元数据插件**——既有系统该模块没有路由表，
   `src/agent-skills.ts` 只是 8 个技能的清单/加载器，匹配选择算法在 Agent 对话侧；
   `resources/agent-skills/` 8 个目录各含 `skill.json` + `SKILL.md`，无服务端状态）：
@@ -973,8 +974,7 @@ bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型�
 
 E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → 端点可用
 （`TestE5PluginsSkeletons`）；禁用 documents 不影响 ai / agent-skills
-（`TestE5DisableOneDoesNotAffectOthers`）；缺 Node 时 ai/documents degraded 而非启动失败、
-无 setup 的 agent-skills 照常 ready（`TestE5NodePluginsDegradeWithoutNode`）。
+（`TestE5DisableOneDoesNotAffectOthers`）。
 
 - 命名统一用**插件 / plugin**（`internal/plugin`），
   不用「扩展 / extension / addon / module / capability」这些别名。

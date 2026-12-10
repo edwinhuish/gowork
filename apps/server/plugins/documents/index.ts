@@ -8,9 +8,11 @@
 //   stamps / signatures / upload）、团队默认配置（document-defaults）与模板目录
 //   （trade-document-templates）。全部挂在业务库（getStore）与 Excel 渲染器上。
 //
-// 形态选择：nodejs runtime（builder 注入启动外壳，宿主整段转发 /x/documents/*）。
-// 理由：审批状态机（draft→pending→approved/rejected）与 Excel 渲染（xlsx XML 级操作
-// + 二进制资产）都是真实后端逻辑，必须有独立进程承载；纯静态插件无法承载状态机。
+// 形态选择：default runtime（宿主内嵌 goja 引擎，ctx 统一上下文模型）。
+// 理由：审批状态机与 xlsx XML 级 Excel 渲染都是纯计算逻辑，goja 沙箱完全能承载
+// （同目录 ai 插件的引擎作业状态机同形）；进程内 Map 状态跨请求常驻，无需独立进程。
+// 只有当未来引入真实二进制资产处理（如图片 stamp 的图像库）或 Node 专用依赖时，
+// 才值得升级 nodejs runtime（显式豁免，docs/plugin-dev.md 第 3 节）。
 //
 // 骨架已实现（形状对拍，渲染与存储未接）：
 //   GET /api/documents/health        健康检查
@@ -291,11 +293,10 @@ function registerRoutes(app: PluginApp): void {
 export default definePlugin({
   name: 'documents',
   version: '0.1.0',
-  runtime: 'nodejs',
 
   setup(app) {
     app.on('start', () => {
-      app.logger.info('[documents] plugin started (nodejs runtime, ctx model)');
+      app.logger.info('[documents] plugin started (default runtime, ctx model)');
     });
     app.on('stop', () => {
       // 无长驻资源需要清理

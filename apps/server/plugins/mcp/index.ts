@@ -7,10 +7,12 @@
 //     HTTP 型 MCP server，如 INTEGRATION_FAKE_MCP_URL 指向的测试端点）；工具经
 //     discover（队列）→ 审核批准 → stableAlias 只读调用，全程走业务库与审批流，
 //     不在请求进程里 spawn 子进程（源码里 stdio 只出现在 backup/ocr 等无关处）。
-//   - 因此本插件形态选 nodejs runtime（builder 注入启动外壳，宿主整段转发
-//     /x/mcp/*）：上游 MCP 端点由环境变量 GOWORK_MCP_UPSTREAM 指定（骨架期用
-//     插件内置回声端点兜底），真实 MCP 协议库（JSON-RPC tools/list、tools/call、
-//     SSE）未接入。
+//   - 因此本插件形态选 default runtime（宿主内嵌 goja 引擎，ctx 统一上下文模型）：
+//     既有系统的 MCP 是「streamable HTTP 型端点 + 队列/审批业务」，无 stdio spawn；
+//     骨架期全部是纯 JSON 形状校验，goja 沙箱完全够用。真实 MCP 协议库（JSON-RPC
+//     tools/list、tools/call、SSE）未接入；接入后若上游需要反代，用
+//     app.router.httpProxy(route, upstreamUrl) 声明路由级反代（default 插件合法出口），
+//     上游地址届时应由宿主配置透传，不走插件进程 env。
 //
 // 骨架已实现：
 //   GET  /api/mcp/health    健康检查（含 upstream 配置来源）
@@ -24,20 +26,15 @@
 //   - 工具发现（discover 队列）、工具审核（approve/reject）与 stableAlias 只读调用
 //     属集成控制面业务，需要宿主 bridge 动作注册表开放后经 ctx.call 调核心；
 //   - OAuth 型连接器（fake-oauth-mcp）的授权闭环未做；
-//   - 上游真连（GOWORK_MCP_UPSTREAM 反代透传）未做。
+//   - 上游真连未做：接入后用 app.router.httpProxy 声明路由级反代，上游地址由宿主
+//     配置透传（default 插件不读进程 env）。
 
 import { definePlugin } from '@edwinhuish/gowork-plugin-sdk';
 import type { Response, Middleware, PluginApp, Context } from '@edwinhuish/gowork-plugin-sdk';
 
-// nodejs 环境声明：插件源码是纯 TS（无 @types/node），只读 process.env。
-declare const process: { env: Record<string, string | undefined> };
-
-const UPSTREAM = typeof process !== 'undefined' ? String(process.env.GOWORK_MCP_UPSTREAM || '').trim() : '';
-
 const catalog = [
-  { code: 'fake-mcp', name: 'Fake MCP 测试连接', type: 'native_mcp', available: !UPSTREAM, source: 'builtin' },
-  UPSTREAM ? { code: 'upstream', name: '上游 MCP 端点', type: 'native_mcp', available: true, source: 'env' } : null
-].filter(Boolean);
+  { code: 'fake-mcp', name: 'Fake MCP 测试连接', type: 'native_mcp', available: true, source: 'builtin' }
+];
 
 const builtinTools = [
   {
@@ -105,7 +102,7 @@ function registerRoutes(app: PluginApp): void {
   };
   r.use(corsMiddleware);
 
-  r.get('/api/mcp/health', (ctx) => ctx.json({ status: 'ok', version: '0.1.0', upstream: UPSTREAM || 'builtin' }));
+  r.get('/api/mcp/health', (ctx) => ctx.json({ status: 'ok', version: '0.1.0', upstream: 'builtin' }));
   r.get('/api/mcp/catalog', (ctx) => ctx.json({ connectors: catalog }));
   r.post('/api/mcp/rpc', rpc);
   // 骨架未覆盖的业务端点（连接生命周期、工具审核等）一律 501。
@@ -119,11 +116,10 @@ function registerRoutes(app: PluginApp): void {
 export default definePlugin({
   name: 'mcp',
   version: '0.1.0',
-  runtime: 'nodejs',
 
   setup(app) {
     app.on('start', () => {
-      app.logger.info('[mcp] plugin started (nodejs runtime, ctx model)');
+      app.logger.info('[mcp] plugin started (default runtime, ctx model)');
     });
     app.on('stop', () => {
       // 无长驻资源需要清理

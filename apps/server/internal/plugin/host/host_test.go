@@ -1103,7 +1103,7 @@ func TestAiPluginSkeleton(t *testing.T) {
 	}
 }
 
-// documents（nodejs 型）：health 200、模板目录 200、团队默认配置 GET/PUT 200、业务端点 501。
+// documents（default 型）：health 200、模板目录 200、团队默认配置 GET/PUT 200、业务端点 501。
 func TestDocumentsPluginSkeleton(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("缺 Node 二进制")
@@ -1218,7 +1218,7 @@ func TestAgentSkillsStaticSkeleton(t *testing.T) {
 	}
 }
 
-// 互不影响：nodejs 插件禁用其一，其他插件照常服务。
+// 互不影响：插件禁用其一，其他插件照常服务（mcp 为 default 型，whatsapp 为 nodejs 型）。
 func TestPluginDisableDoesNotAffectOthers(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("缺 Node 二进制")
@@ -1237,20 +1237,20 @@ func TestPluginDisableDoesNotAffectOthers(t *testing.T) {
 	}
 }
 
-// 缺 Node 环境：nodejs 型插件 degraded 而非启动失败；ai（default 型）与静态插件
-// agent-skills 不依赖 Node——互不影响。
+// 缺 Node 环境：nodejs 型插件 degraded 而非启动失败；default 型（ai）与静态插件
+// agent-skills 不依赖 Node——互不影响。degraded 样本用 whatsapp（nodejs）。
 func TestNodePluginsDegradeWithoutNode(t *testing.T) {
 	t.Setenv("PATH", "/nonexistent-dir-for-e5-test")
-	h := e5Plugins(t, map[string]bool{"ai": true, "documents": true, "agent-skills": true})
+	h := e5Plugins(t, map[string]bool{"ai": true, "whatsapp": true, "agent-skills": true})
 	loadE5(t, h, "ai", "agent-skills")
-	if err := h.Load("documents"); err != nil {
-		t.Fatalf("缺 Node 装载 documents 不应失败: %v", err)
+	if err := h.Load("whatsapp"); err != nil {
+		t.Fatalf("缺 Node 装载 whatsapp 不应失败: %v", err)
 	}
-	if got := h.Registry().Get("documents").State; got != registry.StateDegraded {
-		t.Fatalf("documents 期望 degraded，实际 %s", got)
+	if got := h.Registry().Get("whatsapp").State; got != registry.StateDegraded {
+		t.Fatalf("whatsapp 期望 degraded，实际 %s", got)
 	}
-	if w := do(h, "GET", "/x/documents/api/documents/health"); w.Code != http.StatusNotFound {
-		t.Fatalf("documents degraded 应 404，实际 %d", w.Code)
+	if w := do(h, "GET", "/x/whatsapp/api/whatsapp/health"); w.Code != http.StatusNotFound {
+		t.Fatalf("whatsapp degraded 应 404，实际 %d", w.Code)
 	}
 	if w := do(h, "GET", "/x/ai/api/ai/health"); w.Code != http.StatusOK {
 		t.Fatalf("缺 Node 时 ai（default 型）应仍 200，实际 %d", w.Code)
