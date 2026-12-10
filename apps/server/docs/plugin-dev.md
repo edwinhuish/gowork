@@ -115,6 +115,22 @@ default 插件，流式出口放 nodejs 插件——需要「轻量部分在沙�
 插件要数据只能走动作（`ctx.call` / `app.call`，第 5 节）。`public/` 的读取不需要任何权限：
 它由宿主直接对外提供，不经过插件代码（第 7 节）。
 
+## 4.1 身份透传：`/x/` 已鉴权，身份在请求头里
+
+宿主的 `/x/` 挂载点统一完成登录鉴权（与业务接口同一套 Bearer/cookie + CSRF 口径），
+进插件之前把已鉴权身份写进请求头（`HTTPRequest.headers` 与反代目标看到同一组）：
+
+| 头 | 语义 |
+|---|---|
+| `x-user-id` / `x-user-name` / `x-user-role` | 登录用户 id / 姓名 / legacy 角色 |
+| `x-team-id` | 所属团队（users.team_id）；插件取团队键用它，缺省 `default` |
+| `x-iam-source` | IAM 来源（platform / iam / legacy_compatibility） |
+| `x-iam-permissions` | IAM 权限码，multi-value；宿主合并为**逗号分隔**，插件侧 split + trim |
+
+凭据不下发：会话 Cookie 被宿主剥除，原始 JWT 不进插件——插件拿到的是判定结果。
+权限判定示例（ai / documents 同款）：`canManage = x-iam-permissions 含 system.settings.manage`
+（与宿主服务端同码表）。测试直调宿主 Handler（未包 Auth）时没有这些头，插件按匿名处理。
+
 ## 5. 调用宿主动作：ctx.call 与 app.call
 
 插件需要业务数据（客户、线索、文件……）时，调用宿主提供的**动作**——宿主把内部能力

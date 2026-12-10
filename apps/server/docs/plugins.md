@@ -462,7 +462,8 @@ rawBody = enc = bin 时的真实字节（Uint8Array Export 直通）
   1. 反代段（default 插件声明的 `app.router.httpProxy(route, targetUrl)` 路由命中、
      或 nodejs 整段已通知）：`/x/<plugin>/<route>/...`（nodejs 为 `/*`）整段反代到
      目标地址（`target + 剩余路径`，第 8.5 节）。宿主反代前已完成统一登录 / CSRF
-     鉴权，插件收到的是已鉴权请求；宿主会话 cookie 不透传。反代剥掉 `/x/<plugin>`
+     鉴权（挂载点 `middleware.Auth`，与业务接口同一套口径），并把身份透传给插件与
+     反代目标（见下「身份透传」）；宿主会话 cookie 不透传。反代剥掉 `/x/<plugin>`
      前缀（原前缀记在 `X-Forwarded-Prefix`）；nodejs 未通知或进程不在 → `404`
      （与未启用同形）。
   2. default 插件未命中的路径（ctx 模型）：`/x/<plugin>/public/<path>` 是包内静态
@@ -478,6 +479,10 @@ rawBody = enc = bin 时的真实字节（Uint8Array Export 直通）
 - 插件未启用、已卸载、已隔离、已降级：一律 `404`，与「这条路由不存在」不可区分——
   不要用 403 暴露内部管理状态。
 - 插件内部错误：折叠成 `500`，真实原因只进日志；插件超时：`504`。
+- **身份透传**：挂载点鉴权通过后，`host.serveHTTP` 把登录身份写进请求头再进插件
+  （dispatch 与反代同源）：`X-User-Id` / `X-User-Name` / `X-Team-Id` / `X-User-Role` /
+  `X-Iam-Source` / `X-Iam-Permissions`（multi-value，宿主合并为逗号分隔）。凭据
+  （Cookie / RawToken）不透传。作者视角的字段表见 plugin-dev.md 第 4.1 节。
 - 生产环境默认只加载 `plugins.enabled` 白名单；开发环境可以加载 `plugins.dir` 下全部
   已安装项。
 

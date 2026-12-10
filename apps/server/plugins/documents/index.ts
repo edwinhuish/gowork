@@ -167,7 +167,11 @@ function defaultProfile() {
 function profileFor(ctx: Context) {
   const teamId = String(ctx.req.header('x-team-id') || 'default');
   if (!teamProfiles.has(teamId)) teamProfiles.set(teamId, defaultProfile());
-  return teamProfiles.get(teamId);
+  const profile = teamProfiles.get(teamId);
+  // updatedBy 记操作人（宿主身份透传，见 registerRoutes 里的 canManage 注释）。
+  const operator = String(ctx.req.header('x-user-name') || ctx.req.header('x-user-id') || '');
+  if (operator) profile.updatedBy = operator;
+  return profile;
 }
 
 // ---- 字段上限对拍 documentDefaultProfileSchema（z.string().trim().max(N)）----
@@ -240,9 +244,18 @@ function registerRoutes(app: PluginApp): void {
   };
   r.use(corsMiddleware);
 
+  // 身份透传（宿主 host.go identityHeaders）：canManage = X-Iam-Permissions 含
+  // system.settings.manage（宿主服务端同码表 document_asset.go）。X-Team-Id 缺省
+  // default 与骨架期口径一致；未登录（测试直调）时无该头 → canManage=false。
+  const canManage = (ctx: Context): boolean =>
+    String(ctx.req.header('x-iam-permissions') || '')
+      .split(',')
+      .map((s) => s.trim())
+      .includes('system.settings.manage');
+
   r.get('/api/documents/health', (ctx) => ctx.json({ status: 'ok', version: '0.1.0' }));
   r.get('/api/trade-document-templates', (ctx) => ctx.json({ templates: INTERNAL_TEMPLATES }));
-  r.get('/api/document-defaults', (ctx) => ctx.json({ profile: profileFor(ctx), canManage: false }));
+  r.get('/api/document-defaults', (ctx) => ctx.json({ profile: profileFor(ctx), canManage: canManage(ctx) }));
   r.put('/api/document-defaults', (ctx) => {
     const body = ctx.req.json();
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -253,7 +266,7 @@ function registerRoutes(app: PluginApp): void {
     next.teamId = teamId;
     next.updatedAt = new Date().toISOString();
     teamProfiles.set(teamId, next);
-    return ctx.json({ profile: next, canManage: true });
+    return ctx.json({ profile: next, canManage: canManage(ctx) });
   });
 
   // 骨架未覆盖的业务端点（导入分析、单据 CRUD、审批流、转换导出、单据资产）一律 501。

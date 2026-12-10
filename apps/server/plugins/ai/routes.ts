@@ -29,11 +29,28 @@ function notImplemented(): Record<string, unknown> {
   return fail(501, '该端点尚未实现（AI 引擎状态机未接入）', 'NOT_IMPLEMENTED');
 }
 
+// 团队键与权限判定（宿主身份透传，见宿主 host.go identityHeaders）：
+//   X-Team-Id   团队键（未登录 / 测试直调缺省 default，与骨架期口径一致）；
+//   X-Iam-Permissions  multi-value 权限码，canManage = 含 system.settings.manage
+//   （宿主服务端同码表，document_asset.go settingsManagePermission）。
+const SETTINGS_MANAGE_PERMISSION = 'system.settings.manage';
+
+function teamIdOf(ctx: Context): string {
+  return String(ctx.req.header('x-team-id') || 'default');
+}
+
+function canManage(ctx: Context): boolean {
+  return String(ctx.req.header('x-iam-permissions') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .includes(SETTINGS_MANAGE_PERMISSION);
+}
+
 function settingsPayload(ctx: Context): Record<string, unknown> {
-  const settings = settingsFor(String(ctx.req.header('x-team-id') || 'default'));
+  const settings = settingsFor(teamIdOf(ctx));
   return {
     settings,
-    canManage: false, // 骨架无身份态：权限判定待宿主透传用户后接 IAM
+    canManage: canManage(ctx),
     runners: [],
     researchSources: RESEARCH_ENGINE_SOURCES,
     emailSources: EMAIL_ENGINE_SOURCES,
@@ -53,11 +70,11 @@ function putSettings(ctx: Context): Response {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return ctx.status(400).json(fail(400, '请求体必须是对象', 'BAD_REQUEST'));
   }
-  const teamId = String(ctx.req.header('x-team-id') || 'default');
+  const teamId = teamIdOf(ctx);
   const next = sanitize(body as Record<string, unknown>, settingsFor(teamId));
   next.updatedAt = new Date().toISOString();
   saveSettings(teamId, next);
-  return ctx.json({ settings: next, canManage: true });
+  return ctx.json({ settings: next, canManage: canManage(ctx) });
 }
 
 /** CORS 头整体改写：原形态的 Access-Control-Allow-* 继续下发；宿主会覆盖 X-Request-ID。 */

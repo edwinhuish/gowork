@@ -918,6 +918,14 @@ ZIP 上传与哈希登记链路未做（用例 1 的「坏哈希拒绝」只能�
 比对，ZIP 级比对随上传链路补测）；engine 只有 goja 一个实现（用例 16 的双实现自检随第二个
 引擎补测）。
 
+**身份透传与 /x/ 鉴权（已落地）**：`internal/server/router.go` 的 `/x/` 挂载点包
+`middleware.Auth`（与业务接口同一套 Bearer/cookie + CSRF 口径，OPTIONS 预检由根 CORS
+短路应答不会到达）；`internal/plugin/host/host.go` 的 `serveHTTP` 在进插件（dispatch /
+反代）之前把已鉴权身份写进请求头——`X-User-Id` / `X-User-Name` / `X-Team-Id` /
+`X-User-Role` / `X-Iam-Source` / `X-Iam-Permissions`（multi-value，宿主合并为逗号分隔，
+插件侧 split + trim），凭据（RawToken / Cookie）不透传。ai / documents 插件按这组头
+取团队键与 `canManage`（= 含 `system.settings.manage`，与宿主服务端同码表）。
+
 **whatsapp 插件（E3）骨架已落地**：`plugins/whatsapp/`（`runtime: nodejs`，整段
 dynamic proxy 反代），功能全在插件代码里，对外走 `/x/whatsapp/*` 反代，核心**不新增**
 whatsapp 业务服务。骨架已实现 health、binding-modes（manual 恒可用）与 17 条路由形状
@@ -957,7 +965,8 @@ bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型�
   对拍 `TeamAiEngineSettings`）、
   `GET /api/ai-engine/jobs/:id`（404 形状）；其余端点 501 + `{message, code}`。
   欠账：引擎作业状态机与持久化、获客派单（Runner 通道）、背调三源、竞标日报、设置落库
-  （重启即回出厂默认）、权限 `system.settings.manage`（待宿主透传用户身份）。
+  （重启即回出厂默认）。权限已接：宿主身份透传后 `canManage` = 身份头含
+  `system.settings.manage`（见「身份透传与 /x/ 鉴权」一段）。
 - **documents**（`plugins/documents/`，`runtime: default`，ctx 统一上下文模型）：既有系统贸易单据域 39 条端点（导入分析/OCR、单据 CRUD、审批状态机
   draft→pending→approved/rejected、转换导出、Excel 渲染 xlsx XML 级操作、单据资产、
   报关导出）。骨架已实现 `GET /api/documents/health`、

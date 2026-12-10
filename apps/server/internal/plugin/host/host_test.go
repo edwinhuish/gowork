@@ -13,9 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"example.com/app/internal/dto"
 	"example.com/app/internal/plugin/bridge"
 	"example.com/app/internal/plugin/host"
 	"example.com/app/internal/plugin/registry"
+	"example.com/app/internal/server/ctxs"
 )
 
 // mkPlugin 在宿主目录下写一个插件包（新包形态：index.ts 必填，无 plugin.json）。
@@ -85,6 +87,55 @@ func doHeader(h *host.Host, method, path string, headers map[string]string) *htt
 	w := httptest.NewRecorder()
 	h.Handler().ServeHTTP(w, r)
 	return w
+}
+
+// doActor 与 do 相同，但带登录身份（模拟挂载点 middleware.Auth 鉴权后的请求）。
+func doActor(h *host.Host, method, path string, p *ctxs.Principal) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, nil)
+	r = r.WithContext(ctxs.WithActor(r.Context(), p))
+	w := httptest.NewRecorder()
+	h.Handler().ServeHTTP(w, r)
+	return w
+}
+
+// 身份透传（AGENTS.md 插件一节欠账）：挂载点鉴权后，宿主把登录身份写进
+// X-User-Id / X-Team-Id / X-Iam-Permissions 等头下发给插件；无身份（未包 Auth）
+// 时不下发。插件侧 canManage 依赖 X-Iam-Permissions 含 system.settings.manage。
+func TestIdentityForwarding(t *testing.T) {
+	root := t.TempDir()
+	mkCodedPlugin(t, root, "note", `
+    router.get("/who", (ctx) => ctx.json({
+      userId: ctx.req.header("x-user-id") || null,
+      teamId: ctx.req.header("x-team-id") || null,
+      perms: (ctx.req.header("x-iam-permissions") || "").split(",").map((s) => s.trim()).filter(Boolean),
+    }));
+  `)
+	h := host.New(host.Config{Dir: root, Enabled: map[string]bool{"note": true}}, nil, nil)
+	t.Cleanup(h.Close)
+	if err := h.Load("note"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 带身份：userId / teamId / 权限码全部透传（multi-value 权限码逗号合并）。
+	p := &ctxs.Principal{
+		UserID: "u_1", Name: "张三", Role: "member", Status: "active",
+		User: &dto.UserResponse{
+			TeamID:         "team_a",
+			IamSource:      "iam",
+			IamPermissions: map[string][]string{"settings": {"system.settings.manage"}, "lead": {"lead.assign"}},
+		},
+	}
+	w := doActor(h, "GET", "/x/note/who", p)
+	if w.Code != http.StatusOK || !containsAll(w.Body.String(),
+		`"userId":"u_1"`, `"teamId":"team_a"`, `"perms":["system.settings.manage","lead.assign"]`) {
+		t.Fatalf("身份应透传: %d %s", w.Code, w.Body.String())
+	}
+
+	// 无身份（测试直调）：头不下发，插件拿到 null / 空数组。
+	w = do(h, "GET", "/x/note/who")
+	if w.Code != http.StatusOK || !containsAll(w.Body.String(), `"userId":null`, `"teamId":null`, `"perms":[]`) {
+		t.Fatalf("无身份不应下发身份头: %d %s", w.Code, w.Body.String())
+	}
 }
 
 func TestNotFoundUnknownPlugin(t *testing.T) {

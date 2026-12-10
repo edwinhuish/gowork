@@ -147,8 +147,11 @@ func New(
 	// 插件宿主（/x/<plugin>/...）同样不走 Fuego（语义见 Handlers.Plugins）。
 	// 必须挂在 "/" 兜底之前吗？不需要：Go 1.22 的 ServeMux 按最长前缀优先，
 	// /x/ 比 "/" 更具体，无论注册顺序都先命中。
+	// 鉴权与业务接口同一套（middleware.Auth）：宿主注释声称「已鉴权」而挂载点
+	// 裸奔是欠账（AGENTS.md 插件一节），这里补上。OPTIONS 预检不会到达这里
+	// （根 CORS 中间件已短路应答）。
 	if h.Plugins != nil {
-		fg.Mux.Handle("/x/", h.Plugins)
+		fg.Mux.Handle("/x/", middleware.Auth(auth)(h.Plugins))
 	}
 
 	// SSE 流式端点（TODO D4）：同样不走 Fuego（见 Handlers.SSE）。鉴权在这里

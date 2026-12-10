@@ -55,7 +55,24 @@ import (
 	"example.com/app/internal/plugin/registry"
 	"example.com/app/internal/plugin/sandbox"
 	"example.com/app/internal/plugin/static"
+	"example.com/app/internal/server/ctxs"
 )
+
+// identityHeaders 是宿主 → 插件的身份透传头（AGENTS.md 插件一节欠账）：
+// serveHTTP 在进插件（dispatch / 反代）之前把已鉴权身份写进请求头，
+// HTTPRequest.headers 与反代目标看到的是同一组。X- 开头保证与宿主原请求头
+// 不可能撞名（宿主会剥 Cookie，插件侧不会拿到原始凭据）；空值不下发。
+//
+// 插件侧约定（ai / documents）：teamId 取 X-Team-Id（缺省 default）；
+// canManage = X-Iam-Permissions 含 system.settings.manage（宿主服务端同码表）。
+var identityHeaders = struct{ UserID, Name, TeamID, Role, IamSource, IamPermissions string }{
+	UserID:         "X-User-Id",
+	Name:           "X-User-Name",
+	TeamID:         "X-Team-Id",
+	Role:           "X-User-Role",
+	IamSource:      "X-Iam-Source",
+	IamPermissions: "X-Iam-Permissions",
+}
 
 // Config 是宿主配置。
 type Config struct {
@@ -601,6 +618,26 @@ func (h *Host) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	rest := ""
 	if len(parts) == 2 {
 		rest = parts[1]
+	}
+
+	// 身份透传（AGENTS.md 插件一节欠账）：挂载点已用 middleware.Auth 鉴权，
+	// 这里把登录身份写进请求头下发给插件（HTTPRequest.headers 与反代目标同源）。
+	// 凭据（RawToken / Cookie）不透传——插件拿到的只是判定结果。无身份（测试直调
+	// 未包 Auth）时保持原样，插件按匿名处理。
+	if p, ok := ctxs.ActorFrom(r.Context()); ok {
+		r.Header.Set(identityHeaders.UserID, p.UserID)
+		r.Header.Set(identityHeaders.Name, p.Name)
+		r.Header.Set(identityHeaders.TeamID, p.TeamID())
+		r.Header.Set(identityHeaders.Role, p.Role)
+		r.Header.Set(identityHeaders.IamSource, p.IamSource())
+		// 权限码逐个下发（multi-value 头）：插件侧 canManage = 包含 system.settings.manage。
+		if p.User != nil {
+			for _, scopes := range p.User.IamPermissions {
+				for _, perm := range scopes {
+					r.Header.Add(identityHeaders.IamPermissions, perm)
+				}
+			}
+		}
 	}
 
 	rec := h.reg.Get(name)
