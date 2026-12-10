@@ -939,22 +939,32 @@ Map（nodejs 长驻子进程），并**写穿落库**：每次写操作后整表
 通道（whatsapp-web.js / puppeteer）、twilio SDK 与 webhook 签名校验、followup-sync
 与 transcript（待线索创建动作）。旧「协议部分保留在 Communication 服务」的决策作废。
 
-**mcp 插件（E4）骨架已落地**：`plugins/mcp/`（`runtime: default`，ctx 统一上下文模型）。
+**mcp 插件（E4）控制面闭环已落地**：`plugins/mcp/`（`runtime: default`，ctx 统一上下文模型）。
 对拍调研结论：既有系统的
 「MCP」不是 stdio 子进程，而是集成控制面里的 `native_mcp` 连接器类型——连接器 manifest
 携带一个 HTTP endpoint（streamable HTTP 型 MCP server，来自 `INTEGRATION_FAKE_MCP_URL`
 等环境变量），工具经 discover（BullMQ 队列）→ 审核（approve/reject）→ stableAlias
-只读调用，MCP 客户端协议实现在既有 worker 侧、业务源码里没有 spawn。骨架已实现
-`GET /api/mcp/health`、`GET /api/mcp/catalog`（连接器目录形状，内置 fake-mcp 一项）、
-`POST /api/mcp/rpc`
-（JSON-RPC 2.0 形状校验：tools/list 回骨架工具表、坏请求 -32600、tools/call 支持内置
-回声工具 `catalog.echo`（unknown 工具/缺 name → -32602，对拍既有系统
-INTEGRATION_TOOL_NOT_APPROVED 语义）、未知 method -32601），
-其余 `/api/mcp/*` 端点返回 501 + `{message, code}`。欠账：真实 MCP 协议库
-未接入（tools/call 仅内置回声工具，无 SSE/会话）；工具发现 / 审核 / 只读调用的集成控制面业务待
-bridge 宿主动作注册表开放后经 `__plugin.call` 调核心；OAuth 型连接器授权闭环未做；
-上游真连未做——接入后用 `app.router.httpProxy` 声明路由级反代，上游地址由宿主配置透传
-（default 插件不读进程 env）。
+只读调用，MCP 客户端协议实现在既有 worker 侧、业务源码里没有 spawn。本插件把控制面
+闭环形状做在 `/api/integrations/*`（经 `/x/mcp/` 暴露）：
+
+- 连接器：目录（内置 fake-mcp + 私有）、`POST connectors/private`（→202 status=review）、
+  审核列表、`POST connectors/{id}/review`（approved→active / rejected→disabled）；
+- 连接与工具：连接列表/详情/建连接/refresh-tools（409 守卫对拍）/disconnect（工具全部
+  retired）；工具快照、approve（stableAlias `^[a-z][a-z0-9._:-]{2,119}$`、riskLevel 0-5、
+  permissionCode 必填，R≥4 强制 approvalPolicy=always）、reject（清 stableAlias）；
+  pending 清零且有 active 时连接 pending_review→active（对拍 settleConnection）；
+- 发现语义：原始为 BullMQ 异步入队 + discovering 态；本插件无队列设施，内置目录工具
+  **进程内同步发现**（建完即 pending_review）；携带真实 MCP endpoint 的私有连接器发现
+  需出站 HTTP（沙箱无网络出口），连接落库 discovering 后 501；
+- 权限：读 `integration.read`、管理 `integration.manage`（X-Iam-Permissions 身份透传）；
+- JSON-RPC：`POST /api/integrations/rpc`，tools/list 只列 active 且 stableAlias 非空的
+  工具，tools/call 调未批准工具 -32602、approvalPolicy=always 拒绝并提示走执行审批。
+- 存储：进程内 Map + 整库 JSON 经 kv.set（键 `mcp_control_plane`）写穿落宿主
+  app_settings，启动期 kv.get 回填（同 whatsapp 写穿模式）。
+
+欠账：真实 MCP 协议客户端（tools/list、tools/call、SSE，出站需宿主开放网络出口或
+路由级反代）；OAuth 型连接器授权闭环；执行审批流（R≥4 always 的 /approvals）；调用
+记录 / 用量 / webhook 事件。
 
 **ai / documents / agent-skills 插件（E5）骨架已落地**：`plugins/{ai,documents,agent-skills}/`。
 对拍调研结论（既有系统源码，三个模块各自判断形态，不一刀切）：

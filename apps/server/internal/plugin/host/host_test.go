@@ -100,6 +100,15 @@ func doActor(h *host.Host, method, path string, p *ctxs.Principal) *httptest.Res
 	return w
 }
 
+// doBodyActor 与 doActor 相同，但可带请求体（POST 用）。
+func doBodyActor(h *host.Host, method, path string, body string, p *ctxs.Principal) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r = r.WithContext(ctxs.WithActor(r.Context(), p))
+	w := httptest.NewRecorder()
+	h.Handler().ServeHTTP(w, r)
+	return w
+}
+
 // 身份透传（AGENTS.md 插件一节欠账）：挂载点鉴权后，宿主把登录身份写进
 // X-User-Id / X-Team-Id / X-Iam-Permissions 等头下发给插件；无身份（未包 Auth）
 // 时不下发。插件侧 canManage 依赖 X-Iam-Permissions 含 system.settings.manage。
@@ -1376,48 +1385,114 @@ func TestWhatsappPluginSkeleton(t *testing.T) {
 
 // mcp（nodejs 型）：health / catalog 200、rpc 形状（tools/list 回骨架工具表、坏请求
 // -32600、未知 method -32601）、未实现端点 501、未知路径 404、禁用后 404。
+// mcp（default 型）：控制面闭环骨架——catalog / 建连接（内置目录同步发现）/
+// 工具审核 / RPC，权限未带时 403。
 func TestMcpPluginSkeleton(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("缺 Node 二进制")
-	}
 	h := e5Plugins(t, map[string]bool{"mcp": true})
 	loadE5(t, h, "mcp")
-	if w := do(h, "GET", "/x/mcp/api/mcp/health"); w.Code != http.StatusOK ||
+	if w := do(h, "GET", "/x/mcp/api/integrations/health"); w.Code != http.StatusOK ||
 		!strings.Contains(w.Body.String(), `"status":"ok"`) {
 		t.Fatalf("health: %d %q", w.Code, w.Body.String())
 	}
-	if w := do(h, "GET", "/x/mcp/api/mcp/catalog"); w.Code != http.StatusOK ||
-		!strings.Contains(w.Body.String(), `"fake-mcp"`) {
-		t.Fatalf("catalog: %d %q", w.Code, w.Body.String())
+	// 无权限（未带身份头）→ 403。
+	if w := do(h, "GET", "/x/mcp/api/integrations/catalog"); w.Code != http.StatusForbidden {
+		t.Fatalf("无权限应 403，实际 %d", w.Code)
 	}
+
+	// 带 integration 权限：目录含内置 fake-mcp；建连接触发同步发现。
+	p := &ctxs.Principal{
+		UserID: "u_1", Name: "张三", Role: "admin", Status: "active",
+		User: &dto.UserResponse{TeamID: "team_a",
+			IamPermissions: map[string][]string{
+				"integration": {"integration.read", "integration.manage"},
+			}},
+	}
+	w := doActor(h, "GET", "/x/mcp/api/integrations/catalog", p)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"fake-mcp"`) {
+		t.Fatalf("catalog: %d %s", w.Code, w.Body.String())
+	}
+	w = doBodyActor(h, "POST", "/x/mcp/api/integrations/connections",
+		`{"connectorId":"icn_system_fake-mcp","scope":"team","displayName":"测试连接"}`, p)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"pending_review"`) {
+		t.Fatalf("建连接应 202 且进入 pending_review: %d %s", w.Code, w.Body.String())
+	}
+	var created struct {
+		Connection struct{ ID string }
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	connID := created.Connection.ID
+
+	// 工具快照：两条目录工具 pending_review。
+	w = doActor(h, "GET", "/x/mcp/api/integrations/tools?connectionId="+connID, p)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"company.lookup"`) ||
+		!strings.Contains(w.Body.String(), `"pending_review"`) {
+		t.Fatalf("工具快照: %d %s", w.Code, w.Body.String())
+	}
+
+	// 审批第一个工具（stableAlias 形状 + R≥4 强制 always 之外的正常路径）。
+	w = doActor(h, "GET", "/x/mcp/api/integrations/tools?connectionId="+connID, p)
+	var toolsResp struct {
+		Tools []struct {
+			ID   string
+			Name string `json:"remoteName"`
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &toolsResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(toolsResp.Tools) != 2 {
+		t.Fatalf("应有 2 条目录工具，实际 %d", len(toolsResp.Tools))
+	}
+	w = doBodyActor(h, "POST", "/x/mcp/api/integrations/tools/"+toolsResp.Tools[0].ID+"/approve",
+		`{"stableAlias":"crm.company.lookup","riskLevel":2,"permissionCode":"integration.execute"}`, p)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"active"`) {
+		t.Fatalf("approve: %d %s", w.Code, w.Body.String())
+	}
+	// pending 清零（第二个 reject 后）→ 连接转 active。
+	w = doBodyActor(h, "POST", "/x/mcp/api/integrations/tools/"+toolsResp.Tools[1].ID+"/reject",
+		`{"note":"暂不开放"}`, p)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("reject: %d %s", w.Code, w.Body.String())
+	}
+	w = doActor(h, "GET", "/x/mcp/api/integrations/connections/"+connID, p)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"active"`) {
+		t.Fatalf("审批完成后连接应转 active: %d %s", w.Code, w.Body.String())
+	}
+
+	// RPC：tools/list 只列 active 工具；tools/call 调未批准工具 → -32602。
 	rpcDo := func(body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/x/mcp/api/mcp/rpc", strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/x/mcp/api/integrations/rpc", strings.NewReader(body))
 		w := httptest.NewRecorder()
 		h.Handler().ServeHTTP(w, req)
 		return w
 	}
 	if w := rpcDo(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); w.Code != http.StatusOK ||
-		!strings.Contains(w.Body.String(), `"mcp.catalog.echo"`) {
-		t.Fatalf("rpc tools/list: %d %s", w.Code, w.Body.String())
+		!strings.Contains(w.Body.String(), `"crm.company.lookup"`) ||
+		strings.Contains(w.Body.String(), "schema.version") {
+		t.Fatalf("rpc tools/list 应只列 active 工具: %d %s", w.Code, w.Body.String())
+	}
+	if w := rpcDo(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"schema.version"}}`); w.Code != http.StatusOK ||
+		!strings.Contains(w.Body.String(), "-32602") {
+		t.Fatalf("rpc tools/call 未批准工具应 -32602: %d %s", w.Code, w.Body.String())
 	}
 	if w := rpcDo(`{"method":"x"}`); w.Code != http.StatusOK ||
 		!strings.Contains(w.Body.String(), "-32600") {
 		t.Fatalf("rpc Invalid Request: %d %s", w.Code, w.Body.String())
 	}
-	// tools/call 缺 params.name：按原始语义（调用的工具必须先在发现快照中）回 -32602，
-	// 不再是骨架期的 -32601。
-	if w := rpcDo(`{"jsonrpc":"2.0","id":2,"method":"tools/call"}`); w.Code != http.StatusOK ||
-		!strings.Contains(w.Body.String(), "-32602") {
-		t.Fatalf("rpc tools/call 缺 name: %d %s", w.Code, w.Body.String())
+
+	// 断开：连接 disconnected、工具全部 retired。
+	w = doBodyActor(h, "POST", "/x/mcp/api/integrations/connections/"+connID+"/disconnect", `{}`, p)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"disconnected"`) {
+		t.Fatalf("disconnect: %d %s", w.Code, w.Body.String())
 	}
-	if w := doBody(h, "POST", "/x/mcp/api/mcp/connect", ""); w.Code != http.StatusNotImplemented {
-		t.Fatalf("未实现端点应 501，实际 %d", w.Code)
-	}
-	if w := do(h, "GET", "/x/mcp/nope"); w.Code != http.StatusNotFound {
+
+	if w := doActor(h, "GET", "/x/mcp/nope", p); w.Code != http.StatusNotFound {
 		t.Fatalf("未知路径应 404，实际 %d", w.Code)
 	}
 	h.Stop("mcp")
-	if w := do(h, "GET", "/x/mcp/api/mcp/health"); w.Code != http.StatusNotFound {
+	if w := do(h, "GET", "/x/mcp/api/integrations/health"); w.Code != http.StatusNotFound {
 		t.Fatalf("禁用后应 404，实际 %d", w.Code)
 	}
 }
