@@ -932,7 +932,10 @@ dynamic proxy 反代），功能全在插件代码里，对外走 `/x/whatsapp/*
 whatsapp 业务服务。已实现：health、binding-modes（manual 恒可用）、threads 聚合、
 客户对话记录、manual 绑定（E.164 校验）、手动录入消息（读/删/已读）、重译 400——
 数据经 `ctx.call('crm.customer.list'/.get')` 锚定宿主客户，会话与消息存插件进程内
-Map（nodejs 长驻子进程）。欠账：存储持久化（待 kv 动作）、AI 翻译通道、web-scan
+Map（nodejs 长驻子进程），并**写穿落库**：每次写操作后整表 JSON 经
+`ctx.call('kv.set')`（键 `whatsapp_store`）落宿主 app_settings，启动期 `kv.get`
+回填——重启不丢；消息只持久化最近 200 条（kv 值 64KB 上限，尽力落库，失败仅记日志）。
+欠账：AI 翻译通道、web-scan
 通道（whatsapp-web.js / puppeteer）、twilio SDK 与 webhook 签名校验、followup-sync
 与 transcript（待线索创建动作）。旧「协议部分保留在 Communication 服务」的决策作废。
 

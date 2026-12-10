@@ -1257,6 +1257,92 @@ func TestWhatsappBridgeThreads(t *testing.T) {
 	}
 }
 
+// whatsapp 存储写穿落库：写端点后经 kv.set 落宿主，第二实例（模拟重启）启动期
+// kv.get 回填，绑定的消息记录不丢。
+func TestWhatsappStorePersistence(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("缺 Node 二进制")
+	}
+	reg := bridge.New()
+	store := map[string]string{}
+	var mu sync.Mutex
+	reg.Register("crm.customer.get", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{
+			"id": "c_1", "company": "acme", "country": "US", "contact": "bob", "ownerId": "",
+		})
+	})
+	reg.Register("crm.customer.list", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		return json.Marshal(map[string]any{
+			"customers": []any{map[string]any{
+				"id": "c_1", "company": "acme", "country": "US", "contact": "bob", "ownerId": "",
+			}},
+		})
+	})
+	reg.Register("kv.get", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		var req struct{ Key string }
+		if err := json.Unmarshal(payload, &req); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		v, ok := store[req.Key]
+		if !ok {
+			return nil, errs.ErrNotFound
+		}
+		return json.Marshal(map[string]string{"value": v})
+	})
+	reg.Register("kv.set", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+		var req struct{ Key, Value string }
+		if err := json.Unmarshal(payload, &req); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		store[req.Key] = req.Value
+		mu.Unlock()
+		return json.Marshal(map[string]bool{"ok": true})
+	})
+
+	mk := func() *host.Host {
+		h := host.New(host.Config{
+			Dir:                    "../../../plugins",
+			Enabled:                map[string]bool{"whatsapp": true},
+			HTTPProxyNotifyTimeout: 10 * time.Second,
+		}, reg, nil)
+		t.Cleanup(h.Close)
+		loadE5(t, h, "whatsapp")
+		return h
+	}
+
+	// 第一实例：建绑定 + 录一条消息（落库是异步尽力而为，轮询等 kv.set 到位）。
+	h1 := mk()
+	if w := doBody(h1, "POST", "/x/whatsapp/api/whatsapp/customers/c_1/binding",
+		`{"phoneNumber":"+8613800000000"}`); w.Code != http.StatusOK {
+		t.Fatalf("binding: %d %s", w.Code, w.Body.String())
+	}
+	if w := doBody(h1, "POST", "/x/whatsapp/api/whatsapp/customers/c_1/messages",
+		`{"direction":"outbound","content":"hello","deliveryMode":"manual"}`); w.Code != http.StatusOK {
+		t.Fatalf("messages: %d %s", w.Code, w.Body.String())
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		mu.Lock()
+		_, ok := store["whatsapp_store"]
+		mu.Unlock()
+		if ok || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// 第二实例（模拟重启）：会话与消息回填落库值。
+	h2 := mk()
+	w := do(h2, "GET", "/x/whatsapp/api/whatsapp/customers/c_1/messages")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"phoneNumber":"+8613800000000"`) ||
+		!strings.Contains(w.Body.String(), `"content":"hello"`) {
+		t.Fatalf("重启后消息记录应回填落库值: %d %s", w.Code, w.Body.String())
+	}
+}
+
 // whatsapp（nodejs 型）：health / binding-modes 200、未实现端点 501、未知路径 404（插件自答）、禁用后 404。
 func TestWhatsappPluginSkeleton(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {

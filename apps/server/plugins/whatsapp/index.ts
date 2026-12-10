@@ -24,8 +24,9 @@
 //   POST   /api/whatsapp/webhook/twilio
 //
 // 存储欠账（AGENTS.md 插件一节）已闭环的部分：
-//   - 绑定 / 消息 / 翻译的存储：插件进程内存（nodejs 形态长驻子进程），经
-//     ctx.call('crm.customer.*') 锚定宿主客户（动作见 bootstrap registerPluginActions）；
+//   - 绑定 / 消息 / 翻译的存储：写穿缓存——进程内 Map 即写即读，同时整表 JSON
+//     经 ctx.call('kv.set') 落宿主 app_settings（重启不丢），启动期 kv.get 回填；
+//     经 ctx.call('crm.customer.*') 锚定宿主客户（动作见 bootstrap registerPluginActions）；
 //   - 翻译：无 AI 通道（宿主 ai 能力未开放动作），contentTranslated 恒空串，
 //     与原始实现「无可用模型返回空不阻断录入」的口径一致；
 // 仍欠账（保持 501）：
@@ -39,9 +40,11 @@ import { definePlugin } from '@edwinhuish/gowork-plugin-sdk';
 import type { Context, Response, Middleware, PluginApp } from '@edwinhuish/gowork-plugin-sdk';
 
 // ---------------------------------------------------------------------------
-// 进程内存储（对拍 store.whatsappBindings / whatsappMessages 的形状）。
-// nodejs 形态是长驻子进程：模块级 Map 存活整个进程生命周期。持久化待宿主
-// 开放 kv 动作后接 bridge（欠账见 AGENTS.md 插件一节）。
+// 写穿存储（对拍 store.whatsappBindings / whatsappMessages 的形状）：
+// 进程内 Map 即写即读（nodejs 长驻子进程，模块级 Map 存活整个进程生命周期）；
+// 每次写操作后整表 JSON 经 kv.set 落宿主 app_settings（64KB 上限，尽力落库，
+// 失败仅记日志——缓存值进程内仍生效）；启动期 kv.get 回填缓存。
+// 消息量可能超 64KB：只持久化最近 200 条（最旧的自然被挤出，与轻量会话口径一致）。
 // ---------------------------------------------------------------------------
 interface WhatsAppBinding {
   id: string;
@@ -71,6 +74,51 @@ interface WhatsAppMessage {
 
 const bindings = new Map<string, WhatsAppBinding>();
 const messages = new Map<string, WhatsAppMessage>();
+
+// ---- kv 持久化（宿主动作，见 plugin-dev.md 第 5 节动作表）-------------------
+const KV_KEY = 'whatsapp_store';
+const MAX_PERSISTED_MESSAGES = 200;
+let kvAvailable = false; // start 钩子回填成功才置 true（动作通道可能未起）
+
+type StoreLogger = { warn(msg: string, ...meta: unknown[]): void };
+let storeLogger: StoreLogger | null = null;
+
+function serializeStore(): string {
+  // 绑定全量；消息只留最近 200 条（Map 按插入序，最旧在前面）。
+  const msgIds = [...messages.keys()].slice(-MAX_PERSISTED_MESSAGES);
+  const msgList = msgIds.map((id) => messages.get(id));
+  return JSON.stringify({
+    bindings: [...bindings.values()],
+    messages: msgList,
+  });
+}
+
+/** 写穿：缓存已改，异步落库（尽力而为）。 */
+function persistStore(): void {
+  if (!kvAvailable) return;
+  const payload = serializeStore();
+  appRef.call('kv.set', { key: KV_KEY, value: payload }).catch((err: unknown) => {
+    if (storeLogger) storeLogger.warn('whatsapp 存储落库失败（进程内缓存仍生效）', String(err));
+  });
+}
+
+/** 启动期回填：kv 有落库值则重建缓存（尽力而为）。 */
+async function hydrateStore(lctx: { call<T = Record<string, unknown>>(action: string, payload?: Record<string, unknown>): Promise<T> }): Promise<void> {
+  try {
+    const { value } = await lctx.call<{ value: string }>('kv.get', { key: KV_KEY });
+    const stored = JSON.parse(value) as { bindings?: WhatsAppBinding[]; messages?: WhatsAppMessage[] };
+    bindings.clear();
+    messages.clear();
+    for (const b of stored.bindings || []) bindings.set(b.customerId, b);
+    for (const m of stored.messages || []) messages.set(m.id, m);
+    kvAvailable = true;
+  } catch (err) {
+    // 404（首次部署无落库值）也算 kv 可用——后续 kv.set 应照常写穿；
+    // 其它错误（桥未注入 / 宿主不可达）才保持 kvAvailable=false。
+    if (err instanceof Error && /\b404\b|NOT_FOUND/i.test(err.message)) kvAvailable = true;
+    else if (storeLogger) storeLogger.warn('whatsapp 存储回填失败（kv 可能不可用）', String(err));
+  }
+}
 
 // 错误载荷只构造数据；发出动作留在 handler：ctx.status(...).json(...)。
 function notImplemented(): Record<string, unknown> {
@@ -243,6 +291,7 @@ function registerRoutes(app: PluginApp): void {
       };
       bindings.set(customerId, binding);
     }
+    persistStore();
     return ctx.json({ binding: publicBinding(binding) });
   });
 
@@ -283,6 +332,7 @@ function registerRoutes(app: PluginApp): void {
     };
     messages.set(message.id, message);
     if (binding) binding.lastMessageAt = now;
+    persistStore();
     return ctx.json({ message, delivery: { mode: deliveryMode, delivered } });
   });
 
@@ -291,7 +341,10 @@ function registerRoutes(app: PluginApp): void {
     const customer = await findCustomer(ctx, customerId);
     if (!customer) return ctx.status(404).json({ message: '客户不存在或无权访问' });
     const binding = bindings.get(customerId);
-    if (binding && binding.unreadCount) binding.unreadCount = 0;
+    if (binding && binding.unreadCount) {
+      binding.unreadCount = 0;
+      persistStore();
+    }
     return ctx.json({ ok: true });
   });
 
@@ -312,6 +365,7 @@ function registerRoutes(app: PluginApp): void {
     const customer = await findCustomer(ctx, message.customerId);
     if (!customer) return ctx.status(403).json({ message: '无权访问该消息' });
     messages.delete(id);
+    persistStore();
     return ctx.json({ ok: true, id });
   });
 
@@ -329,17 +383,24 @@ function registerRoutes(app: PluginApp): void {
   r.fallback((ctx) => ctx.status(404).json(fail404()));
 }
 
+// 模块级 app 引用（写穿落库用 app.call；SDK 保证 PluginApp.call 与 ctx.call 同规则）。
+type AppRef = PluginApp & { call<T = Record<string, unknown>>(action: string, payload?: Record<string, unknown>): Promise<T> };
+let appRef: AppRef;
+
 export default definePlugin({
   name: 'whatsapp',
   version: '0.1.0',
   runtime: 'nodejs',
-  // bridge 守门：绑定 / 消息要锚定宿主客户（crm.customer.list / .get，bootstrap
-  // 登记；AllowsCall 前缀匹配按段边界，声明父段即覆盖全部子动作）。
-  permissions: ['action:call:crm.customer'],
+  // bridge 守门：锚定宿主客户（crm.customer.*）+ 存储落库（kv.*），bootstrap 登记；
+  // AllowsCall 前缀匹配按段边界，声明父段即覆盖全部子动作。
+  permissions: ['action:call:crm.customer', 'action:call:kv'],
 
   setup(app) {
-    app.on('start', () => {
+    appRef = app as AppRef;
+    app.on('start', (lctx) => {
       app.logger.info('[whatsapp] plugin started (nodejs runtime, ctx model)');
+      storeLogger = app.logger;
+      void hydrateStore(lctx).catch(() => undefined);
     });
     app.on('stop', () => {
       // 无长驻资源需要清理
