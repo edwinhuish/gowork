@@ -20,17 +20,24 @@ var files embed.FS
 // SDKModulePath 是插件源码里 import 的模块名。
 const SDKModulePath = "@edwinhuish/gowork-plugin-sdk"
 
-// BuildPlugin 返回解析 @edwinhuish/gowork-plugin-sdk 的 esbuild 插件。
+// BuildPlugin 返回解析 @edwinhuish/gowork-plugin-sdk 与 Node 内置模块白名单的
+// esbuild 插件。内置模块（buffer/util/url/events/assert/errors）在 default 形态
+// 由内嵌引擎的 require 白名单提供（engine/nodejs.go），构建期标记 external 原样
+// 保留 require 调用；nodejs 形态 platform=node 天然解析，不需要这里处理。
 func BuildPlugin() api.Plugin {
 	return api.Plugin{
 		Name: "gowork-plugin-sdk",
 		Setup: func(build api.PluginBuild) {
-			build.OnResolve(api.OnResolveOptions{Filter: `^@edwinhuish/gowork-plugin-sdk$`},
-				func(api.OnResolveArgs) (api.OnResolveResult, error) {
-					return api.OnResolveResult{
-						Path:      SDKModulePath,
-						Namespace: "gowork-sdk",
-					}, nil
+			build.OnResolve(api.OnResolveOptions{Filter: `^(@edwinhuish/gowork-plugin-sdk|node:(buffer|util|url|events|assert|errors)|buffer|util|url|events|assert|errors)$`},
+				func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+					if args.Path == SDKModulePath {
+						return api.OnResolveResult{
+							Path:      SDKModulePath,
+							Namespace: "gowork-sdk",
+						}, nil
+					}
+					// Node 内置模块白名单：external，保留 require 运行期解析。
+					return api.OnResolveResult{External: true}, nil
 				})
 			build.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: "gowork-sdk"},
 				func(api.OnLoadArgs) (api.OnLoadResult, error) {

@@ -10,11 +10,13 @@ import (
 ) // injectCtx 在 goja 全局注入插件侧的宿主能力（plugins.md 第 6 节）：
 //	ctx.name / ctx.version / ctx.call(action, payload) -> Promise<string>
 //	__plugin.call —— 与 ctx.call 同一函数；模块级入口（onRequest）经它调宿主动作
-//	console.debug/info/warn/error -> 宿主 slog，带 [plugin:<name>] 前缀
+//	console -> goja_nodejs 完整实现（nodejs.go enableNodeJS 覆盖注入；printer 桥接宿主 slog）
+//	require('buffer'/'util'/'url'/'events'/'assert') + 全局 Buffer —— Node
+//	    基础能力白名单（nodemod 包；文件系统/网络/子进程/process 不进，见 8.1 守门）
 //	setTimeout / setInterval / clearTimeout / clearInterval -> 桩（句柄自增，回调不执行；
 //	    内嵌引擎没有计时器泵，长驻任务也不该出现在请求路径里）。
 //
-// **没有注入的全局就是不存在**（plugins.md 8.1 节）：fetch / process / require
+// **没有注入的全局就是不存在**（plugins.md 8.1 节）：fetch / process
 // 都不注入，插件代码引用即 ReferenceError。
 //
 // ctx.call 返回 Promise 由宿主 resolve：resolve() 在本 goroutine 内同步调用
@@ -60,6 +62,10 @@ func (Goja) injectCtx(vm VM, opts RuntimeOptions) error {
 	_ = rt.Set("setInterval", setTimer)
 	_ = rt.Set("clearTimeout", clearTimer)
 	_ = rt.Set("clearInterval", clearTimer)
+
+	// Node 基础能力（goja_nodejs）：require 白名单模块 + 全局 Buffer +
+	// console 覆盖为完整实现（同 printer 口径）。见 nodemod 包。
+	enableNodeJS(rt, opts)
 
 	// btoa / atob：Web 标准全局，SDK（jsonResponse / 请求体解码）与插件都依赖；
 	// goja 自带 base64 实现（goja-compitable 部分）：直接用 Go 侧编码走 rt.New...
@@ -139,10 +145,12 @@ func (Goja) injectCtx(vm VM, opts RuntimeOptions) error {
 	_ = pluginObj.Set("call", ctxObj.Get("call"))
 	_ = rt.Set("__plugin", pluginObj)
 
-	// __require_unsupported：default 形态构建时 require 被替换成这个桩
-	//（builder.Build 的 Define）——插件进程内没有 Node，误用立刻报清晰错误。
+	// __require_unsupported：兜底桩。builder.Build 的 Define 把 require 替换成
+	// 这个名字只在 esbuild 静态替换路径生效；enableNodeJS 注入了真正的 require
+	// 后，误用白名单外模块时走 registry 的清晰报错，这个桩实际不可达——保留
+	// 以防构建形态变化（如 Define 被移除）时静默变成 ReferenceError。
 	_ = rt.Set("__require_unsupported", func(name string) (map[string]any, error) {
-		return nil, fmt.Errorf("内嵌引擎不支持 require(%q)：插件进程内没有 Node", name)
+		return nil, fmt.Errorf("内嵌引擎不支持 require(%q)：模块不在白名单", name)
 	})
 	return nil
 }

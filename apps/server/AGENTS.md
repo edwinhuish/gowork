@@ -990,8 +990,10 @@ E5 测试（`internal/plugin/host/host_test.go`）：三插件装载 ready → �
   不猜意图；内置与 ZIP 包统一走 definePlugin 求值），
   name/version/runtime/permissions/minHostVersion 写在源码 `definePlugin({...})` 里，
   宿主装载期按目录约定发现 entry（`index.{ts,js,cjs,mjs}`）→ esbuild 求值顶层 → 读
-  default 导出挂载的 `__manifest` 生成 Manifest（求值环境不注入 process/require/console，
-  顶层副作用不执行）。
+  default 导出挂载的 `__manifest` 生成 Manifest（求值环境注入与运行期同一套 require
+  白名单 + Buffer + console（`internal/plugin/nodemod`）——插件顶层
+  `import { Buffer } from "buffer"` 求值期与运行期行为一致；process / 计时器 /
+  ctx / `__plugin` 不注入，顶层副作用不执行）。
   **反代出口不在 manifest 里**：唯一入口是插件在 `setup` 内调
   `app.router.httpProxy(route, targetUrl)`（default，路由级；nodejs 整段反代不用声明，
   外壳自起服务）——`targetUrl` 校验 `http(s)://<host>:<port>`，端口可省略（宿主拨号时

@@ -70,10 +70,14 @@ export default definePlugin({
 | `runtime` | 执行体 | 适合 |
 |---|---|---|
 | `default`（省略即此值） | 宿主进程内的沙箱 | 常规业务：注册路由、发静态资源、调用宿主动作 |
-| `nodejs` | 独立 Node 子进程 | 需要常驻 socket / 长连接 / 流式响应（SSE），或依赖 Node 生态 |
+| `nodejs` | 独立 Node 子进程 | 需要常驻 socket / 长连接 / 流式响应（SSE），或依赖 Node platform API |
 
-- `default` 的语义是「受宿主约束的进程内 JS」：请求经 `app.router` 分发，单次调用模型，
-  不需要 Node 运行环境。
+- `default` 的语义是「受宿主约束的进程内 JS」：请求经 `app.router` 分发，单次调用模型。
+  宿主经 goja_nodejs 提供纯计算型 Node 基础能力（`require('buffer'/'util'/'url'/'events'/'assert'/'console')`
+  与全局 `Buffer`，支持 `node:` 前缀别名）；platform API（文件 / 网络 / 子进程）不提供。
+  白名单能力在装载期求值与运行期同样可用——插件顶层
+  `import { Buffer } from "buffer"` 这类写法合法且两个阶段行为一致；
+  白名单外模块（`fs` / `http` 等）构建期即报错。
 - `nodejs` 是显式豁免：插件自起本机 HTTP 服务，用 `app.router.httpProxy` 把路由段交给它
   （6.5 节），部署方保证运行环境有 Node。
 

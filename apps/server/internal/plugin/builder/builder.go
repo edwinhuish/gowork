@@ -7,7 +7,7 @@
 // bundle: true、format=iife、globalName=__plugin_exports；nodejs 形态
 // format=cjs、platform=node。插件入口导出 definePlugin 产物（CompiledPlugin
 // 契约：init/start/stop/dispatch），宿主 goja 引擎与 nodejs 外壳（shell_nodejs.go
-// 注入）各自对接同一套四方法。default 插件源码出现 node:* 或 require( 在构建期
+// 注入）各自对接同一套四方法。default 插件源码 require 白名单外模块在构建期
 // 即报错，不留到运行期。
 package builder
 
@@ -67,10 +67,11 @@ func build(root, entry string, opts api.BuildOptions) (*Result, error) {
 // __plugin_exports.default 上（SDK 是 ES 模块，CJS 转换后 default 即产物），
 // init / start / stop / dispatch 由宿主从那里找。
 //
-// 平台取 browser：插件进程内没有 Node，node:* 与 require 在构建期报错，
-// 不留到运行期。SDK 的 nodejs 启动外壳只追加在 nodejs 产物里（BuildNodeBundle）；
-// default 形态把 require 替换为运行期抛错桩，避免构建期解析 node 内置模块——
-// 插件代码若真调 require 会在运行期立刻暴露。
+// 平台取 browser：插件进程内没有真实 Node 进程。Node 内置模块白名单
+// （buffer/util/url/events/assert/errors，engine/nodejs.go 运行期提供）经 SDK
+// 构建插件的 OnResolve 标记 external 原样保留，由内嵌 require 白名单解析；
+// 白名单外的 bare import 在构建期即报错，不留到运行期。计时器是桩、process /
+// fetch 不注入（守门不变，见 plugins.md 8.1 节）。
 func Build(root, entry string) (*Result, error) {
 	return build(root, entry, api.BuildOptions{
 		Outdir:     filepath.Join(root, ".build"),
@@ -80,7 +81,6 @@ func Build(root, entry string) (*Result, error) {
 		Bundle:     true,
 		Sourcemap:  api.SourceMapNone,
 		Platform:   api.PlatformBrowser,
-		Define:     map[string]string{"require": "__require_unsupported"},
 	})
 }
 

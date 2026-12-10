@@ -58,6 +58,8 @@ internal/plugin/
                  产物统一写入 runtime/plugins/<plugin>/
   engine/        内嵌引擎适配层：Compile / NewVM / Drain / Interrupt / Close / Name
                  └── goja/ 当前唯一实现；换引擎只改这一层
+  nodemod/       goja_nodejs 装配叶子包：require 白名单 + Buffer + console，
+                 engine（运行期）与 manifest（求值期）共用，能力面一致
   sdk/           内置插件侧 SDK 构建副本（@edwinhuish/gowork-plugin-sdk，见 plugin-dev.md 第 9 节）
   node/          nodejs 执行体：dynamic proxy 子进程、通知行解析（stdout GOWORK_PLUGIN_ENDPOINT）、心跳、回收
   bridge/        action 注册表、权限校验、按 runtime 分派
@@ -136,8 +138,11 @@ ZIP 安装，与外置 ZIP 包形态完全一致：源码正本就在本端 `plu
 workspace、不落 node_modules）。manifest 的事实源是源码里的 `definePlugin` 定义
 （`name` / `version` / `runtime` / `permissions` / `minHostVersion`），宿主装载期
 按目录约定发现 entry（`index.{ts,js,cjs,mjs}`）→ esbuild 按 default 形态 bundle
-nodejs 插件也能构建，`require('http')` 被替换为桩不会运行到）
-→ goja 求值**模块顶层**（`definePlugin` 是零副作用纯工厂，setup 不执行）→ 读 default 导出挂载的
+（Node 内置模块白名单 buffer/util/url/events/assert 经 SDK 构建插件标 external，
+由内嵌 require 白名单运行期解析；白名单外模块构建期即报错）
+→ goja 求值**模块顶层**（`definePlugin` 是零副作用纯工厂，setup 不执行；求值环境注入
+与运行期同一套 Node 基础能力——`internal/plugin/nodemod`，8.1 节——顶层
+`import { Buffer } from "buffer"` 在求值期与运行期行为一致）→ 读 default 导出挂载的
 `__manifest` → 经统一校验生成 Manifest → 再按 runtime 走正常装载分支（nodejs
 插件此时才用 CJS 产物拉起子进程）。agent-skills 只有元数据声明、无 `setup`，
 对外只暴露 `public/`（其余路径 SDK 路由未匹配，404）。SDK
@@ -265,14 +270,21 @@ type Engine interface {
 `await` 由构建器包一层；磁盘只缓存 bundle 源码（key = sha256），编译产物只在进程内缓存；
 esbuild 不支持降级到 ES5，也没有引入 Babel 的计划。
 
-宿主注入的全局：`console`（带 `[plugin:<name>]` 前缀走宿主 slog）、
+宿主注入的全局：`console`（goja_nodejs 完整实现，带 `[plugin:<name>]` 前缀走宿主
+slog）、`Buffer`（goja_nodejs）、`require`（**白名单模块**：`buffer` / `util` / `url` /
+`events` / `assert`，支持 `node:` 前缀别名——白名单外模块报清晰错误）、
 `setTimeout` / `setInterval` / `clearTimeout` / `clearInterval`（**桩**：句柄自增，回调不
 执行——内嵌引擎没有计时器泵，长驻任务不该出现在请求路径里）、`btoa` / `atob`（latin1
 语义，纯 JS 注入）、`__plugin`（`call`；manifest 与路由表也挂在这里）。
-**没有注入的全局就是不存在**：`fetch` / `URL` / `TextEncoder` /
-`TextDecoder` / `structuredClone` / `queueMicrotask` / `crypto` / `process` 都不注入，
-插件代码引用即 `ReferenceError`；不要假设 `require` 可用，插件里出现 `node:*` 或
-`require(` 在构建期即报错。
+**没有注入的全局就是不存在**：`fetch` / `process` 都不注入，插件代码引用即
+`ReferenceError`；白名单外的 Node 内置模块（`fs` / `http` / `crypto` / `child_process`
+等）在构建期被 SDK 构建插件的 OnResolve 拦下即报错，不留到运行期。
+
+require 白名单的装配正本在 `internal/plugin/nodemod`（叶子包）：装载期 manifest 求值
+与运行期执行体共用同一份——插件顶层 `import { Buffer } from "buffer"` 这类写法在两个
+环境行为一致（求值环境注入同一套 require / Buffer / console；计时器与 ctx / `__plugin`
+只在运行期注入，求值期不该有异步调度与宿主交互）。registry 按 Runtime 独立构建，
+console 的 printer 绑定各自插件名，多插件并发装载不串号。
 
 超时用 `Interrupt` + wall-clock deadline（中断后 `ClearInterrupt` 复位闸门）。goja 没有
 内存硬上限，接受这一风险，靠 payload 上限、调用超时与「插件只装可信来源」控制；引擎适配层
@@ -322,10 +334,12 @@ nodejs 插件**只有一种可用形态**：整段 dynamic proxy——插件的 
 - `modernc.org/quickjs` / `qjs`（QuickJS-NG → WASM → wazero）确实无 CGO，但当前没有
   必须换的理由；适配层已经留好位置，真需要时按 build tag 加实现即可。
 
-真正的瓶颈从来不是引擎，而是 **Node platform API**：`net`/`tls` 长连接、`Buffer`、
-`stream`、`zlib`、`async_hooks`、`child_process`。任何嵌入式引擎（含 quickjs）都没有
-这些，要跑 WhatsApp 协议库（baileys）得先把这套 API 用 JS 或 Go 重新实现一遍——那已经
-不是「换个引擎」，是写一个 Node 兼容层。baileys 的协议栈依赖 `whatsapp-rust-bridge`
+真正的瓶颈从来不是引擎，而是 **Node platform API**：`net`/`tls` 长连接、`stream`、
+`zlib`、`async_hooks`、`child_process`。纯计算型的 Node 基础能力（`Buffer`、`util`、
+`url`、`events`、`assert`）已由 goja_nodejs 补进内嵌引擎（8.1 节的 require 白名单）；
+其余任何嵌入式引擎（含 quickjs）都没有 platform API，要跑 WhatsApp 协议库
+（baileys）得先把这套 API 用 JS 或 Go 重新实现一遍——那已经不是「换个引擎」，
+是写一个 Node 兼容层。baileys 的协议栈依赖 `whatsapp-rust-bridge`
 （Rust/WASM 原生桥，`WebAssembly` 全局 + 常驻 socket），任何嵌入式引擎都承载不了，
 所以这类能力走 `runtime: nodejs`，不进内嵌引擎。
 
@@ -528,8 +542,9 @@ rawBody = enc = bin 时的真实字节（Uint8Array Export 直通）
 11. 未声明的动作 → `unknown action: <name>`；越权动作 / 越权网络 / 越界路径 → 拒绝并
     记 warn；
 12. `public/` 下 `..` 逃逸 → 拒绝；目录路径无 `index.html` → `404`；超配额 → 拒绝加载；
-13. 插件源码出现 `node:*` / `require(` 的 `default` 插件 → 构建期报错（不能留到
-    运行期）；构建失败 → `build_failed` 降级；
+13. `default` 插件源码 require 白名单外的 Node 内置模块（`fs` / `http` 等）→ 构建期
+    报错（不能留到运行期）；构建失败 → `build_failed` 降级；白名单内模块
+    （buffer/util/url/events/assert）可 require 且可用；
 14. entry sha256 登记：verify 与 build 两侧摘要一致才装载；
 15. `runtime: nodejs` 且 Node 二进制不可执行 → 插件 `degraded`，核心与其他插件正常
     服务；反代各分支：nodejs 通知成功服务、default 的 `httpProxy` 路由宿主直连反代、

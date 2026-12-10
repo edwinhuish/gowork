@@ -202,3 +202,41 @@ func TestEvalPublicDirDetected(t *testing.T) {
 		t.Fatalf("PublicDir = %q", m.PublicDir)
 	}
 }
+
+// 求值环境注入与运行期同一套 Node 基础能力（nodemod）：插件顶层
+// `import { Buffer } from "buffer"` 在装载期求值与运行期行为一致——这条链路
+// 曾在求值期报 "Dynamic require of buffer is not supported"（external shim
+// 撞上裸 goja），回归锚点。
+func TestEvalNodeModuleImport(t *testing.T) {
+	root := writeEvalPlugin(t, map[string]string{
+		"index.ts": `import { Buffer } from "buffer";
+import { definePlugin } from "@edwinhuish/gowork-plugin-sdk";
+
+const enc = Buffer.from("aGVsbG8=", "base64").toString("utf8");
+if (enc !== "hello") throw new Error("求值期 Buffer 解码失败: " + enc);
+
+export default definePlugin({ name: "nodemod", version: "1.0.0" });
+`,
+	})
+	m, err := manifest.Eval(root)
+	if err != nil {
+		t.Fatalf("顶层 import 白名单模块应能求值: %v", err)
+	}
+	if m.Name != "nodemod" {
+		t.Fatalf("name = %s", m.Name)
+	}
+}
+
+// 求值期能力面与运行期一致也意味着守门一致：白名单外模块（fs）在求值期
+// require 即失败——顶层副作用引用 fs 的插件装载失败，与运行期口径相同。
+func TestEvalRejectsOutsideWhitelist(t *testing.T) {
+	root := writeEvalPlugin(t, map[string]string{
+		"index.ts": `import { definePlugin } from "@edwinhuish/gowork-plugin-sdk";
+try { require("fs"); } catch (e) { throw new Error("fs 应被拒绝: " + e.message); }
+export default definePlugin({ name: "guard", version: "1.0.0" });
+`,
+	})
+	if _, err := manifest.Eval(root); err == nil {
+		t.Fatal("求值期 require('fs') 应报错")
+	}
+}
