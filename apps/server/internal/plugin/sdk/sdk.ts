@@ -1,14 +1,13 @@
 // @edwinhuish/gowork-plugin-sdk — 插件侧 SDK（monorepo 内置包）。
 //
-// 零依赖、ES + TypeScript 单文件：实现与类型合一。两种消费方式都是宿主在
-// 装载插件时预构建（bundle 进产物，写入 runtime/plugins/，goja / node 各执行
-// 各的产物），插件作者无需 npm 安装：
-//   - runtime: default（内嵌引擎 goja）：bundle 成 IIFE 执行；
-//   - runtime: nodejs：bundle 成 CJS（platform=node）后由 builder 注入的外壳执行。
+// 零依赖、ES + TypeScript 单文件：实现与类型合一。宿主在装载插件时预构建
+// （bundle 进产物，写入 runtime/plugins/，进程内 default 引擎执行），插件作者
+// 无需 npm 安装。
 //
-// API 模型（正本 docs/plugin-dev.md）：顶层只导出 definePlugin。setup 拿
-// PluginApp（app.router / app.call / app.on），请求链统一上下文 ctx
-// （Context：ctx.req + 终端构造器 + set/get + call），中间件两参
+// API 模型（正本 docs/plugin-dev-guide.md）：顶层导出 definePlugin 与保留字表
+// ReservedNames。setup 拿 PluginApp（app.router / app.on + 已授权能力命名空间），
+// 请求链统一上下文 ctx（Context：ctx.req + 终端构造器 + set/get + 已授权能力
+// 命名空间），中间件两参
 // (ctx, next)，next() 返回内层响应值；反代出口是路由级 app.router.httpProxy，
 // 注册进反代路由表，宿主装载后经 CompiledPlugin 的 __httpProxies 读取。
 //
@@ -17,12 +16,12 @@
 // Response     = { status, headers?, body?: string | Uint8Array | ArrayBuffer, file?: string }
 //   - body 为 string：宿主按 UTF-8 文本直通（帧 enc=t）；
 //   - body 为 Uint8Array / ArrayBuffer：宿主按字节直通（帧 enc=bin，零膨胀，
-//     内嵌引擎经 goja Uint8Array Export 过桥），default 形态专用；
+//     内嵌引擎按字节过桥），进程内引擎专用；
 //   - ctx.file(path) 产出文件引用（file 为插件包内相对路径，帧 enc=file）：
 //     字节不进沙箱，宿主按插件目录读盘直写客户端（不受 1MB 响应体配额）。
 //
-// 实现纪律：goja 是运行目标之一——运行时代码不用可选链（?.）/空值合并（??）/
-// 对象展开（一律 Object.assign），esbuild target=ES2020 不会降级这三者。
+// 实现纪律：运行目标是内嵌引擎（QuickJS）——运行时代码不用可选链（?.）/空值
+// 合并（??）/对象展开（一律 Object.assign），esbuild target=ES2020 不会降级这三者。
 
 /**
  * 过桥请求形状（宿主组装下发，插件不手写）。
@@ -30,7 +29,7 @@
 export interface HTTPRequest {
   /** /x/<plugin> 之后的路径段（无 query），如 "/customers/42" */
   path: string;
-  /** 完整请求地址含 query（nodejs 外壳 = nodeReq.url；default 过桥 = 宿主补的 path?query）。缺省按 path 处理 */
+  /** 完整请求地址含 query（过桥时由宿主补 path?query）。缺省按 path 处理 */
   url?: string;
   method: string;
   /** 多值查询参数，与 r.URL.Query() 一致 */
@@ -54,8 +53,8 @@ export interface Response {
   headers?: Record<string, string>;
   /**
    * 响应体。string：UTF-8 文本直通；Uint8Array / ArrayBuffer：字节直通
-   * （宿主按帧 enc=bin 过桥，零膨胀——default 形态经 goja Export，nodejs
-   * 外壳直接写 Buffer）。不得超过宿主 payload 上限（1MB）。
+   * （宿主按帧 enc=bin 过桥，零膨胀，内嵌引擎直接下发字节）。
+   * 不得超过宿主 payload 上限（1MB）。
    * file 存在时忽略 body（ctx.file 产出文件引用，两者互斥）。
    */
   body?: string | Uint8Array | ArrayBuffer;
@@ -93,14 +92,14 @@ export interface Request extends Pick<HTTPRequest, 'path' | 'url' | 'method'> {
 
 /**
  * 统一上下文（正本 6.6 节）：路由 handler、中间件与 error 钩子拿到同一个对象。
- * 请求收拢在 ctx.req 下，响应构造器平铺在 ctx 顶层，请求级动作调用挂 ctx.call。
+ * 请求收拢在 ctx.req 下，响应构造器平铺在 ctx 顶层，已授权能力命名空间同样
+ * 挂 ctx 顶层（storage / crm / secret / job / http，按宿主授权动态挂载，类型
+ * 成员由 sync-sdk 生成的 sdk.d.ts 合并段提供）。
  * ctx 随请求结束失效：不要存进模块级变量，也不要在生命周期钩子里引用。
  */
 export interface Context {
   /** 本次请求（hono 风格 Request）。 */
   readonly req: Request;
-  /** 调用宿主动作（正本第 5 节）：追踪与鉴权上下文由宿主绑定。 */
-  call<T = Record<string, unknown>>(action: string, payload?: Record<string, unknown>): Promise<T>;
   // ---- 终端构造器：直接产出响应值，handler return 它 ----
   json(data: unknown, init?: ResponseInit): Response;
   html(html: string, init?: ResponseInit): Response;
@@ -156,12 +155,10 @@ export interface ResponseDraft {
 
 /**
  * 生命周期上下文（正本 9.2 事件表）：start/stop 钩子入参。仅挂载全局能力
- * （call），没有 req 与响应构造器——类型层面挡住「在生命周期里碰请求」的误用。
+ * 命名空间（storage / crm / secret / job / http，按宿主授权动态挂载），没有
+ * req 与响应构造器——类型层面挡住「在生命周期里碰请求」的误用。
  */
-export interface LifecycleContext {
-  /** 调用宿主动作（正本第 5 节）：与 ctx.call 同一套规则。 */
-  call<T = Record<string, unknown>>(action: string, payload?: Record<string, unknown>): Promise<T>;
-}
+export interface LifecycleContext {}
 
 /**
  * 路由 handler（正本 6.2 节）：统一 (ctx) => 响应值 | Promise<响应值>。
@@ -200,30 +197,22 @@ export type FallbackHandler = (ctx: Context) => ResponseValue | Promise<Response
 export interface PluginContextInfo {
   /** 插件挂载前缀（如 /x/ai），仅供展示/跳转；路由路径不含它（宿主已剥前缀）。 */
   readonly basePath: string;
-  /** 插件目录绝对路径（nodejs 形态 = 子进程工作目录）。 */
+  /** 插件目录绝对路径。 */
   readonly pluginDir: string;
-  readonly logger: PluginLogger;
 }
 
-/** 宿主日志器形状（goja 形态 = 注入的 console；nodejs 形态 = node console）。 */
-export interface PluginLogger {
-  debug(msg: string, ...meta: unknown[]): void;
-  info(msg: string, ...meta: unknown[]): void;
-  warn(msg: string, ...meta: unknown[]): void;
-  error(msg: string, ...meta: unknown[]): void;
-}
-
-/** 插件在 setup 里可用的应用接口（正本 9.2 节）：核心三项 router / call / on。 */
+/**
+ * 插件在 setup 里可用的应用接口（正本 9.2 节）：router / on + 已授权能力命名
+ * 空间（storage / crm / secret / job / http，按宿主授权动态挂载，类型成员由
+ * sync-sdk 生成的 sdk.d.ts 合并段提供）。
+ */
 export interface PluginApp {
   readonly name: string;
   readonly version: string;
   readonly basePath: string;
   readonly pluginDir: string;
-  readonly logger: PluginLogger;
   /** 路由器（正本 9.3 节）：use / 方法注册 / httpProxy / fallback / createRouter。 */
   readonly router: PluginRouter;
-  /** 调用宿主动作：只用于手上只有 app、没有任何 ctx 的场合（如 setInterval）。 */
-  call<T = Record<string, unknown>>(action: string, payload?: Record<string, unknown>): Promise<T>;
   /** 统一事件入口（正本 9.2 事件表）：start / stop / error 三个事件都从这里注册。 */
   on(event: PluginEvent, handler: PluginEventHandler): void;
 }
@@ -272,10 +261,7 @@ export interface HttpProxyRoute {
 export interface PluginDefinition {
   name: string;
   version?: string;
-  /** default = 进程内沙箱（缺省）；nodejs = 显式豁免（自起本机 HTTP 服务）。 */
-  runtime?: 'default' | 'nodejs';
   permissions?: string[];
-  minHostVersion?: string;
   /** 省略即纯元数据插件（如只有 public/ 静态资源的插件）。 */
   setup?(app: PluginApp): void | Promise<void>;
 }
@@ -807,7 +793,8 @@ function makeDraft(state: DraftState): ResponseDraft {
 
 /**
  * 构造统一上下文 ctx（正本 6.6 节）：请求 + 终端构造器 + 链式草稿入口 +
- * 请求级变量 + 动作调用。同一个 ctx 对象贯穿中间件 → handler → error 钩子。
+ * 请求级变量 + 已授权能力命名空间。同一个 ctx 对象贯穿中间件 → handler →
+ * error 钩子。
  */
 function makeCtx(req: HTTPRequest, vars: Record<string, unknown>): Context {
   const headers: Record<string, string> = (req && req.headers) || {};
@@ -848,9 +835,10 @@ function makeCtx(req: HTTPRequest, vars: Record<string, unknown>): Context {
     },
   }) as Request;
 
-  const ctx: Context = {
+  // 能力命名空间成员由 mountCapabilities 运行期挂载（sdk-caps.d.ts merge 进
+  // 接口）；字面量只含 SDK 正本成员，故断言补齐 merge 成员。
+  const ctx = {
     req: fullReq,
-    call: bridgeCall,
     json: (data, init) => jsonResponse(data, init),
     html: (s, init) => htmlResponse(s, init),
     text: (s, init) => textResponse(s, init),
@@ -883,21 +871,139 @@ function makeCtx(req: HTTPRequest, vars: Record<string, unknown>): Context {
     get<T>(key: string): T | undefined {
       return vars[String(key)] as T | undefined;
     },
-  };
+  } as Context;
   return ctx;
+}
+
+// ==========================================
+// 能力命名空间挂载（正本 docs/plugin-dev-guide.md「能力命名空间」节）
+// ==========================================
+//
+// 宿主在引擎全局注入 __capabilities（授权清单 GrantedJSON 字符串，形状：
+// [{"ns":"storage","methods":[{name,action,params}]},
+//  {"ns":"secret","keys":[...],"methods":[...]}]）。SDK 解析后把每个已授权
+// 命名空间挂成 app / ctx / 生命周期 lctx 上的对象：target.<ns>.<method>(...args)
+// ——位置参数按授权清单登记的 params 名按序组装成 payload 对象过桥。
+// 未授权的命名空间不挂载（访问即 undefined），宿主过桥层还会逐调用判权兜底。
+
+/** 与 Go 侧 capabilities.Reserved 完全一致（34 词，两侧同步维护）。 */
+export const ReservedNames: readonly string[] = [
+  'basePath', 'binary', 'call', 'cache', 'crm', 'empty', 'exec', 'file', 'fs',
+  'get', 'header', 'html', 'http', 'job', 'json', 'jsenv', 'kv', 'logger',
+  'name', 'net', 'on', 'redirect', 'req', 'router', 'secret', 'send',
+  'sendStatus', 'set', 'status', 'storage', 'text', 'type', 'version',
+  'websocket',
+];
+
+/** 目录已占用的业务命名空间（与 Go 侧 capabilities.usedNamespaces 一致）：
+ * 它们命中保留字表是合法占用，保留字校验对它们豁免——call/kv/logger 是
+ * 防复活保留（logger：插件日志走引擎注入的 console），
+ * net/cache 是权限类别词汇，fs/exec/jsenv/websocket 是系统命名空间预留。 */
+const UsedNamespaces: Record<string, boolean> = {
+  storage: true,
+  crm: true,
+  secret: true,
+  job: true,
+  http: true,
+};
+
+/** 授权清单条目（GrantedJSON 的最小解析形状）。 */
+interface CapabilityGrant {
+  ns: string;
+  keys?: string[];
+  methods: Array<{ name: string; action: string; params: string[] }>;
+}
+
+/**
+ * 解析宿主注入的 __capabilities：字符串则 JSON.parse，失败 / 未定义 / 非数组
+ * 一律按空清单（无能力挂载）处理——插件在 manifest 求值等无宿主环境里装载
+ * 时安静降级，不炸装载。
+ */
+function parseGrants(raw: unknown): CapabilityGrant[] {
+  if (typeof raw !== 'string' || raw === '') return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed as CapabilityGrant[];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 挂载已授权能力命名空间到 target 顶层。撞名 fail fast：命名空间命中保留字表
+ * （目录占用豁免）或 target 上已有同名成员（own / 继承都算）即 throw——
+ * definePlugin 抛错等于装载失败，插件进 quarantine，不会静默覆盖宿主或 SDK
+ * 的既有成员。
+ */
+// target 用 Record<string, unknown> 接收接口对象（能力成员运行期动态挂载）；
+// 调用处传 PluginApp / LifecycleContext / Context 实例。
+function mountCapabilities(target: object, label: string): void {
+  const t = target as Record<string, unknown>;
+  const grants = parseGrants((globalThis as unknown as { __capabilities?: unknown }).__capabilities);
+  for (let i = 0; i < grants.length; i++) {
+    const grant = grants[i];
+    const ns = String(grant && grant.ns || '');
+    if (ns === '') continue;
+    if (ReservedNames.indexOf(ns) >= 0 && !UsedNamespaces[ns]) {
+      throw new Error(
+        '能力命名空间 "' + ns + '" 与 SDK 保留字冲突（' + label + ns +
+        '），请改用其他命名空间或检查宿主能力目录',
+      );
+    }
+    if (ns in t) {
+      throw new Error(
+        '能力命名空间 "' + ns + '" 在 ' + label.replace(/\.$/, '') +
+        ' 上已有同名成员，拒绝覆盖挂载（撞名即装载失败）',
+      );
+    }
+    const nsObj: Record<string, unknown> = {};
+    const methods = (grant && grant.methods) || [];
+    for (let j = 0; j < methods.length; j++) {
+      const m = methods[j];
+      if (!m || typeof m.action !== 'string' || m.action === '') continue;
+      const action = m.action;
+      const params: string[] = Array.isArray(m.params) ? m.params : [];
+      // 闭包持有本方法的动作名与参数名表；调用时按位置实参组装 payload。
+      nsObj[String(m.name || '')] = function () {
+        const payload: Record<string, unknown> = {};
+        for (let k = 0; k < params.length; k++) {
+          payload[params[k]] = arguments[k];
+        }
+        return bridgeCall(action, payload);
+      };
+    }
+    // 参数化能力（如 secret）：把授权到的参数值集合挂成 <ns>.keys 只读数组，
+    // 供插件枚举自己声明到的密钥；bridge 判权仍逐调用兜底（越权 key 直接拒绝）。
+    if (Array.isArray(grant.keys) && grant.keys.length > 0) {
+      Object.defineProperty(nsObj, 'keys', {
+        value: grant.keys.slice(),
+        enumerable: true,
+        writable: false,
+        configurable: false,
+      });
+    }
+    Object.defineProperty(t, ns, {
+      value: nsObj,
+      enumerable: true,
+      writable: false,
+      configurable: false,
+    });
+  }
 }
 
 // ==========================================
 // 动作调用桥（正本第 5 节）
 // ==========================================
 //
-// ctx.call / app.call / 生命周期 call 都落到它：宿主在 goja 里注入
-// __plugin.call(action, payloadJSON) -> Promise<resultJSON>；nodejs 外壳不注入
-// （子进程没有宿主动作桥，调用直接拒绝）。payload 与返回值都是 JSON 文本，
-// 各限 1MB、同插件串行、失败抛错——限额与守门由宿主执行，SDK 只做形状转换。
+// 能力命名空间方法（app.<ns>.<method> / ctx.<ns>.<method> / 生命周期
+// lctx.<ns>.<method>）都落到它：宿主在内嵌引擎里注入
+// __plugin.call(action, payloadJSON) -> Promise<resultJSON> 内部通道。
+// payload 与返回值都是 JSON 文本，各限 1MB、同插件串行、失败抛错——限额与
+// 守门由宿主执行，SDK 只做形状转换。
 
 function getCallBridge(): ((action: string, payloadJSON: string) => unknown) | null {
-  // typeof 守卫：nodejs 外壳 / manifest 求值环境没有 __plugin。
+  // typeof 守卫：manifest 求值环境没有 __plugin。
   const g = globalThis as unknown as { __plugin?: { call?: unknown } };
   if (g && g.__plugin && typeof g.__plugin.call === 'function') {
     return g.__plugin.call as (action: string, payloadJSON: string) => unknown;
@@ -936,9 +1042,9 @@ function bridgeCall<T>(action: string, payload?: Record<string, unknown>): Promi
 //
 // definePlugin 不探测环境、不自起服务，只归一化插件定义（路由树、中间件、
 // 生命周期钩子、反代表）并返回 CompiledPlugin。运行方式由外部运行器决定：
-//  - default（goja）：宿主装载编译产物，调 init/start/stop/dispatch；
-//  - nodejs：builder 注入的外壳执行产物，同样四方法对接。
-// SDK 顶层只导出 definePlugin（类型导出仅供编辑器，esbuild 构建期擦除）。
+// 进程内 default 引擎（QuickJS）装载编译产物，调 init/start/stop/dispatch。
+// SDK 顶层只导出 definePlugin 与保留字表（类型导出仅供编辑器，esbuild 构建
+// 期擦除）。
 
 /**
  * 定义插件并返回运行器消费的标准契约对象。字段见正本 2.2 节；entry 不声明
@@ -952,9 +1058,9 @@ export function definePlugin(definition: PluginDefinition): CompiledPlugin {
   let errorHandler: ErrorHandler | null = null;
   let initialized = false;
 
-  const lifecycleCtx: LifecycleContext = {
-    call: <T>(action: string, payload?: Record<string, unknown>) => bridgeCall<T>(action, payload),
-  };
+  // 生命周期上下文单例：init 时挂载一次能力命名空间（merge 成员运行期挂载），
+  // start/stop 共用。
+  const lifecycleCtx = {} as LifecycleContext;
 
   /**
    * 错误链收口（正本 6.4 节）：errorHandler 返回响应值即生效；返回 undefined/null
@@ -984,21 +1090,14 @@ export function definePlugin(definition: PluginDefinition): CompiledPlugin {
     init(ctx) {
       if (initialized) throw new Error('plugin.init 只能调用一次');
       initialized = true;
-      const noopLogger: PluginLogger = {
-        debug: () => {},
-        info: () => {},
-        warn: () => {},
-        error: () => {},
-      };
-      const app: PluginApp = {
+      // 能力成员由下方 mountCapabilities 挂载（merge 成员，字面量不含）。
+      const app = {
         name: plugin.name,
         version: plugin.version,
         basePath: (ctx && ctx.basePath) || '',
         pluginDir: (ctx && ctx.pluginDir) || '',
-        logger: (ctx && ctx.logger) || noopLogger,
         router: rootRouter,
-        call: <T>(action: string, payload?: Record<string, unknown>) => bridgeCall<T>(action, payload),
-        on(event, handler) {
+        on(event: PluginEvent, handler: PluginEventHandler) {
           if (event === 'start') {
             startHooks.push(handler as (lctx: LifecycleContext) => void | Promise<void>);
           } else if (event === 'stop') {
@@ -1010,7 +1109,10 @@ export function definePlugin(definition: PluginDefinition): CompiledPlugin {
             throw new Error('未知事件: ' + String(event) + '（只接受 start / stop / error）');
           }
         },
-      };
+      } as unknown as PluginApp;
+      // 挂载点 1/3：app（setup 前）；挂载点 2/3：生命周期单例。
+      mountCapabilities(app, 'app.');
+      mountCapabilities(lifecycleCtx, 'app.');
       return definition.setup ? definition.setup(app) : undefined;
     },
 
@@ -1031,6 +1133,8 @@ export function definePlugin(definition: PluginDefinition): CompiledPlugin {
       // 与请求级变量存储（正本 6.6 节）。
       const vars: Record<string, unknown> = {};
       const ctx = makeCtx(req, vars);
+      // 挂载点 3/3：请求级 ctx（每请求挂一次；授权清单在装载期已固化）。
+      mountCapabilities(ctx, 'ctx.');
       let result: ResponseValue | Promise<ResponseValue>;
       try {
         result = rootRouter.__dispatch(req, ctx);
@@ -1047,12 +1151,10 @@ export function definePlugin(definition: PluginDefinition): CompiledPlugin {
     },
   };
 
-  // __manifest：宿主装载期经 goja 求值提取（manifest.Eval 读取它生成 Manifest）。
+  // __manifest：宿主装载期经引擎求值提取（manifest.Eval 读取它生成 Manifest）。
   const manifestInfo: Record<string, unknown> = { name: definition.name };
   if (definition.version !== undefined) manifestInfo.version = definition.version;
-  if (definition.runtime !== undefined) manifestInfo.runtime = definition.runtime;
   if (definition.permissions !== undefined) manifestInfo.permissions = definition.permissions;
-  if (definition.minHostVersion !== undefined) manifestInfo.minHostVersion = definition.minHostVersion;
   Object.defineProperty(plugin, '__manifest', { value: manifestInfo, enumerable: false });
 
   return plugin;
