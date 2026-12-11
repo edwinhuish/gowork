@@ -161,10 +161,10 @@ func New(cfg Config, actions *bridge.Registry, log *slog.Logger) *Host {
 		cfg.RuntimeDir = abs
 	}
 	h := &Host{
-		cfg:   cfg,
-		reg:   registry.New(),
-		log:   log,
-		calls: bridge.NewCaller(actions, log, 5*time.Second, bridge.WithAllowedHTTPHosts(cfg.AllowedHTTPHosts)),
+		cfg:      cfg,
+		reg:      registry.New(),
+		log:      log,
+		calls:    bridge.NewCaller(actions, log, 5*time.Second, bridge.WithAllowedHTTPHosts(cfg.AllowedHTTPHosts)),
 		eng:      engine.New(),
 		runtimes: map[string]*engine.Runtime{},
 		servers:  map[string]*serverState{},

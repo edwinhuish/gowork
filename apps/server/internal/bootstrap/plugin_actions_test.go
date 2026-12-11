@@ -17,8 +17,8 @@ import (
 	"example.com/app/internal/pkg/errs"
 	"example.com/app/internal/plugin/bridge"
 	"example.com/app/internal/repository"
-	"example.com/app/internal/service"
 	"example.com/app/internal/server/ctxs"
+	"example.com/app/internal/service"
 )
 
 // stubSettingRepo 是 app_settings 的内存桩（键值原样存，不含 gowork.kv. 前缀逻辑——

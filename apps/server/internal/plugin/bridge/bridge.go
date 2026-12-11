@@ -10,11 +10,11 @@
 //     强制映射教训：推导式判权让「加一个动作」隐式改变了权限语义）；未入目录的
 //     动作回退按动作名判权（行为与旧版一致）；
 //   - 特例判权在通用 Perm 之上叠加（都在派发前完成）：
-//       · secret.get 是参数化权限（secret:<key>）：按 payload 里的 key 逐项精确
-//         匹配 manifest 声明，未声明该 key 即拒绝——目录的 Perm 只是登记占位；
-//       · http.request 在 Perm 之外还查宿主级域名白名单（plugin.allowed_http_hosts，
-//         CallerOption 注入；白名单为空 = 拒绝全部）。动作实现层对私网段的 SSRF
-//         阻断是另一道独立防线，与本处互为双保险；
+//     · secret.get 是参数化权限（secret:<key>）：按 payload 里的 key 逐项精确
+//     匹配 manifest 声明，未声明该 key 即拒绝——目录的 Perm 只是登记占位；
+//     · http.request 在 Perm 之外还查宿主级域名白名单（plugin.allowed_http_hosts，
+//     CallerOption 注入；白名单为空 = 拒绝全部）。动作实现层对私网段的 SSRF
+//     阻断是另一道独立防线，与本处互为双保险；
 //   - 内嵌引擎的 Promise 需要宿主泵：resolve 后必须再进一次执行才 drain 微任务；
 //   - 动作在同一执行体内串行：一个执行体一把锁。
 //

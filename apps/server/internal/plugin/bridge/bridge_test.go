@@ -130,9 +130,9 @@ func TestCallHTTPHostWhitelist(t *testing.T) {
 			t.Fatalf("应按越权拒绝: %v", err)
 		}
 	}
-	forbidden(perms, `{"options":{"url":"https://evil.test/x"}}`)                 // 白名单外
-	forbidden(perms, `{"options":{"url":"https://api.example.com.evil.test/"}}`) // 后缀拼接攻击
-	forbidden(perms, `{"options":{"url":"not-a-url"}}`)                          // 解析不出 host
+	forbidden(perms, `{"options":{"url":"https://evil.test/x"}}`)                              // 白名单外
+	forbidden(perms, `{"options":{"url":"https://api.example.com.evil.test/"}}`)               // 后缀拼接攻击
+	forbidden(perms, `{"options":{"url":"not-a-url"}}`)                                        // 解析不出 host
 	forbidden([]string{"action:call:other"}, `{"options":{"url":"https://api.example.com/"}}`) // 无 Perm
 
 	// 未配置白名单：白名单内域名也拒绝（宿主没开出口 = 全部拒绝）。
