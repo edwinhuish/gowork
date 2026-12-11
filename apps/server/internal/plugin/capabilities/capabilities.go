@@ -64,7 +64,7 @@ var Catalog = []Capability{
 	{
 		NS:   "crm",
 		Perm: "crm.customer",
-		Doc:  "宿主客户只读查询（团队口径）。",
+		Doc:  "宿主 CRM 读写：客户团队口径查询、客户跟进记录写入与改写、以请求身份创建线索（线索归属请求者本人与所在团队）。",
 		// Types 是 d.ts 生成脚本原样输出的 TS 类型文本：字段从 internal/dto/customer.go
 		// 的 CustomerResponse / CustomerActivityResponse /
 		// CustomerIntelligenceSuggestionResponse 的 json tag 抄——指针且带 omitempty
@@ -90,6 +90,84 @@ export interface CrmCustomerIntelligenceSuggestion {
   customerId: string;
   status: string;
   createdAt: string;
+}
+
+export interface CrmCustomerActivityInput {
+  type: 'call' | 'email' | 'whatsapp' | 'wechat' | 'meeting' | 'note';
+  content: string;
+  nextReminder?: string;
+}
+
+export interface CrmCustomerActivityUpdateInput {
+  content: string;
+}
+
+export interface CrmLeadInput {
+  company: string;
+  contact?: string;
+  country?: string;
+  email?: string;
+  phone?: string;
+  wechat?: string;
+  source?: string;
+  sourceType?: string;
+  sourceChannel?: string;
+  sourceCampaign?: string;
+  externalId?: string;
+  sourceUrl?: string;
+  intent?: string;
+  stage?: string;
+  estimatedAmount?: number;
+  nextFollowAt?: string;
+  remark?: string;
+  inquiryContent?: string;
+}
+
+export interface CrmLead {
+  id: string;
+  company: string;
+  contact: string;
+  country: string;
+  email: string;
+  phone: string;
+  wechat: string;
+  source: string;
+  sourceType: string;
+  sourceChannel: string;
+  sourceCampaign: string;
+  externalId: string;
+  sourceUrl: string;
+  intent: string;
+  stage: string;
+  status: string;
+  ownerId: string;
+  teamId: string;
+  estimatedAmount: number;
+  nextFollowAt: string;
+  lastActivityAt: string;
+  remark: string;
+  inquiryContent: string;
+  convertedCustomerId: string;
+  convertedDealId: string;
+  createdAt: string;
+}
+
+export interface CrmLeadCreateResult {
+  lead: CrmLead;
+  sourceEvent: {
+    id: string;
+    leadId: string;
+    sourceType: string;
+    channel: string;
+    campaign: string;
+    externalId: string;
+    sourceUrl: string;
+    occurredAt: string;
+    receivedAt: string;
+    ownerId: string;
+    teamId: string;
+  };
+  duplicate: boolean;
 }
 
 export interface CrmCustomer {
@@ -150,8 +228,8 @@ export interface CrmCustomer {
 		Methods: []Method{
 			{
 				Action: "crm.customer.list", Name: "list", Params: []string{"scope"},
-				Sig: "list(scope?: 'mine' | 'public' | 'team'): Promise<CrmCustomer[]>",
-				Doc: "按范围列客户（scope: mine | public | team，缺省 mine；不超过团队口径）。",
+				Sig:   "list(scope?: 'mine' | 'public' | 'team'): Promise<{ customers: CrmCustomer[]; mineCount: number; publicCount: number }>",
+				Doc: "按范围列客户（scope: mine | public | team，缺省 mine；不超过团队口径）。返回包装对象：customers 清单 + mine/public 两个口径计数（dto.CustomerListResponse）。",
 			},
 			{
 				Action: "crm.customer.get", Name: "get", Params: []string{"id"},
@@ -162,6 +240,21 @@ export interface CrmCustomer {
 				Action: "crm.customer.read", Name: "read", Params: []string{"id"},
 				Sig: "read(id: string): Promise<CrmCustomer>",
 				Doc: "按 id 取单个客户（get 的别名，同一实现登记两个动作名）；不在团队口径内时 404。",
+			},
+			{
+				Action: "crm.customer.activity.create", Name: "createActivity", Params: []string{"customerId", "input"},
+				Sig: "createActivity(customerId: string, input: CrmCustomerActivityInput): Promise<{ activity: CrmCustomerActivity; customer: CrmCustomer }>",
+				Doc: "给客户写一条跟进记录（type: call|email|whatsapp|wechat|meeting|note）；客户不在团队口径内 / 公池时按 404/409 报错。",
+			},
+			{
+				Action: "crm.customer.activity.update", Name: "updateActivity", Params: []string{"customerId", "activityId", "input"},
+				Sig: "updateActivity(customerId: string, activityId: string, input: CrmCustomerActivityUpdateInput): Promise<{ activity: CrmCustomerActivity; customer: CrmCustomer }>",
+				Doc: "改写客户的一条跟进记录（同日重跑的改写语义：记录不存在或不属于该客户按 404 报错，content 必填）。",
+			},
+			{
+				Action: "crm.lead.create", Name: "createLead", Params: []string{"input"},
+				Sig: "createLead(input: CrmLeadInput): Promise<CrmLeadCreateResult>",
+				Doc: "按请求身份创建一条线索并登记来源事件（幂等：同一 owner + 渠道 + externalId 重复提交返回已有线索，duplicate=true）；线索归属请求者本人与所在团队。",
 			},
 		},
 	},

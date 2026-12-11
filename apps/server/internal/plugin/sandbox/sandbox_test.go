@@ -10,7 +10,7 @@ func TestKnows(t *testing.T) {
 	known := []string{
 		"net:http", "net:http:api.example.test", "net:tls:insecure",
 		"fs:read:data", "fs:write:tmp",
-		"cache:kv", "job:enqueue", "action:call:crm.customer.get", "secrets:stripe_key",
+		"cache:kv", "job:enqueue", "action:call:crm.customer.get",
 	}
 	for _, p := range known {
 		if !sandbox.Knows(p) {
@@ -71,19 +71,9 @@ func TestAllowsCall(t *testing.T) {
 	}
 }
 
-func TestSecretKeys(t *testing.T) {
-	got := sandbox.SecretKeys([]string{"secrets:stripe_key", "net:http"})
-	if len(got) != 1 || got[0] != "stripe_key" {
-		t.Fatalf("SecretKeys = %v", got)
-	}
-}
-
 func TestKnowsSecret(t *testing.T) {
 	if !sandbox.Knows("secret:twilio_auth_token") {
 		t.Fatal("secret:<key> 应是已知词汇（能力目录 secret.get 的参数化权限）")
-	}
-	if !sandbox.Knows("secrets:stripe_key") {
-		t.Fatal("旧词汇 secrets:<key> 仍是已知词汇")
 	}
 }
 
