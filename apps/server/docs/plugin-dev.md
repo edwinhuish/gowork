@@ -54,14 +54,15 @@ export default definePlugin({
 | `version` | 是 | semver |
 | `setup(app)` | 否 | 拿到 `app`，注册路由、反代与生命周期钩子（第 6–8 节）；纯静态插件可以不写 |
 | `runtime` | 否 | `default`（省略即此值）/ `nodejs`，语义见第 3 节 |
-| `permissions` | 否 | 权限串白名单（第 4 节）：声明插件要用的能力，未声明一律不授予 |
+| `permissions` | 否 | 权限路径白名单（第 4 节）：声明即接口，路径与代码调用路径 100% 一致，未声明一律不授予 |
 | `minHostVersion` | 否 | 宿主版本低于此值时不加载插件 |
 
 三样东西**不在** definePlugin 里声明：
 
 - `entry`：不声明。宿主按目录约定自动发现 `index.{ts,js,cjs,mjs}`，找不到即装载失败；
 - 路由与反代清单：不声明。对外出口全部在 setup 里用 `app.router` 写出来（第 6、7 节）；
-- 动作映射：不声明。需要业务数据时用 `ctx.call` 调宿主动作（第 5 节）。
+- 动作映射：不声明。需要业务数据时按 `permissions` 声明能力路径，在代码里直接调用
+  （第 4、5 节）。
 
 ## 3. runtime：default 与 nodejs
 
@@ -73,11 +74,8 @@ export default definePlugin({
 | `nodejs` | 独立 Node 子进程 | 需要常驻 socket / 长连接 / 流式响应（SSE），或依赖 Node platform API |
 
 - `default` 的语义是「受宿主约束的进程内 JS」：请求经 `app.router` 分发，单次调用模型。
-  宿主经 goja_nodejs 提供纯计算型 Node 基础能力（`require('buffer'/'util'/'url'/'events'/'assert'/'console')`
-  与全局 `Buffer`，支持 `node:` 前缀别名）；platform API（文件 / 网络 / 子进程）不提供。
-  白名单能力在装载期求值与运行期同样可用——插件顶层
-  `import { Buffer } from "buffer"` 这类写法合法且两个阶段行为一致；
-  白名单外模块（`fs` / `http` 等）构建期即报错。
+  内嵌引擎是纯计算沙箱，只注入 `console`、计时器桩、`btoa`/`atob`；Node 基础能力（`require` / `Buffer`）与 platform API（文件 / 网络 /
+  子进程）都不提供，Node 内置模块构建期即报错。
 - `nodejs` 是显式豁免：插件自起本机 HTTP 服务，用 `app.router.httpProxy` 把路由段交给它
   （6.5 节），部署方保证运行环境有 Node。
 
@@ -95,25 +93,35 @@ export default definePlugin({
 default 插件，流式出口放 nodejs 插件——需要「轻量部分在沙箱、重量部分在 Node」时，
 拆成两个插件。
 
-## 4. 权限
+## 4. 权限：声明即接口（路径同构）
 
-`permissions` 声明的是「请宿主放行哪些调用」，运行期按它判定每次动作调用与出站请求：
+权限模型只有一条规则——**声明即调用**：`definePlugin` 的 `permissions` 数组里声明的权限
+路径，与插件代码里 `app`（以及请求 `ctx` / 生命周期 `lctx`，第 5 节）上的调用路径
+**100% 一致**。声明 `"crm.customer.read"`，代码里就可以直接 `await app.crm.customer.read(id)`；
+未声明的路径在调用时直接抛权限拒绝异常。没有独立的权限串语法、没有映射表——permissions
+里写什么，app 上就有什么。
 
-| 权限串 | 语义 |
-|---|---|
-| `net:http` | 允许任意出站 HTTP |
-| `net:http:<host>` | 只允许该主机；按段边界匹配 |
-| `net:tls:insecure` | 允许跳过证书校验，**不**由 `net:http` 隐含 |
-| `fs:read:<dir>` / `fs:write:<dir>` | 只在该目录内，路径先规范化再判包含；**不含**包内 `public/` |
-| `cache` | 读写宿主缓存命名空间 |
-| `job:schedule` | 注册定时任务（预留能力，需配合宿主配置） |
-| `action:call:<action 或前缀>` | 调用指定动作，如 `action:call:crm.customer.get` 或前缀 `action:call:crm.*` |
-| `secrets:<key>` | 读取指定密钥；其余密钥不可见 |
+**系统保留命名空间**：以下权限路径被系统内核能力占用，业务模块（`crm.*`、`erp.*` 等）
+严禁占用。业务能力用自有路径命名（如 `crm.customer.*`），与保留段互不重叠：
 
-规则：未声明的权限不授予；未知权限串不授权；前缀匹配按段边界，
-`net:http:api.example.com` 不覆盖 `api.example.com.evil.test`。**没有数据库权限这一类**——
-插件要数据只能走动作（`ctx.call` / `app.call`，第 5 节）。`public/` 的读取不需要任何权限：
-它由宿主直接对外提供，不经过插件代码（第 7 节）。
+| 权限路径 | 调用 | 功能 |
+|---|---|---|
+| `storage.read` | `await app.storage.read(key)` | 读插件私有存储：键值数据按插件自动隔离，插件只能看到自己写入的内容 |
+| `storage.write` | `await app.storage.write(key, value)` | 写插件私有存储：宿主落库持久化，重启不丢；单值上限 64KB |
+| `fs.read` | `await app.fs.read(path)` | 读插件专属隔离目录内的文件；path 是隔离目录内的相对路径，宿主用 `os.Root` 锁定，穿越即拒绝 |
+| `fs.write` | `await app.fs.write(path, data)` | 写插件专属隔离目录内的文件（同上）；适合生成导出文件、缓存中间产物 |
+| `exec.ffmpeg` | `await app.exec.ffmpeg(['-i', 'in.mp4', 'out.mp4'])` | 调用宿主白名单内的外部受控程序 ffmpeg；**必须传参数数组**，不支持 Shell 管道与命令拼接，路径类参数被宿主重写锁定在插件沙箱目录内 |
+| `jsenv.create` | `const w = await app.jsenv.create('/workers/task.js')` | 创建独立 JS 运行环境：宿主平级托管（不在 QuickJS 里嵌套子实例），仅加载包内静态脚本路径；`postMessage` / `onMessage` 通信，用毕 `terminate()` 释放 |
+| `websocket.connect` | `await app.websocket.connect(url)` | 建立对外 WebSocket 连接：仅允许公网域名（宿主防 SSRF 管控）；返回的实例（`send` / `close`）继承创建时权限 |
+| `http.request` | `await app.http.request(options)` | 发起对外 HTTP 请求：仅允许公网域名，内网与云元数据地址一律阻断 |
+
+规则：
+
+- **白名单语义**：未声明的权限一律不授予。permissions 开放的是调用资格；宿主没有登记的
+  能力路径，即使声明了也调不通——能力本身以宿主登记为准（第 5 节对照表）。
+- **路径即方法路径**：逐条精确声明，没有通配符与前缀展开；声明 `"crm.customer.read"`
+  只开放 `app.crm.customer.read` 这一个调用点。
+- `public/` 的读取不需要任何权限：它由宿主直接对外提供，不经过插件代码（第 7 节）。
 
 ## 4.1 身份透传：`/x/` 已鉴权，身份在请求头里
 
@@ -131,45 +139,54 @@ default 插件，流式出口放 nodejs 插件——需要「轻量部分在沙�
 权限判定示例（ai / documents 同款）：`canManage = x-iam-permissions 含 system.settings.manage`
 （与宿主服务端同码表）。测试直调宿主 Handler（未包 Auth）时没有这些头，插件按匿名处理。
 
-## 5. 调用宿主动作：ctx.call 与 app.call
+## 5. 调用能力：app.<权限路径>(...)
 
-插件需要业务数据（客户、线索、文件……）时，调用宿主提供的**动作**——宿主把内部能力
-包装成具名 RPC，各入口签名一致：`call(action: string, payload?: object): Promise<object>`。
-按手上有什么上下文选入口：
+声明了权限路径，就可以在插件代码里按同路径调用对应 API。三处入口拿到的是**同一套能力
+命名空间**，签名与行为完全一致：
 
 | 入口 | 用在哪 |
 |---|---|
-| 请求 ctx 的 `ctx.call` | 路由 handler、中间件与 error 钩子内。宿主自动绑定当前请求的追踪与鉴权上下文（`X-Request-ID`、用户身份），业务函数之间不需要层层透传任何对象 |
-| 生命周期 ctx 的 `ctx.call` | start / stop 钩子内：LifecycleContext 同样挂载 call（9.2 节） |
-| `app.call` | 手上只有 app、没有任何 ctx 的场合：如后台定时器 `setInterval` 等无请求/生命周期上下文的异步回调 |
+| `app.<路径>(...)` | 手上只有 app 的场合：setup 内、后台定时器 `setInterval` 等无请求上下文的异步回调 |
+| `ctx.<路径>(...)` | 路由 handler、中间件与 error 钩子内。宿主自动绑定当前请求的追踪与鉴权上下文（`X-Request-ID`、用户身份），业务函数之间不需要层层透传任何对象 |
+| `lctx.<路径>(...)` | start / stop 生命周期钩子内：LifecycleContext 挂载同一套能力（9.2 节） |
 
-规则两条入口完全一致：
+规则：
 
-- `action`：动作名，段式命名，如 `crm.customer.get`；
-- `payload`：请求参数对象（可省略），返回值为 JSON 对象；
-- 受 `permissions` 守门：definePlugin 未声明 `action:call:*` 的动作调用被拒绝（403）；
-  前缀匹配按段边界：声明 `action:call:crm.customer` 即覆盖 `crm.customer.get` 与
-  `crm.customer.list`（不写 `*` 通配）；
-- payload 与返回值各限 1MB；
+- **路径同构**：调用路径与 `permissions` 声明的路径逐字一致——
+  `permissions: ["crm.customer.read"]` ↔ `await app.crm.customer.read(id)`；
+- **未声明即拒绝**：调用未声明的路径直接抛权限拒绝异常（try/catch 处理；未经声明的
+  命名空间在 app 上不存在，值为 `undefined`）；
+- payload 与返回值各限 1MB；返回值为 JSON 对象（`Promise`）；
 - 动作调用串行执行：同一插件内多个并发调用排队处理，不需要也不应该在插件内自建锁；
-- 失败抛错（动作不存在、参数无效、无权限等），用 `try/catch` 处理。
+- 失败抛错（能力不存在、参数无效、无权限等），用 `try/catch` 处理。
 
-宿主已登记的动作（正本清单在宿主 `bootstrap.registerPluginActions`，加动作先改那里）：
+宿主已登记的业务能力（正本清单在宿主 `bootstrap.registerPluginActions`，加能力先改那里）：
 
-| 动作 | payload | 返回 | 语义 |
+| 权限路径 | 调用 | 返回 | 语义 |
 |---|---|---|---|
-| `crm.customer.list` | `{scope?: "mine"\|"public"\|"team"}` | `{customers: [...], mineCount, publicCount}` | 客户只读清单（宿主可见性口径） |
-| `crm.customer.get` | `{id}` | 客户对象 | 单客户；不存在 / 无权 → 404（catch 到） |
-| `kv.get` | `{key}` | `{value}` | app_settings 读（键强制 `gowork.kv.` 命名空间）；未落库 → 404 |
-| `kv.set` | `{key, value}` | `{ok: true}` | app_settings 写（value ≤ 64KB）；插件域设置持久化 |
+| `crm.customer.list` | `app.crm.customer.list(scope?)` | `{customers: [...], mineCount, publicCount}` | 客户只读清单（宿主可见性口径） |
+| `crm.customer.get` | `app.crm.customer.get(id)` | 客户对象 | 单客户；不存在 / 无权 → 404（catch 到） |
+| `crm.customer.read` | `app.crm.customer.read(id)` | 客户对象 | `crm.customer.get` 的路径同构别名 |
+| `storage.read` | `app.storage.read(key)` | 值 | 插件私有存储读（按插件自动隔离；未落库 → 404） |
+| `storage.write` | `app.storage.write(key, value)` | `{ok: true}` | 插件私有存储写（value ≤ 64KB） |
 
 ```ts
-// 路由内：ctx.call 自动带上本次请求的追踪与鉴权上下文
+// 路由内：ctx.crm.customer.get 自动带上本次请求的追踪与鉴权上下文
 app.router.get("/customers/{id}", async (ctx) => {
-  const { customer } = await ctx.call("crm.customer.get", { id: ctx.req.param("id") });
+  const customer = await ctx.crm.customer.get(ctx.req.param("id"));
   return ctx.json(customer);
 });
 ```
+
+### 5.1 系统能力入参约定
+
+| 能力 | 调用 | 说明 |
+|---|---|---|
+| `fs.read` / `fs.write` | `await app.fs.read(path)` / `await app.fs.write(path, data)` | 仅限插件专属隔离目录；path 是隔离目录内相对路径，宿主 `os.Root` 锁定，穿越即拒绝 |
+| `exec.ffmpeg` | `await app.exec.ffmpeg(['-i', 'in.mp4', 'out.mp4'])` | **必须传参数数组**；不支持 Shell 管道符或任意命令拼接；路径类参数由宿主锁定在插件沙箱目录内 |
+| `jsenv.create` | `const worker = await app.jsenv.create('/workers/task.js')` | 仅支持加载包内静态脚本路径（禁止动态代码字符串）；`postMessage` / `onMessage` 通信，用毕 `terminate()` 释放 |
+| `http.request` | `await app.http.request(options)` | 仅允许外部公网域名；内网 / 云元数据地址一律阻断 |
+| `websocket.connect` | `await app.websocket.connect(url)` | 同上；返回的实例（`send` / `close`）继承创建时权限，无需额外声明 |
 
 ## 6. 路由与请求分发
 
@@ -298,7 +315,7 @@ export default definePlugin({
 
 `ctx` 是按请求新建的统一上下文（类型 `Context`），路由 handler、中间件与
 error 钩子拿到的是同一个对象：请求收拢在 `ctx.req` 下，响应构造器平铺在 `ctx` 顶层，
-请求级动作调用挂在 `ctx.call`（第 5 节）。
+能力命名空间同样挂载（`ctx.crm.customer.get(...)` 等，与 `app` 同路径，第 5 节）。
 
 `ctx.req`（类型 `Request`，hono 风格；宿主组装下发，便捷方法由 SDK 注入）：
 
@@ -341,8 +358,8 @@ error 钩子拿到的是同一个对象：请求收拢在 `ctx.req` 下，响应
 （6.4 节）直接读写它，宿主拿到后一次性写出。
 
 `ctx` 随请求结束失效：不要把它存进模块级变量，也不要在生命周期钩子里引用。生命周期
-钩子（`start` / `stop`）的入参是另一个轻量类型 **`LifecycleContext`**：仅挂载全局能力
-（`ctx.call`，第 5 节），没有 `req` 与响应构造器——类型层面挡住「在生命周期里碰请求」
+钩子（`start` / `stop`）的入参是另一个轻量类型 **`LifecycleContext`**：仅挂载能力
+命名空间（第 5 节），没有 `req` 与响应构造器——类型层面挡住「在生命周期里碰请求」
 的误用（9.2 节）。
 
 ### 6.7 宿主管治
@@ -414,7 +431,7 @@ setup 注入的 `app.router`，需要反代就用 `app.router.httpProxy`（6.5 �
 | `PluginApp` 成员 | 说明 |
 |---|---|
 | `app.router` | 路由器（9.3 节）：`use` / 方法注册 / `httpProxy` / `fallback` / `createRouter(prefix)` 派生子路由器 |
-| `app.call(action, payload?)` | 调用宿主动作（第 5 节）：只用于手上只有 app、没有任何 ctx 的场合（如后台定时器 `setInterval` 等无请求/生命周期上下文的异步回调）；有 ctx 之处一律 `ctx.call` |
+| `app.<权限路径>(...)` | 能力命名空间（第 4、5 节）：与 permissions 声明路径同构；setup 内或无请求上下文的异步回调里使用，有 ctx 之处用 `ctx.<路径>(...)`（同一套能力） |
 | `app.on(event, handler)` | 统一事件入口，生命周期与全局错误处理都从这里注册（下表） |
 
 `app.on` 的事件一览：
@@ -426,7 +443,7 @@ setup 注入的 `app.router`，需要反代就用 `app.router.httpProxy`（6.5 �
 | `"error"` | 请求链上任何错误（6.4 节） | `(err, ctx: Context) => ResponseValue \| Promise<ResponseValue> \| void` | 以最后一次注册为准；返回响应值即生效，未返回合法响应值（如返回 `undefined` / `null`）或再抛错 → 默认 500 |
 
 上下文类型分两档（6.6 节）：**`Context`**（路由、中间件、error 钩子——含 `req`、
-响应构造器、`call`）与 **`LifecycleContext`**（start / stop——仅挂载 `call` 等全局能力）。
+响应构造器、能力命名空间）与 **`LifecycleContext`**（start / stop——仅挂载能力命名空间）。
 
 宿主只认 default 导出为 `definePlugin` 的产物。
 
@@ -452,7 +469,7 @@ import { definePlugin } from "@edwinhuish/gowork-plugin-sdk";
 export default definePlugin({
   name: "my-plugin",
   version: "1.0.0",
-  permissions: ["action:call:crm.*"],
+  permissions: ["crm.customer.get", "crm.customer.list", "storage.read", "storage.write"],
   setup(app) {
     // 中间件：两参 (ctx, next)。OPTIONS 预检短路 + 统一追加头。
     app.router.use(async (ctx, next) => {
@@ -477,9 +494,9 @@ export default definePlugin({
     app.router.get("/teapot", (ctx) => ctx.status(418).header("X-Why", "teapot").send("short and stout"));
     app.router.post("/items", (ctx) =>
       ctx.json(ctx.req.json(), { status: 201 }));
-    // 请求内调宿主动作：await ctx.call，追踪与鉴权上下文由宿主绑定（第 5 节）。
+    // 请求内调能力：路径与 permissions 声明一致，追踪与鉴权上下文由宿主绑定（第 5 节）。
     app.router.get("/customers/{id}", async (ctx) => {
-      const { customer } = await ctx.call("crm.customer.get", { id: ctx.req.param("id") });
+      const customer = await ctx.crm.customer.get(ctx.req.param("id"));
       return ctx.json(customer);
     });
     // 子路由器分组 + 任意方法路由。
@@ -487,8 +504,10 @@ export default definePlugin({
     api.get("/whoami", (ctx) => ctx.json({ ua: ctx.req.header("user-agent") || null }));
     app.router.all("/ping-any", (ctx) => ctx.json({ method: ctx.req.method }));
     app.router.fallback((ctx) => ctx.json({ message: "nope" }, { status: 404 }));
-    // 生命周期钩子：入参是 LifecycleContext（仅 ctx.call，无 req 与响应构造器）。
-    app.on("start", () => console.info("started"));
+    // 生命周期钩子：入参是 LifecycleContext（仅能力命名空间，无 req 与响应构造器）。
+    app.on("start", async (lctx) => {
+      const saved = await lctx.storage.read("state"); // 与 app / ctx 同一套能力
+    });
     app.on("stop", () => { /* 清理 */ });
   },
 });
