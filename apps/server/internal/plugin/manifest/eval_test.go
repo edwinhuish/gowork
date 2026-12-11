@@ -39,7 +39,7 @@ func TestEvalExtractManifest(t *testing.T) {
 	root := writeEvalPlugin(t, map[string]string{
 		"index.ts": indexImport + `
 export default definePlugin({
-  name: "demo", version: "1.2.3", runtime: "nodejs",
+  name: "demo", version: "1.2.3",
   permissions: ["action:call:crm.*"],
 });
 `,
@@ -51,9 +51,6 @@ export default definePlugin({
 	if m.Name != "demo" || m.Version != "1.2.3" {
 		t.Fatalf("name/version = %s/%s, want demo/1.2.3", m.Name, m.Version)
 	}
-	if m.Runtime != manifest.RuntimeNodeJS {
-		t.Fatalf("runtime = %s, want nodejs", m.Runtime)
-	}
 	if m.Entry != "index.ts" {
 		t.Fatalf("entry = %q, want index.ts（目录约定自动发现）", m.Entry)
 	}
@@ -62,14 +59,20 @@ export default definePlugin({
 	}
 }
 
-func TestEvalDefaultRuntime(t *testing.T) {
-	root := writeEvalPlugin(t, map[string]string{"index.ts": goodSrc("plain")})
+// runtime 字段已删除：Parse 对未知字段宽松（json.Unmarshal 默认
+// 行为），definePlugin 里遗留的 runtime 键被静默忽略，不影响装载。
+func TestEvalIgnoresLegacyRuntimeKey(t *testing.T) {
+	root := writeEvalPlugin(t, map[string]string{
+		"index.ts": indexImport + `
+export default definePlugin({ name: "legacy", version: "1.0.0", runtime: "nodejs" });
+`,
+	})
 	m, err := manifest.Eval(root)
 	if err != nil {
-		t.Fatalf("Eval: %v", err)
+		t.Fatalf("遗留 runtime 键不应炸装载: %v", err)
 	}
-	if m.Runtime != manifest.RuntimeDefault {
-		t.Fatalf("runtime = %s, want default", m.Runtime)
+	if m.Name != "legacy" {
+		t.Fatalf("name = %s", m.Name)
 	}
 }
 
@@ -85,19 +88,6 @@ func TestEvalEntryCandidatesOrder(t *testing.T) {
 	}
 	if m.Entry != "index.ts" {
 		t.Fatalf("entry = %s，期望 index.ts（优先级更高）", m.Entry)
-	}
-}
-
-func TestEvalRejectsInvalidRuntime(t *testing.T) {
-	for _, rt := range []string{"goja", "quickjs", "none", "embedded", "inproc", "sandbox"} {
-		root := writeEvalPlugin(t, map[string]string{
-			"index.ts": indexImport + `
-export default definePlugin({ name: "bad", version: "1.0.0", runtime: "` + rt + `" });
-`,
-		})
-		if _, err := manifest.Eval(root); err == nil {
-			t.Fatalf("runtime %q 应被 Parse 校验拒绝", rt)
-		}
 	}
 }
 
@@ -146,7 +136,7 @@ export default m;
 }
 
 func TestEvalNoEntryNoSideEffects(t *testing.T) {
-	// 顶层副作用（nodejs 外壳 / console）在求值环境里必须安全跳过：
+	// 顶层副作用（console / process）在求值环境里必须安全跳过：
 	// 不注入 process / require / console。
 	root := writeEvalPlugin(t, map[string]string{
 		"index.ts": indexImport + `
@@ -203,40 +193,47 @@ func TestEvalPublicDirDetected(t *testing.T) {
 	}
 }
 
-// 求值环境注入与运行期同一套 Node 基础能力（nodemod）：插件顶层
-// `import { Buffer } from "buffer"` 在装载期求值与运行期行为一致——这条链路
-// 曾在求值期报 "Dynamic require of buffer is not supported"（external shim
-// 撞上裸 goja），回归锚点。
-func TestEvalNodeModuleImport(t *testing.T) {
+// 求值环境是最小裸环境（求值与运行期同引擎 quickjs，但不注入任何宿主能力）：
+// bundle 里白名单内置模块标 external 保留 require 调用，而求值环境没有 require
+// ——顶层真执行到即失败。顶层 import 并使用内置模块说明有副作用，装载失败是
+// 正确行为（未使用的 import 会被 esbuild tree-shake，不触发失败）。
+func TestEvalBareEnvRejectsRequire(t *testing.T) {
 	root := writeEvalPlugin(t, map[string]string{
 		"index.ts": `import { Buffer } from "buffer";
 import { definePlugin } from "@edwinhuish/gowork-plugin-sdk";
 
-const enc = Buffer.from("aGVsbG8=", "base64").toString("utf8");
-if (enc !== "hello") throw new Error("求值期 Buffer 解码失败: " + enc);
+if (Buffer.isBuffer(1)) throw new Error("unreachable");
+export default definePlugin({ name: "bare", version: "1.0.0" });
+`,
+	})
+	_, err := manifest.Eval(root)
+	if err == nil {
+		t.Fatal("求值环境没有 require：顶层使用内置模块应求值失败")
+	}
+	if !strings.Contains(err.Error(), "require") {
+		t.Fatalf("错误应指向 require 不可用，实际 %v", err)
+	}
+}
 
-export default definePlugin({ name: "nodemod", version: "1.0.0" });
+// 裸环境断言：console / process / Buffer / fetch 都未注入（typeof 探测不算
+// 引用，不会触发 ReferenceError）。require 无法在 bundle 里探测——esbuild 会把
+// 自由标识符 require 重写为自身的 __require 垫片（IIFE 形态恒存在），其不可用
+// 由上一条用例覆盖。
+func TestEvalBareEnvNoGlobals(t *testing.T) {
+	root := writeEvalPlugin(t, map[string]string{
+		"index.ts": `import { definePlugin } from "@edwinhuish/gowork-plugin-sdk";
+if (typeof console !== "undefined") throw new Error("console 不应注入");
+if (typeof process !== "undefined") throw new Error("process 不应注入");
+if (typeof Buffer !== "undefined") throw new Error("Buffer 不应注入");
+if (typeof fetch !== "undefined") throw new Error("fetch 不应注入");
+export default definePlugin({ name: "quiet", version: "0.1.0" });
 `,
 	})
 	m, err := manifest.Eval(root)
 	if err != nil {
-		t.Fatalf("顶层 import 白名单模块应能求值: %v", err)
+		t.Fatalf("裸环境不应有宿主全局: %v", err)
 	}
-	if m.Name != "nodemod" {
+	if m.Name != "quiet" {
 		t.Fatalf("name = %s", m.Name)
-	}
-}
-
-// 求值期能力面与运行期一致也意味着守门一致：白名单外模块（fs）在求值期
-// require 即失败——顶层副作用引用 fs 的插件装载失败，与运行期口径相同。
-func TestEvalRejectsOutsideWhitelist(t *testing.T) {
-	root := writeEvalPlugin(t, map[string]string{
-		"index.ts": `import { definePlugin } from "@edwinhuish/gowork-plugin-sdk";
-try { require("fs"); } catch (e) { throw new Error("fs 应被拒绝: " + e.message); }
-export default definePlugin({ name: "guard", version: "1.0.0" });
-`,
-	})
-	if _, err := manifest.Eval(root); err == nil {
-		t.Fatal("求值期 require('fs') 应报错")
 	}
 }

@@ -1,24 +1,22 @@
 // Package host 是插件宿主：从磁盘装载插件、落生命周期状态、服务 /x/<plugin>/...。
 //
 // 装载流程（plugins.md 第 5 节）：扫描目录 → manifest → verify（ZIP 摘要 +
-// public/ 配额）→ build（default 有 entry 时 esbuild）→
-// 初始化执行体 → ready。nodejs 缺二进制 / 单个插件装载失败 → degraded（不失败
-// 不重启）；连续 3 次启动失败 → quarantined（进程内计数）。degraded 的 nodejs
-// 插件找到二进制后可恢复：宿主用 Go 侧定时器每 30s 重试一次探测。
+// public/ 配额）→ build（esbuild IIFE）→ 初始化执行体 → ready。单个插件装载
+// 失败 → degraded（不失败不重启）；连续 QuarantineAfter 次（默认 3）启动失败 →
+// quarantined（进程内计数）。degraded 插件由宿主定时器每 30s 重试装载，成功即
+// 恢复 ready 可路由；隔离后不再自动重试。
 //
 // /x/<plugin>/... 的裁决统一在宿主完成（plugins.md 第 2 节 + AGENTS.md 第 1 节），
-// 顺序（正本 plugin-dev.md 6.1 节）：public/ 静态（最高）→ httpProxy 路由命中
+// 顺序（正本 plugin-dev-guide.md 6.1 节）：public/ 静态（最高）→ httpProxy 路由命中
 // → 沙箱 dispatch → 404：
 //   - public/<path>：包内静态出口（GET/HEAD；文件不存在与未启用同形 404）；
-//   - httpProxy 路由：default 插件 setup 内 app.router.httpProxy(route, target)
-//     声明的路由级反代，命中即整条转发（target + route 后剩余路径，原前缀记
-//     X-Forwarded-Prefix），不再进插件代码；nodejs 插件整段转发到自起服务
-//     （启动超时内经 GOWORK_PLUGIN_ENDPOINT 通知地址，超时未通知 → degraded）；
-//   - default 有 entry 的插件（ctx 模型）：/x/<name>/<rest> 整段交给插件的
-//     dispatch（原始 method/path/query/headers/body，响应由插件自管，见「HTTP
-//     过桥协议」）；
-//   - 静态插件（无 entry）：只暴露 public/ 静态文件；宿主动作映射由 coded
-//     插件经 dispatch + __plugin.call 实现宿主动作，响应恒为 envelope JSON。
+//   - httpProxy 路由：插件 setup 内 app.router.httpProxy(route, target) 声明的
+//     路由级反代，命中即整条转发（target + route 后剩余路径，原前缀记
+//     X-Forwarded-Prefix），不再进插件代码；
+//   - 其余全部交给插件的 dispatch（ctx 模型：原始 method/path/query/headers/
+//     body，响应由插件自管，见「HTTP 过桥协议」）；entry 对所有插件必填，
+//     纯静态出口由 public/ 路由承担，宿主动作映射由 coded 插件经 dispatch +
+//     __plugin.call 实现，响应恒为 envelope JSON。
 //
 // 反代之前宿主已统一完成登录与 CSRF 鉴权，插件收到的是已鉴权请求，会话
 // Cookie 不透传；未启用 / 未安装 / 已隔离 / 降级一律 404，不区分原因；未知
@@ -36,23 +34,26 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httputil"
 	neturl "net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"example.com/app/internal/plugin/bridge"
 	"example.com/app/internal/plugin/builder"
+	"example.com/app/internal/plugin/capabilities"
 	"example.com/app/internal/plugin/engine"
+	// blank import 拉起内嵌引擎实现（经 init 注册进 engine 工厂表；engine.New
+	// 返回唯一实现）。
+	_ "example.com/app/internal/plugin/engine/quickjs"
 	"example.com/app/internal/plugin/manifest"
-	"example.com/app/internal/plugin/node"
 	"example.com/app/internal/plugin/registry"
 	"example.com/app/internal/plugin/sandbox"
 	"example.com/app/internal/plugin/static"
@@ -85,18 +86,23 @@ type Config struct {
 	QuarantineAfter int
 	// CallTimeout 是动作调用超时；0 取 3s（处理请求）。初始化固定 10s。
 	CallTimeout time.Duration
-	// HTTPProxyNotifyTimeout 是 httpProxy: dynamic 插件启动后通知服务地址的时限；
-	// 0 取 15s。超时未通知 → degraded。
-	HTTPProxyNotifyTimeout time.Duration
-	// HTTPProxyIdleTimeout 是 dynamic proxy 插件连续无请求的回收时限；0 取 10 分钟。
-	// 到时宿主停掉子进程，下一次请求按 degraded 重试链路重新拉起。
-	HTTPProxyIdleTimeout time.Duration
-	// HTTPProxyEnv 是注入全部 dynamic proxy 子进程的额外环境变量（部署层配置）。
-	HTTPProxyEnv []string
+	// MemLimit 是每个插件执行体（内嵌引擎 runtime）的内存硬上限（字节）；
+	// 0 取默认 64MB。超出即引擎侧分配失败（OOM），表现与插件 bug 相同：
+	// 装载 / 请求失败并落 degraded，不击穿宿主进程。
+	MemLimit int64
+	// IdleTimeout 是插件执行体连续无 dispatch 请求的空闲驱逐时限；
+	// 0 = 禁用驱逐（默认值在配置层给：未配置 10m，显式 0 禁用）。到时执行体
+	// Close（含 onStop）并回退到未装载态，registry 保持 ready，public 快照与
+	// 反代路由表保留，下次命中重新装载（onStart 重跑）。声明了 httpProxy 的
+	// 插件不驱逐（路由表是装载期求值的，重装语义复杂化，首版排除）。
+	IdleTimeout time.Duration
 	// RuntimeDir 是装载期预构建产物的根目录；0 值取 "runtime/plugins"（相对
-	// 进程工作目录，New 里转绝对路径）。每个插件一个子目录，goja 的 IIFE 与
-	// node 的 CJS 产物都写在这里——插件源码目录保持纯源码。
+	// 进程工作目录，New 里转绝对路径）。每个插件一个子目录，内嵌引擎的 IIFE
+	// 产物写在这里——插件源码目录保持纯源码。
 	RuntimeDir string
+	// AllowedHTTPHosts 是 http.request 的宿主级出站域名白名单（裸域名清单）；
+	// nil/空 = 未配置，出站请求全部拒绝。经 CallerOption 透传给派发器。
+	AllowedHTTPHosts []string
 }
 
 // Host 管理插件装载与 HTTP 分派。
@@ -107,33 +113,25 @@ type Host struct {
 	calls *bridge.Caller
 	eng   engine.Engine
 
-	// bridgeHTTP 是 nodejs 插件的动作调用通道（goja 走注入的 __plugin.call，
-	// node 子进程拿不到宿主内存，改走本机回环 HTTP——见 serveBridge）。
-	bridgeHTTP *http.Server
-	bridgeAddr string
-	bridgeTok  map[string]string // plugin → 每次装载期生成的调用令牌
-
 	mu       sync.Mutex
-	runtimes map[string]*engine.Runtime // name → default 执行体（ready 才有）
-	servers  map[string]*serverState    // name → 反代目标（nodejs 含子进程；default 含执行体）
+	runtimes map[string]*engine.Runtime // name → 执行体（ready 才有）
+	servers  map[string]*serverState    // name → 路由级反代状态
 	pub      map[string]*static.Snapshot
 	failCnt  map[string]int
-	// manifests 是已装载插件的 manifest（nodejs 动作通道取权限声明用）。
-	manifests map[string]*manifest.Manifest
+	// lastUsed 是执行体最近一次 dispatch 的时间（空闲驱逐计时，
+	// 每次请求后重置）。
+	lastUsed map[string]time.Time
+	// loadGroup 合并并发首命中的懒加载（key=插件名，一组并发只装载一次）。
+	loadGroup singleflight.Group
 	stopCh    chan struct{}
 	stopOnce  sync.Once
 }
 
-// serverState 是一个插件的运行期反代状态。两种形态：
-//   - nodejs：srv 非 nil（长驻子进程），proxyURL = 自起服务通知地址，整段转发
-//     （隐式 route "/"：/x/<name>/<rest> → proxyURL + /<rest>）；
-//   - default：srv 为 nil，proxyRoutes = setup 内 app.router.httpProxy 声明的
-//     路由级反代表（注册顺序），命中才转发，未命中仍走沙箱 dispatch。
+// serverState 是一个插件的运行期路由级反代状态：proxyRoutes = setup 内
+// app.router.httpProxy 声明的路由级反代表（注册顺序），命中才转发，未命中
+// 仍走沙箱 dispatch。
 type serverState struct {
-	srv         *node.Server            // nodejs 非 nil；default 为 nil
-	proxyURL    string                  // nodejs：自起服务地址（通知协议 GOWORK_PLUGIN_ENDPOINT）
-	proxyRoutes []engine.HTTPProxyRoute // default：路由级反代表
-	lastUsed    time.Time
+	proxyRoutes []engine.HTTPProxyRoute
 }
 
 // New 构造宿主。动作注册表可为 nil（没有任何宿主动作时的合法形态）。
@@ -147,17 +145,14 @@ func New(cfg Config, actions *bridge.Registry, log *slog.Logger) *Host {
 	if cfg.QuarantineAfter <= 0 {
 		cfg.QuarantineAfter = 3
 	}
+	if cfg.MemLimit <= 0 {
+		cfg.MemLimit = 64 << 20 // 每执行体 64MB
+	}
 	// 相对路径在子进程（工作目录不同）里会解析错位，装载前统一转绝对路径。
 	if cfg.Dir != "" {
 		if abs, err := filepath.Abs(cfg.Dir); err == nil {
 			cfg.Dir = abs
 		}
-	}
-	if cfg.HTTPProxyNotifyTimeout <= 0 {
-		cfg.HTTPProxyNotifyTimeout = 15 * time.Second
-	}
-	if cfg.HTTPProxyIdleTimeout <= 0 {
-		cfg.HTTPProxyIdleTimeout = 10 * time.Minute
 	}
 	if cfg.RuntimeDir == "" {
 		cfg.RuntimeDir = "runtime/plugins"
@@ -166,26 +161,22 @@ func New(cfg Config, actions *bridge.Registry, log *slog.Logger) *Host {
 		cfg.RuntimeDir = abs
 	}
 	h := &Host{
-		cfg:       cfg,
-		reg:       registry.New(),
-		log:       log,
-		calls:     bridge.NewCaller(actions, log, 5*time.Second),
-		eng:       engine.New(),
-		runtimes:  map[string]*engine.Runtime{},
-		servers:   map[string]*serverState{},
-		pub:       map[string]*static.Snapshot{},
-		failCnt:   map[string]int{},
-		manifests: map[string]*manifest.Manifest{},
-		stopCh:    make(chan struct{}),
-		bridgeTok: map[string]string{},
+		cfg:   cfg,
+		reg:   registry.New(),
+		log:   log,
+		calls: bridge.NewCaller(actions, log, 5*time.Second, bridge.WithAllowedHTTPHosts(cfg.AllowedHTTPHosts)),
+		eng:      engine.New(),
+		runtimes: map[string]*engine.Runtime{},
+		servers:  map[string]*serverState{},
+		pub:      map[string]*static.Snapshot{},
+		failCnt:  map[string]int{},
+		lastUsed: map[string]time.Time{},
+		stopCh:   make(chan struct{}),
 	}
-	// 动作调用通道只在登记了宿主动作时起（空注册表起服务也没人调得到）。
-	if actions != nil && actions.Len() > 0 {
-		if addr, err := h.startBridgeHTTP(); err == nil {
-			h.bridgeAddr = addr
-		} else {
-			log.Warn("动作调用通道启动失败，nodejs 插件的 ctx.call 将不可用", "err", err)
-		}
+	// 字节码缓存目录：runtime 产物目录的下游（quickjs 实现读取；内容寻址，
+	// 缓存文件按 key 自动失效，卸载 / 关闭时整目录清理）。
+	if qe, ok := h.eng.(interface{ SetCacheDir(string) }); ok {
+		qe.SetCacheDir(filepath.Join(cfg.RuntimeDir, "bytecode-cache"))
 	}
 	return h
 }
@@ -193,119 +184,18 @@ func New(cfg Config, actions *bridge.Registry, log *slog.Logger) *Host {
 // Registry 暴露生命周期状态（健康检查 / 运维查询用）。
 func (h *Host) Registry() *registry.Registry { return h.reg }
 
-// ---- nodejs 动作调用通道 ----------------------------------------------------
-//
-// goja 插件的 ctx.call 走宿主注入的 __plugin.call（同进程内存直调）；nodejs
-// 插件跑在子进程里，够不到宿主内存，改走本机回环 HTTP：宿主起一个只绑
-// 127.0.0.1 的调用端点，装载 nodejs 插件时经环境变量 GOWORK_BRIDGE_URL 下发
-// 地址与令牌，nodejs 外壳据此注入 __plugin.call（POST JSON）。
-//
-// 安全面很窄：只绑回环、令牌只在宿主内存与子进程环境里、动作派发仍走 Caller
-// 的权限守门（manifest 的 action:call:*）与 1MB 限额。
-
-func (h *Host) startBridgeHTTP() (string, error) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/call", h.serveBridge)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	h.bridgeHTTP = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() {
-		_ = h.bridgeHTTP.Serve(ln)
-	}()
-	return "http://" + ln.Addr().String(), nil
-}
-
-// bridgeEnvFor 返回装载 nodejs 插件时要追加的动作通道环境变量；
-// 通道未启动 / 不是 nodejs 插件时返回 nil。
-func (h *Host) bridgeEnvFor(name string) []string {
-	if h.bridgeAddr == "" {
-		return nil
-	}
-	tok, _ := cryptoRandToken()
-	h.mu.Lock()
-	h.bridgeTok[name] = tok
-	h.mu.Unlock()
-	return []string{
-		"GOWORK_BRIDGE_URL=" + h.bridgeAddr + "/call",
-		"GOWORK_BRIDGE_TOKEN=" + tok,
-		"GOWORK_PLUGIN_NAME=" + name,
-	}
-}
-
-// serveBridge 处理子进程的动作调用：POST body 是 {action, payload} JSON。
-// 令牌与插件名必须成对匹配（防串插件调用），派发走 Caller（权限 + 限额 + 串行）。
-func (h *Host) serveBridge(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	plugin := r.URL.Query().Get("plugin")
-	tok := r.Header.Get("X-Bridge-Token")
-	h.mu.Lock()
-	want, ok := h.bridgeTok[plugin]
-	h.mu.Unlock()
-	if !ok || want == "" || tok != want {
-		w.WriteHeader(http.StatusForbidden)
-		return
-	}
-	var req struct {
-		Action  string          `json:"action"`
-		Payload json.RawMessage `json:"payload"`
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, sandbox.MaxPayload+64<<10))
-	if err != nil {
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
-		return
-	}
-	if err := json.Unmarshal(body, &req); err != nil || req.Action == "" {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	m, ok := h.manifestOf(plugin)
-	if !ok {
-		w.WriteHeader(http.StatusForbidden)
-		return
-	}
-	out, err := h.calls.Call(r.Context(), m.Permissions, req.Action, req.Payload)
-	if err != nil {
-		h.log.Warn("nodejs 动作调用失败", "plugin", plugin, "action", req.Action, "err", err)
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"message":` + strconv.Quote(err.Error()) + `}`))
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_, _ = w.Write(out)
-}
-
-// manifestOf 读已装载插件的 manifest（只取权限声明；不存在返回 false）。
-func (h *Host) manifestOf(name string) (*manifest.Manifest, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	m, ok := h.manifests[name]
-	return m, ok
-}
-
-// cryptoRandToken 生成 128-bit 十六进制随机令牌。
-func cryptoRandToken() (string, error) {
-	b := make([]byte, 16)
-	if _, err := crand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
-}
-
 // Start 装载全部启用的插件并启动 degraded 重试循环。
 // 单个插件失败只记日志并落状态，不阻断其余插件。
 func (h *Host) Start() {
 	h.LoadAll()
-	go h.retryDegradedNodeJS()
-	go h.reapIdleServers()
+	go h.retryDegraded()
+	go h.reapIdleRuntimes()
 }
 
-// LoadAll 扫描插件目录并装载全部启用的插件。
+// LoadAll 扫描插件目录并装载全部启用的插件。全部插件走懒加载：这里只做
+// manifest 求值 + verify + 快照登记（路由级反代表依赖 setup 求值，故声明了
+// httpProxy 的插件立即全量装载；纯 coded 插件的 InitRuntime/onStart 延迟到
+// 路由首命中）。
 func (h *Host) LoadAll() {
 	entries, err := os.ReadDir(h.cfg.Dir)
 	if err != nil {
@@ -318,10 +208,65 @@ func (h *Host) LoadAll() {
 		if !e.IsDir() || !h.cfg.Enabled[e.Name()] {
 			continue // 未启用的插件不装载，请求一律 404
 		}
-		if err := h.Load(e.Name()); err != nil {
+		if err := h.loadOne(e.Name()); err != nil {
 			h.log.Error("装载插件失败", "plugin", e.Name(), "err", err)
 		}
 	}
+}
+
+// loadOne 装载单个启用插件：懒加载第一段（manifest 求值 + verify + public
+// 快照登记，registry 落 ready 路由可命中）。声明了 httpProxy 的插件此处不知情
+// （反代表要 setup 求值才知道），首命中装载后登记。
+func (h *Host) loadOne(name string) error {
+	r, err := h.loadManifestOnly(name)
+	if err != nil {
+		return err
+	}
+	rec := registry.Plugin{
+		Name: r.m.Name, Version: r.m.Version,
+		State: registry.StateReady, Dir: r.dir,
+		EntrySHA256: r.entrySHA, PublicDir: r.m.PublicDir,
+		Permissions: r.m.Permissions,
+	}
+	h.reg.Upsert(rec)
+	h.setSide(name, nil, r.snap)
+	return nil
+}
+
+// loadManifestResult 是懒加载的第一段：manifest + verify + public 快照。
+// manifest 失败 / verify 失败直接落状态并返回错误（与全量装载同一失败语义）。
+type loadManifestResult struct {
+	m        *manifest.Manifest
+	dir      string
+	entrySHA string
+	snap     *static.Snapshot
+}
+
+// loadManifestOnly 做装载管线的前半段（manifest → verify → public/ 快照）。
+func (h *Host) loadManifestOnly(name string) (*loadManifestResult, error) {
+	dir := filepath.Join(h.cfg.Dir, name)
+	m, err := loadManifest(dir)
+	if err != nil {
+		h.reg.Upsert(registry.Plugin{Name: name, Dir: dir, State: registry.StateBuildFailed})
+		h.markFailure(name, dir, nil)
+		return nil, err
+	}
+	src, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(m.Entry)))
+	if err != nil {
+		h.reg.Upsert(registry.Plugin{Name: m.Name, Dir: dir, State: registry.StateBuildFailed})
+		h.markFailure(name, dir, m)
+		return nil, fmt.Errorf("读取 entry: %w", err)
+	}
+	sum := sha256.Sum256(src)
+	snap, err := static.Scan(dir, m.PublicDir)
+	if err != nil {
+		h.reg.Upsert(registry.Plugin{Name: m.Name, Dir: dir, State: registry.StateBuildFailed})
+		h.markFailure(name, dir, m)
+		return nil, err
+	}
+	return &loadManifestResult{
+		m: m, dir: dir, entrySHA: hex.EncodeToString(sum[:]), snap: snap,
+	}, nil
 }
 
 // loadManifest 提取插件 manifest：事实源是 entry 的 definePlugin 定义
@@ -366,133 +311,86 @@ func (h *Host) Load(name string) error {
 	}
 
 	rec := registry.Plugin{
-		Name: m.Name, Version: m.Version, Runtime: m.Runtime,
+		Name: m.Name, Version: m.Version,
 		State: registry.StateVerified, Dir: dir,
 		EntrySHA256: entrySHA, PublicDir: m.PublicDir,
 		Permissions: m.Permissions,
 	}
-	// manifest 存旁表（nodejs 动作通道按它做权限守门；Unload 时清除）。
-	h.mu.Lock()
-	h.manifests[name] = m
-	h.mu.Unlock()
 
-	switch {
-	case m.Runtime == manifest.RuntimeDefault:
-		res, err := builder.Build(dir, m.Entry)
-		if err != nil {
-			rec.State = registry.StateBuildFailed
-			h.reg.Upsert(rec)
-			h.markFailure(name, dir, m)
-			return fmt.Errorf("构建失败: %w", err)
-		}
-		// 防篡改比对：entry 摘要与构建期值不一致 = 包在 verify 与 build 之间被动过。
-		if res.EntrySHA256 != rec.EntrySHA256 {
-			h.markFailure(name, dir, m)
-			return fmt.Errorf("entry 摘要不一致（verify=%s build=%s）", rec.EntrySHA256, res.EntrySHA256)
-		}
-		// 预构建产物落盘（runtime/plugins/<name>/，goja 执行 IIFE）。
-		if _, err := h.writeBundle(m.Name, "index.js", res.Bundle); err != nil {
-			rec.State = registry.StateBuildFailed
-			h.reg.Upsert(rec)
-			h.markFailure(name, dir, m)
-			return fmt.Errorf("写入预构建产物: %w", err)
-		}
-		rt, err := engine.InitRuntime(h.eng, res.Bundle, engine.RuntimeOptions{
-			Name:        m.Name,
-			Version:     m.Version,
-			Permissions: m.Permissions,
-			Call:        (&bridge.Bridge{Caller: h.calls, Perms: m.Permissions}).Call,
-			Log:         h.log,
-		}, 10*time.Second)
-		if err != nil {
-			rec.State = registry.StateDegraded
-			h.reg.Upsert(rec)
-			h.setSide(m.Name, nil, snap)
-			h.markFailure(name, dir, m)
-			return fmt.Errorf("初始化执行体失败: %w", err)
-		}
-		// setup 内 app.router.httpProxy(route, target) 声明的路由级反代表：
-		// 命中的路由整条转发（不进沙箱），未命中仍走 dispatch。无声明 = 纯
-		// coded 插件，/x/<name>/<rest> 全部进沙箱。
-		routes := rt.DeclaredHTTPProxies()
-		if len(routes) > 0 {
-			h.reg.Upsert(rec)
-			h.setSide(m.Name, rt, snap)
-			h.mu.Lock()
-			h.servers[m.Name] = &serverState{proxyRoutes: routes, lastUsed: time.Now()}
-			h.mu.Unlock()
-		} else {
-			rec.State = registry.StateReady
-			h.reg.Upsert(rec)
-			h.setSide(m.Name, rt, snap)
-		}
-		h.reg.SetState(m.Name, registry.StateReady)
-		return nil
-
-	case m.Runtime == manifest.RuntimeNodeJS:
-		bin, err := exec.LookPath("node")
-		if err != nil {
-			// 缺 Node 二进制：degraded 而不是启动失败（文档 8.2 节）。
-			rec.State = registry.StateDegraded
-			h.reg.Upsert(rec)
-			h.setSide(m.Name, nil, snap)
-			h.log.Warn("nodejs 插件缺 Node 二进制，进入 degraded", "plugin", m.Name)
-			return nil
-		}
-		// 预构建：把源码 bundle 成 CJS（platform=node）写入
-		// runtime/plugins/<name>/，node 子进程直接执行产物——插件包内不需要
-		// node_modules，SDK 在构建期 bundle 进产物（与 default 共用同一份实现）。
-		res, err := builder.BuildNodeBundle(dir, m.Entry)
-		if err != nil {
-			rec.State = registry.StateBuildFailed
-			h.reg.Upsert(rec)
-			h.setSide(m.Name, nil, snap)
-			h.markFailure(name, dir, m)
-			return fmt.Errorf("构建失败: %w", err)
-		}
-		bundlePath, err := h.writeBundle(m.Name, "index.cjs", res.Bundle)
-		if err != nil {
-			rec.State = registry.StateBuildFailed
-			h.reg.Upsert(rec)
-			h.setSide(m.Name, nil, snap)
-			h.markFailure(name, dir, m)
-			return fmt.Errorf("写入预构建产物: %w", err)
-		}
+	res, err := builder.Build(dir, m.Entry)
+	if err != nil {
+		rec.State = registry.StateBuildFailed
+		h.reg.Upsert(rec)
+		h.markFailure(name, dir, m)
+		return fmt.Errorf("构建失败: %w", err)
+	}
+	// 防篡改比对：entry 摘要与构建期值不一致 = 包在 verify 与 build 之间被动过。
+	if res.EntrySHA256 != rec.EntrySHA256 {
+		h.markFailure(name, dir, m)
+		return fmt.Errorf("entry 摘要不一致（verify=%s build=%s）", rec.EntrySHA256, res.EntrySHA256)
+	}
+	// 预构建产物落盘（runtime/plugins/<name>/，内嵌引擎执行 IIFE）。
+	if _, err := h.writeBundle(m.Name, "index.js", res.Bundle); err != nil {
+		rec.State = registry.StateBuildFailed
+		h.reg.Upsert(rec)
+		h.markFailure(name, dir, m)
+		return fmt.Errorf("写入预构建产物: %w", err)
+	}
+	rt, err := engine.InitRuntime(h.eng, res.Bundle, engine.RuntimeOptions{
+		Name:             m.Name,
+		Version:          m.Version,
+		Permissions:      m.Permissions,
+		CapabilitiesJSON: capabilities.GrantedJSON(m.Permissions),
+		Call:             (&bridge.Bridge{Caller: h.calls, Perms: m.Permissions}).Call,
+		Log:              h.log,
+		MemLimit:         h.cfg.MemLimit,
+	}, 10*time.Second)
+	if err != nil {
+		rec.State = registry.StateDegraded
 		h.reg.Upsert(rec)
 		h.setSide(m.Name, nil, snap)
-		// nodejs 插件一律拉起长驻子进程执行产物：构建期注入的外壳自起本机
-		// HTTP 服务并在启动超时内经通知行（stdout GOWORK_PLUGIN_ENDPOINT）通知
-		// 宿主地址；超时未通知 → degraded（走重试链路）。
-		if err := h.startProxyServer(m, dir, bin, bundlePath); err != nil {
-			h.markFailure(name, dir, m)
-			return fmt.Errorf("nodejs 插件启动失败: %w", err)
-		}
-		return nil
+		h.markFailure(name, dir, m)
+		return fmt.Errorf("初始化执行体失败: %w", err)
 	}
-	h.markFailure(name, dir, m)
-	return fmt.Errorf("插件 %s 的 runtime %q 未知", name, m.Runtime)
+	// setup 内 app.router.httpProxy(route, target) 声明的路由级反代表：
+	// 命中的路由整条转发（不进沙箱），未命中仍走 dispatch。无声明 = 纯
+	// coded 插件，/x/<name>/<rest> 全部进沙箱。
+	routes := rt.DeclaredHTTPProxies()
+	if len(routes) > 0 {
+		h.reg.Upsert(rec)
+		h.setSide(m.Name, rt, snap)
+		h.mu.Lock()
+		h.servers[m.Name] = &serverState{proxyRoutes: routes}
+		h.mu.Unlock()
+	} else {
+		rec.State = registry.StateReady
+		h.reg.Upsert(rec)
+		h.setSide(m.Name, rt, snap)
+	}
+	h.reg.SetState(m.Name, registry.StateReady)
+	return nil
 }
 
 // setSide 原子地更新插件的运行期旁表（runtimes / servers / pub），并清失败计数。
-// 清掉 servers 时会顺手停掉旧子进程。
 func (h *Host) setSide(name string, rt *engine.Runtime, snap *static.Snapshot) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if rt != nil {
 		h.runtimes[name] = rt
+		h.lastUsed[name] = time.Now()
 	} else {
 		delete(h.runtimes, name)
 	}
-	var old *serverState
-	if ss, ok := h.servers[name]; ok {
-		delete(h.servers, name)
-		old = ss
-	}
+	delete(h.servers, name)
 	h.pub[name] = snap
 	delete(h.failCnt, name)
-	h.mu.Unlock()
-	if old != nil {
-		old.srv.Close()
-	}
+}
+
+// evictBytecodeCache 清掉插件的字节码缓存目录项。缓存是内容寻址的单文件
+// （key = sha256(bundle) + 引擎版本），插件卸载 / 热重载后旧产物随 key 失效，
+// 不主动删除也能被新 key 挤掉——这里只做尽力清理，失败不影响装载。
+func (h *Host) evictBytecodeCache() {
+	_ = os.RemoveAll(filepath.Join(h.cfg.RuntimeDir, "bytecode-cache"))
 }
 
 // writeBundle 把预构建产物写入 runtime/plugins/<name>/<file> 并返回绝对路径。
@@ -509,116 +407,11 @@ func (h *Host) writeBundle(name, file string, bundle []byte) (string, error) {
 	return path, nil
 }
 
-// startProxyServer 为 nodejs 插件拉起长驻子进程（执行预构建产物 bundlePath），
-// 并等待插件在 HTTPProxyNotifyTimeout 内经通知行（stdout GOWORK_PLUGIN_ENDPOINT）
-// 通知服务地址（构建期注入的外壳自起的服务；宿主只接受本机回环目标）。
-// 超时未通知 → degraded（插件进程被停掉，走重试链路重新装载）。
-func (h *Host) startProxyServer(m *manifest.Manifest, dir, bin, bundlePath string) error {
-	srv, err := node.StartServer(node.ServerConfig{
-		NodeBin:   bin,
-		Entry:     bundlePath,
-		Dir:       dir,
-		Env:       append(h.cfg.HTTPProxyEnv, h.bridgeEnvFor(m.Name)...),
-		StderrLog: slogWriter{h.log},
-		OnExit: func() {
-			// 子进程意外退出：落 degraded，路由立即 404，由重试循环恢复。
-			h.proxyDied(m.Name)
-		},
-	})
-	if err != nil {
-		return err
-	}
-	// OnExit 在 cmd.Start 后立刻可能触发；先落旁表再挂接收器，避免通知/退出
-	// 与旁表写入交错。
-	h.mu.Lock()
-	h.servers[m.Name] = &serverState{srv: srv, lastUsed: time.Now()}
-	h.mu.Unlock()
-	// 先挂宿主端通知接收器，再等通知（防竞态：插件可能在等待前就通知了）。
-	srv.SetHostAccept(func(u string) bool {
-		// 只接受 http://127.0.0.1 与 http://localhost 目标（插件自己的回环
-		// 地址）；别的协议/主机一律拒收。
-		pu, err := neturl.Parse(u)
-		if err != nil || pu.Scheme != "http" || (pu.Hostname() != "127.0.0.1" && pu.Hostname() != "localhost") {
-			return false
-		}
-		h.mu.Lock()
-		ss, ok := h.servers[m.Name]
-		if ok {
-			ss.proxyURL = u
-		}
-		h.mu.Unlock()
-		return ok
-	})
-	// 通知等待：超时未通知即 degraded。
-	if err := srv.WaitEndpoint(h.cfg.HTTPProxyNotifyTimeout); err != nil {
-		h.mu.Lock()
-		ss := h.servers[m.Name]
-		delete(h.servers, m.Name)
-		h.mu.Unlock()
-		if ss != nil {
-			ss.srv.Close()
-		}
-		h.reg.SetState(m.Name, registry.StateDegraded)
-		h.log.Warn("httpProxy 插件未在时限内通知服务地址，进入 degraded", "plugin", m.Name)
-		return err
-	}
-	h.reg.SetState(m.Name, registry.StateReady)
-	return nil
-}
-
-// slogWriter 把 slog.Logger 包成 io.Writer（子进程 stderr 逐行进宿主日志）。
-type slogWriter struct{ l *slog.Logger }
-
-func (w slogWriter) Write(p []byte) (int, error) {
-	w.l.Warn("插件子进程输出", "out", strings.TrimRight(string(p), "\n"))
-	return len(p), nil
-}
-
-// proxyDied 在 nodejs proxy 子进程退出时把插件落 degraded。
-func (h *Host) proxyDied(name string) {
-	h.mu.Lock()
-	ss, ok := h.servers[name]
-	if ok {
-		delete(h.servers, name)
-	}
-	h.mu.Unlock()
-	if ok {
-		ss.srv.Close()
-		h.reg.SetState(name, registry.StateDegraded)
-		h.log.Warn("httpProxy 插件进程退出，进入 degraded", "plugin", name)
-	}
-}
-
-// reapIdleServers 周期回收空闲的 nodejs proxy 子进程：连续 HTTPProxyIdleTimeout
-// 没有请求的插件停掉进程并落 degraded，下次请求按重试链路重新拉起。
-// default 声明模式（无子进程）不受空闲回收影响。
-func (h *Host) reapIdleServers() {
-	t := time.NewTicker(time.Minute)
-	defer t.Stop()
-	for {
-		select {
-		case <-h.stopCh:
-			return
-		case <-t.C:
-			h.mu.Lock()
-			var dead []string
-			for name, ss := range h.servers {
-				if ss.srv != nil && time.Since(ss.lastUsed) > h.cfg.HTTPProxyIdleTimeout {
-					delete(h.servers, name)
-					dead = append(dead, name)
-				}
-			}
-			h.mu.Unlock()
-			for _, name := range dead {
-				h.proxyDied(name)
-			}
-		}
-	}
-}
-
-// retryDegradedNodeJS 每 30s 重试一次 degraded 的 nodejs 插件（文档 5 节）：
-// 二进制就位 → 重新装载；连续 3 次失败 → quarantined，退出循环。
-func (h *Host) retryDegradedNodeJS() {
+// retryDegraded 每 30s 重试一次全部 degraded 插件的装载（自愈语义覆盖所有
+// degraded 插件）：装载成功即恢复 ready 可路由（Load 内部 setSide 清
+// failCnt）；每次失败经 markFailure 计数，连续 QuarantineAfter 次 → quarantined
+// （隔离后不再自动重试，需运维干预解隔离）。
+func (h *Host) retryDegraded() {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for {
@@ -627,23 +420,11 @@ func (h *Host) retryDegradedNodeJS() {
 			return
 		case <-t.C:
 			for _, p := range h.reg.List() {
-				if p.State != registry.StateDegraded || p.Runtime != manifest.RuntimeNodeJS {
+				if p.State != registry.StateDegraded {
 					continue
 				}
-				if _, err := exec.LookPath("node"); err == nil {
-					if err := h.Load(p.Name); err != nil {
-						h.log.Warn("nodejs 插件重试装载失败", "plugin", p.Name, "err", err)
-					}
-					continue
-				}
-				h.mu.Lock()
-				h.failCnt[p.Name]++
-				stop := h.failCnt[p.Name] >= h.cfg.QuarantineAfter
-				h.mu.Unlock()
-				if stop {
-					if h.reg.SetState(p.Name, registry.StateQuarantined) {
-						h.log.Warn("nodejs 插件重试连续失败，进入隔离", "plugin", p.Name)
-					}
+				if err := h.Load(p.Name); err != nil {
+					h.log.Warn("degraded 插件重试装载失败", "plugin", p.Name, "err", err)
 				}
 			}
 		}
@@ -691,22 +472,144 @@ func (h *Host) Stop(name string) bool {
 	return true
 }
 
-// killSide 销毁插件的全套执行体（内嵌 runtime / dynamic proxy 子进程）。
+// killSide 销毁插件的执行体（内嵌 runtime）。
 // 调用前先落状态（路由已 404）；rt.Close 内部先 onStop 再销毁，本函数在锁外调它。
 func (h *Host) killSide(name string) {
 	h.mu.Lock()
 	rt := h.runtimes[name]
 	delete(h.runtimes, name)
-	ss, hasSS := h.servers[name]
-	if hasSS {
-		delete(h.servers, name)
-	}
+	delete(h.lastUsed, name)
+	delete(h.servers, name)
 	h.mu.Unlock()
 	if rt != nil {
 		rt.Close()
 	}
-	if hasSS && ss.srv != nil {
-		ss.srv.Close()
+}
+
+// ensureLoaded 保证插件的执行体就位：registry 状态 ready 但执行体缺位
+// （懒加载未命中 / 被空闲驱逐）时经 singleflight 装载。并发首命中同一插件只装载
+// 一次（其余调用等同一结果）；disabled / quarantined / degraded 不装载（与 404
+// 语义一致，由调用方的 registry 状态门控）。装载沿用现有失败语义：失败计
+// failCnt，连续 QuarantineAfter 次 → quarantined，不反复重试。
+func (h *Host) ensureLoaded(name string) (*engine.Runtime, error) {
+	// 快路径：执行体已在位（锁内读，避免 singleflight 空转）。
+	h.mu.Lock()
+	rt, ok := h.runtimes[name]
+	h.mu.Unlock()
+	if ok {
+		return rt, nil
+	}
+	rec := h.reg.Get(name)
+	if rec.Name == "" || rec.State != registry.StateReady {
+		return nil, errNotLoadable
+	}
+	_, err, _ := h.loadGroup.Do(name, func() (any, error) {
+		// 双检查：等前面的装载完成时执行体可能已就位或状态已变。
+		h.mu.Lock()
+		rt, ok := h.runtimes[name]
+		h.mu.Unlock()
+		if ok {
+			return rt, nil
+		}
+		rec := h.reg.Get(name)
+		if rec.Name == "" || rec.State != registry.StateReady {
+			return nil, errNotLoadable
+		}
+		// 懒加载第二段：构建 → InitRuntime（含 onStart）→ 登记反代表。失败
+		// 语义与启动期全量装载一致（Load 内部已落状态 / 计失败）。
+		if err := h.Load(name); err != nil {
+			h.log.Warn("插件懒加载失败", "plugin", name, "err", err)
+			return nil, err
+		}
+		h.mu.Lock()
+		rt = h.runtimes[name]
+		h.mu.Unlock()
+		if rt == nil {
+			return nil, errNotLoadable
+		}
+		return rt, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	rt, ok = h.runtimes[name]
+	h.mu.Unlock()
+	if !ok {
+		return nil, errNotLoadable
+	}
+	return rt, nil
+}
+
+// errNotLoadable 表示插件当前不可装载（未安装 / 非 ready）。
+var errNotLoadable = errors.New("插件当前不可装载")
+
+// reapIdleRuntimes 空闲驱逐插件执行体：IdleTimeout=0 禁用；连续无
+// dispatch 超过时限的执行体 Close（含 onStop）并回退到未装载态，registry 保持
+// ready，public 快照保留，下次命中经 ensureLoaded 重新装载（onStart 重跑）。
+// 声明了 httpProxy 的插件不驱逐（反代表是装载期求值的）。
+func (h *Host) reapIdleRuntimes() {
+	if h.cfg.IdleTimeout <= 0 {
+		return
+	}
+	interval := h.cfg.IdleTimeout / 2
+	if interval < time.Second {
+		interval = h.cfg.IdleTimeout // 测试用极短时限时按原频率扫，避免 0 周期
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-h.stopCh:
+			return
+		case <-t.C:
+			h.sweepIdleLocked()
+		}
+	}
+}
+
+// reapOne 关闭一个被驱逐插件的执行体（rt.Close 内部先 onStop 再销毁，锁外调用）。
+func (h *Host) reapOne(name string) {
+	h.mu.Lock()
+	rt := h.runtimes[name]
+	h.mu.Unlock()
+	if rt != nil {
+		rt.Close()
+	}
+}
+
+// ExpireIdleForTest 把指定插件拨回「空闲超时」并立即跑一轮驱逐扫描——测试用
+// （生产路径走 reapIdleRuntimes 的 ticker）。
+func (h *Host) ExpireIdleForTest(name string) {
+	h.mu.Lock()
+	if _, ok := h.lastUsed[name]; ok {
+		h.lastUsed[name] = time.Now().Add(-2 * h.cfg.IdleTimeout)
+	}
+	h.mu.Unlock()
+	h.sweepIdleLocked()
+}
+
+// sweepIdleLocked 跑一轮驱逐扫描（无 ticker），逻辑与 reapIdleRuntimes 的一轮相同。
+func (h *Host) sweepIdleLocked() {
+	if h.cfg.IdleTimeout <= 0 {
+		return
+	}
+	h.mu.Lock()
+	var dead []string
+	for name, last := range h.lastUsed {
+		if time.Since(last) > h.cfg.IdleTimeout {
+			if ss := h.servers[name]; ss != nil && len(ss.proxyRoutes) > 0 {
+				continue
+			}
+			delete(h.runtimes, name)
+			delete(h.lastUsed, name)
+			dead = append(dead, name)
+		}
+	}
+	h.mu.Unlock()
+	for _, name := range dead {
+		h.log.Info("插件空闲超时，驱逐执行体", "plugin", name, "idle_timeout", h.cfg.IdleTimeout)
+		h.reapOne(name)
 	}
 }
 
@@ -716,22 +619,13 @@ func (h *Host) Close() {
 	h.mu.Lock()
 	rts := h.runtimes
 	h.runtimes = map[string]*engine.Runtime{}
-	servers := h.servers
 	h.servers = map[string]*serverState{}
-	h.manifests = map[string]*manifest.Manifest{}
-	h.bridgeTok = map[string]string{}
+	h.lastUsed = map[string]time.Time{}
 	h.mu.Unlock()
-	if h.bridgeHTTP != nil {
-		_ = h.bridgeHTTP.Close()
-	}
 	for _, rt := range rts {
 		rt.Close()
 	}
-	for _, ss := range servers {
-		if ss.srv != nil {
-			ss.srv.Close()
-		}
-	}
+	h.evictBytecodeCache()
 }
 
 // ---- HTTP ----
@@ -783,7 +677,7 @@ func (h *Host) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 静态路由（public/）最高优先（正本 plugin-dev.md 6.1 节）；文件不存在时
+	// 静态路由（public/）最高优先（正本 plugin-dev-guide.md 6.1 节）；文件不存在时
 	// servePublic 内部已 404（与路由未命中同一形状）。
 	if rest == "public" || strings.HasPrefix(rest, "public/") {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -795,37 +689,35 @@ func (h *Host) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 反代路由裁决（次高）：default 插件按声明的反代表逐条匹配（注册顺序，
-	// {param} 语义与普通路由一致）；nodejs 插件隐式整段转发（隐式 route "/"）。
-	// 命中即整条转发，不再进入插件的任何代码。宿主鉴权已在前置中间件完成，
-	// 会话 Cookie 不透传。
+	// 反代路由裁决（次高）：插件按 setup 内声明的反代表逐条匹配（注册顺序，
+	// {param} 语义与普通路由一致）。命中即整条转发，不再进入插件的任何代码。
+	// 宿主鉴权已在前置中间件完成，会话 Cookie 不透传。
+	//
+	// 懒加载注意：httpProxy 反代表要 setup 求值才知道——执行体缺位时先
+	// ensureLoaded（onStart 会重跑），再读反代表。
 	h.mu.Lock()
 	ss := h.servers[name]
 	h.mu.Unlock()
-	if ss != nil {
-		if ss.srv != nil && ss.proxyURL != "" {
-			// nodejs：整段转发到自起服务（空闲回收按这次使用续期）。
-			h.mu.Lock()
-			ss.lastUsed = time.Now()
-			h.mu.Unlock()
-			h.serveProxy(w, r, name, ss.proxyURL, rest)
+	if ss == nil {
+		if _, err := h.ensureLoaded(name); err != nil {
+			h.log.Warn("插件执行体未就绪", "plugin", name, "err", err)
+			notFound(w)
 			return
 		}
+		h.mu.Lock()
+		ss = h.servers[name]
+		h.mu.Unlock()
+	}
+	if ss != nil {
 		if hit := matchProxyRoute(ss.proxyRoutes, rest); hit != nil {
-			// default：路由级转发，目标 = target + 剩余路径。
+			// 路由级转发，目标 = target + 剩余路径。
 			h.serveProxy(w, r, name, hit.target, hit.rest)
 			return
 		}
 	}
 
-	// coded 插件（default）：整段交给插件的 dispatch（统一上下文 ctx 模型）。
-	if rec.Runtime == manifest.RuntimeDefault {
-		h.serveCodedHTTP(w, r, rec, rest)
-		return
-	}
-
-	// 其余形态没有 /x/<name>/* 出口（manifest 校验保证不会到这）。
-	notFound(w)
+	// coded 插件：整段交给插件的 dispatch（统一上下文 ctx 模型）。
+	h.serveCodedHTTP(w, r, rec, rest)
 }
 
 // proxyHit 是一次反代路由命中：转发目标与目标侧路径。
@@ -837,7 +729,7 @@ type proxyHit struct {
 // matchProxyRoute 在插件的反代路由表里按注册顺序找第一个命中的路由。
 // route 段匹配语义与 SDK 路由一致：按 / 切段、{param} 通配一段、段数相等；
 // 命中后 rest = target + route 之后的剩余路径（/db 命中 /db/query → /query）。
-// route 为 "/"（或空）时整段转发（nodejs 隐式模式同形）。
+// route 为 "/"（或空）时通配整段。
 func matchProxyRoute(routes []engine.HTTPProxyRoute, rest string) *proxyHit {
 	pathOnly := strings.SplitN(rest, "?", 2)[0]
 	segs := strings.Split(strings.Trim(pathOnly, "/"), "/")
@@ -876,13 +768,11 @@ func matchProxyRoute(routes []engine.HTTPProxyRoute, rest string) *proxyHit {
 	return nil
 }
 
-// serveProxy 把请求转发到 target + rest（default：httpProxy 命中 route 的剩余
-// 路径；nodejs：自起服务的整段路径）。走到这里时宿主的登录与 CSRF 鉴权已经
-// 完成（Fuego 中间件链在前），插件收到的是已鉴权请求；目标侧看到的路径不含
-// /x/<name> 前缀，原前缀记到 X-Forwarded-Prefix。target 非法 / nodejs 服务
-// 未通知 → 404（与未启用同一形状，不区分原因）。
+// serveProxy 把请求转发到 target + rest（httpProxy 命中 route 后的剩余路径）。
+// 走到这里时宿主的登录与 CSRF 鉴权已经完成（Fuego 中间件链在前），插件收到的
+// 是已鉴权请求；目标侧看到的路径不含 /x/<name> 前缀，原前缀记到
+// X-Forwarded-Prefix。target 非法 → 404（与未启用同一形状，不区分原因）。
 func (h *Host) serveProxy(w http.ResponseWriter, r *http.Request, name, target, rest string) {
-	// nodejs 未通知地址时不会进到这里（裁决要求 proxyURL 非空）；default 的
 	// target 由 SDK 构建期校验（http/https、端口 0 拒绝），这里兜底再验一次。
 	pu, err := neturl.Parse(target)
 	if err != nil || pu == nil || (pu.Scheme != "http" && pu.Scheme != "https") {
@@ -891,9 +781,8 @@ func (h *Host) serveProxy(w http.ResponseWriter, r *http.Request, name, target, 
 	}
 	proxy := httputil.NewSingleHostReverseProxy(pu)
 	// 插件服务只看到自己名下的路径：宿主已裁决过的转发路径直接生效
-	// （default 命中 /db → 请求 /db/query 转发 /query；nodejs 整段转发
-	// /api/... → /api/...）。原前缀记到 X-Forwarded-Prefix，插件要拼
-	// 绝对地址时可还原。
+	// （命中 /db → 请求 /db/query 转发 /query）。原前缀记到
+	// X-Forwarded-Prefix，插件要拼绝对地址时可还原。
 	if rest == "" {
 		rest = "/"
 	} else if !strings.HasPrefix(rest, "/") {
@@ -915,13 +804,19 @@ const codedReqMaxBody = sandbox.MaxPayload
 // Content-Type）。请求/响应过桥形状见 plugins.md「HTTP 过桥协议」；框架层
 // 错误（超限 413、超时 504、插件异常 500）仍走 {message} 形状。
 func (h *Host) serveCodedHTTP(w http.ResponseWriter, r *http.Request, rec registry.Plugin, rest string) {
-	h.mu.Lock()
-	rt := h.runtimes[rec.Name]
-	h.mu.Unlock()
-	if rt == nil {
+	// 懒加载 + 空闲驱逐回装：执行体缺位（首命中 / 被驱逐）时经 singleflight
+	// 装载；装载失败按现有语义 404（degraded / quarantined 同形不可区分）。
+	rt, err := h.ensureLoaded(rec.Name)
+	if err != nil {
+		h.log.Warn("插件执行体未就绪", "plugin", rec.Name, "err", err)
 		notFound(w)
 		return
 	}
+	// 空闲驱逐计时：每次 dispatch 命中重置（含 httpProxy 命中的插件，
+	// 但后者不会被驱逐，见 reapIdleRuntimes）。
+	h.mu.Lock()
+	h.lastUsed[rec.Name] = time.Now()
+	h.mu.Unlock()
 
 	// 组 HTTPRequest JSON：query 保多值、headers 小写键剥 Cookie、body UTF-8 文本。
 	var bodyText string

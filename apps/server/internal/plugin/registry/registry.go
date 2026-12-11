@@ -27,8 +27,6 @@ const (
 type Plugin struct {
 	Name        string
 	Version     string
-	Runtime     string
-	Engine      string // 仅 default 有值
 	State       State
 	Dir         string // 插件包目录
 	ZipSHA256   string
