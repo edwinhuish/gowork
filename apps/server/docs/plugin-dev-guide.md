@@ -53,9 +53,7 @@ export default definePlugin({
 | `name` | 是 | kebab-case，全局唯一；同时是对外路由段（`/x/<name>/...`）与日志字段 |
 | `version` | 是 | semver |
 | `setup(app)` | 否 | 拿到 `app`，注册路由、反代与生命周期钩子（第 6–8 节）；纯静态插件可以不写 |
-| `runtime` | 否 | `default`（省略即此值）/ `nodejs`，语义见第 3 节 |
 | `permissions` | 否 | 权限路径白名单（第 4 节）：声明即接口，路径与代码调用路径 100% 一致，未声明一律不授予 |
-| `minHostVersion` | 否 | 宿主版本低于此值时不加载插件 |
 
 三样东西**不在** definePlugin 里声明：
 
@@ -64,34 +62,25 @@ export default definePlugin({
 - 动作映射：不声明。需要业务数据时按 `permissions` 声明能力路径，在代码里直接调用
   （第 4、5 节）。
 
-## 3. runtime：default 与 nodejs
+## 3. 运行时：宿主进程内的沙箱
 
-插件只有一个分类维度：`runtime`，两个取值。
+所有插件都跑在**宿主进程内的沙箱**里：装载期 esbuild bundle 成 IIFE，进内嵌引擎
+（QuickJS）求值与执行。需要 Node 生态的能力（文件、子进程、常驻 socket）通过
+能力命名空间（第 4 节）向宿主申请，不直接跑在 Node 上。
 
-| `runtime` | 执行体 | 适合 |
-|---|---|---|
-| `default`（省略即此值） | 宿主进程内的沙箱 | 常规业务：注册路由、发静态资源、调用宿主动作 |
-| `nodejs` | 独立 Node 子进程 | 需要常驻 socket / 长连接 / 流式响应（SSE），或依赖 Node platform API |
-
-- `default` 的语义是「受宿主约束的进程内 JS」：请求经 `app.router` 分发，单次调用模型。
-  内嵌引擎是纯计算沙箱，只注入 `console`、计时器桩、`btoa`/`atob`；Node 基础能力（`require` / `Buffer`）与 platform API（文件 / 网络 /
-  子进程）都不提供，Node 内置模块构建期即报错。
-- `nodejs` 是显式豁免：插件自起本机 HTTP 服务，用 `app.router.httpProxy` 把路由段交给它
-  （6.5 节），部署方保证运行环境有 Node。
-
-**流式与大文件边界。** `default` 的响应模型是内存级纯值描述符：handler 构造出完整响应
-对象（6.6 节），宿主整体一次性写出，请求/响应体上限 1MB、调用超时 3s（6.7 节），不支持
-流式写入。以下需求一律走 `nodejs` + `httpProxy` 模式——插件自起本机 Node HTTP 服务承接
-传输（Node 原生流式能力），`httpProxy` 把路由段整条交给它：
-
-- 动态鉴权后下发大文件（超过 1MB 的下载与导出）；
-- 长连接（WebSocket 类常驻 socket）；
-- 直接输出 SSE 流媒体。
-
-需要插件级前置校验（如按 query 验签）时，在声明 `httpProxy` 之前挂 `app.router.use`
-中间件、按 `ctx.req.path` 拦截（6.3、6.5 节）。一个插件只有一个 runtime：轻量业务放
-default 插件，流式出口放 nodejs 插件——需要「轻量部分在沙箱、重量部分在 Node」时，
-拆成两个插件。
+- 沙箱是纯计算环境：只注入 `console`、计时器桩、`btoa`/`atob`；`require` /
+  `Buffer` 与 platform API（文件 / 网络 / 子进程）都不提供，Node 内置模块
+  构建期即报错。
+- **日志走 console**：注入的 `console`（debug/info/warn/error）就是宿主日志出口——
+  五级桥接宿主 slog，输出自动带 `[plugin:<name>]` 前缀。SDK 没有 `app.logger` /
+  `ctx.logger`；插件代码直接用 `console.*`，不需要持有任何 logger 对象。
+- **内存熔断**：每个插件执行体的引擎实例有内存硬上限，由宿主配置
+  `plugin.mem_limit_mb`（默认 64MB）统一给定；超限分配直接失败，表现为
+  插件内抛错 / 装载失败，不影响宿主进程与其他插件。
+- **整帧协议，无流式**：handler 构造出完整响应对象（6.6 节），宿主整体一次性
+  写出；请求/响应体上限 1MB、调用超时 3s（6.7 节），不支持流式写入。大文件下发
+  用 `ctx.file`（包内文件直通，不受 1MB 限制）；需要动态生成 / 包外文件时，
+  这是当前唯一的流式出口。
 
 ## 4. 权限：声明即接口（路径同构）
 
@@ -101,26 +90,40 @@ default 插件，流式出口放 nodejs 插件——需要「轻量部分在沙�
 未声明的路径在调用时直接抛权限拒绝异常。没有独立的权限串语法、没有映射表——permissions
 里写什么，app 上就有什么。
 
-**系统保留命名空间**：以下权限路径被系统内核能力占用，业务模块（`crm.*`、`erp.*` 等）
-严禁占用。业务能力用自有路径命名（如 `crm.customer.*`），与保留段互不重叠：
+**已登记能力**（宿主已实现动作，声明即可调用。本表是全文唯一的权限清单；正本是宿主
+能力目录 `capabilities.Catalog`，改表先改目录）：
 
-| 权限路径 | 调用 | 功能 |
-|---|---|---|
-| `storage.read` | `await app.storage.read(key)` | 读插件私有存储：键值数据按插件自动隔离，插件只能看到自己写入的内容 |
-| `storage.write` | `await app.storage.write(key, value)` | 写插件私有存储：宿主落库持久化，重启不丢；单值上限 64KB |
-| `fs.read` | `await app.fs.read(path)` | 读插件专属隔离目录内的文件；path 是隔离目录内的相对路径，宿主用 `os.Root` 锁定，穿越即拒绝 |
-| `fs.write` | `await app.fs.write(path, data)` | 写插件专属隔离目录内的文件（同上）；适合生成导出文件、缓存中间产物 |
-| `exec.ffmpeg` | `await app.exec.ffmpeg(['-i', 'in.mp4', 'out.mp4'])` | 调用宿主白名单内的外部受控程序 ffmpeg；**必须传参数数组**，不支持 Shell 管道与命令拼接，路径类参数被宿主重写锁定在插件沙箱目录内 |
-| `jsenv.create` | `const w = await app.jsenv.create('/workers/task.js')` | 创建独立 JS 运行环境：宿主平级托管（不在 QuickJS 里嵌套子实例），仅加载包内静态脚本路径；`postMessage` / `onMessage` 通信，用毕 `terminate()` 释放 |
-| `websocket.connect` | `await app.websocket.connect(url)` | 建立对外 WebSocket 连接：仅允许公网域名（宿主防 SSRF 管控）；返回的实例（`send` / `close`）继承创建时权限 |
-| `http.request` | `await app.http.request(options)` | 发起对外 HTTP 请求：仅允许公网域名，内网与云元数据地址一律阻断 |
+| 权限路径 | 调用 | 返回 | 语义 |
+|---|---|---|---|
+| `crm.customer.list` | `await app.crm.customer.list(scope?)` | `{customers, mineCount, publicCount}` | 客户只读清单（宿主可见性口径） |
+| `crm.customer.get` | `await app.crm.customer.get(id)` | 客户对象 | 单客户；不存在 / 无权 → 404（catch 到） |
+| `crm.customer.read` | `await app.crm.customer.read(id)` | 客户对象 | `crm.customer.get` 的别名（同一实现登记两个路径） |
+| `storage.read` | `await app.storage.read(key)` | `{value}` | 读插件私有存储：键值数据按插件自动隔离，插件只能看到自己写入的内容；键不存在 → 404 |
+| `storage.write` | `await app.storage.write(key, value)` | `{ok: true}` | 写插件私有存储：宿主落库持久化，重启不丢；单值上限 64KB |
+| `secret.get` | `await app.secret.get(key)` | `{value}` | 读宿主管控的命名密钥。权限是**参数化的 `secret:<key>`**——按 key 逐条声明（如 `secret:twilio_auth_token`），宽声明（只写 `secret`）不授权任何 key；key 未声明或宿主未配置 → 404。密钥来源是宿主配置 `plugin.secrets`（YAML map）或环境变量 `GOWORK_PLUGIN_SECRET_<KEY大写>`；插件侧只有 get 一个入口，没有 list / set |
+| `job.schedule` | `await app.job.schedule(...)` | — | 定时任务登记；宿主动作为占位（501），调度器尚未落地 |
+| `http.request` | `await app.http.request({url, method?, headers?, body?})` | 响应对象 | 经宿主代理的出站 HTTP，插件拿不到原始 socket：目标 host 必须命中宿主白名单 `plugin.allowed_http_hosts`（空 = 全部拒绝；按段边界精确匹配，`api.example.com` 不覆盖子域），私网与云元数据地址（含 `169.254.169.254`）即使误入白名单也在拨号层硬阻断 |
+
+**预留能力**（保留字，宿主尚未登记动作——声明了也调不通，运行期按「能力不存在」拒绝）：
+
+| 权限路径 | 预留用途 |
+|---|---|
+| `fs.read` / `fs.write` | 插件专属隔离目录的文件读写（宿主 `os.Root` 锁定） |
+| `exec.*` | 宿主白名单内的外部受控程序调用（参数数组、禁 Shell 拼接） |
+| `jsenv.create` | 独立 JS 运行环境（仅包内静态脚本） |
+| `websocket.connect` | 对外 WebSocket 连接（防 SSRF 管控） |
+
+**系统保留命名空间**：上表预留段（`fs` / `exec` / `jsenv` / `websocket`）被系统内核能力
+占用，插件不得用它们命名自己的能力；业务能力用自有路径命名（如 `crm.customer.*`），
+与保留段互不重叠。
 
 规则：
 
 - **白名单语义**：未声明的权限一律不授予。permissions 开放的是调用资格；宿主没有登记的
-  能力路径，即使声明了也调不通——能力本身以宿主登记为准（第 5 节对照表）。
+  能力路径，即使声明了也调不通——能力本身以宿主登记为准（见上方已登记能力总表）。
 - **路径即方法路径**：逐条精确声明，没有通配符与前缀展开；声明 `"crm.customer.read"`
-  只开放 `app.crm.customer.read` 这一个调用点。
+  只开放 `app.crm.customer.read` 这一个调用点。`secret` 例外：`secret:<key>` 声明的
+  是**单个 key** 的读取资格，对应调用点是 `app.secret.get("<key>")`。
 - `public/` 的读取不需要任何权限：它由宿主直接对外提供，不经过插件代码（第 7 节）。
 
 ## 4.1 身份透传：`/x/` 已鉴权，身份在请求头里
@@ -141,7 +144,8 @@ default 插件，流式出口放 nodejs 插件——需要「轻量部分在沙�
 
 ## 5. 调用能力：app.<权限路径>(...)
 
-声明了权限路径，就可以在插件代码里按同路径调用对应 API。三处入口拿到的是**同一套能力
+声明了权限路径（全部权限项集中列在**第 4 节权限总表**，本节不再重复），就可以在插件
+代码里按同路径调用对应 API。三处入口拿到的是**同一套能力
 命名空间**，签名与行为完全一致：
 
 | 入口 | 用在哪 |
@@ -160,33 +164,14 @@ default 插件，流式出口放 nodejs 插件——需要「轻量部分在沙�
 - 动作调用串行执行：同一插件内多个并发调用排队处理，不需要也不应该在插件内自建锁；
 - 失败抛错（能力不存在、参数无效、无权限等），用 `try/catch` 处理。
 
-宿主已登记的业务能力（正本清单在宿主 `bootstrap.registerPluginActions`，加能力先改那里）：
-
-| 权限路径 | 调用 | 返回 | 语义 |
-|---|---|---|---|
-| `crm.customer.list` | `app.crm.customer.list(scope?)` | `{customers: [...], mineCount, publicCount}` | 客户只读清单（宿主可见性口径） |
-| `crm.customer.get` | `app.crm.customer.get(id)` | 客户对象 | 单客户；不存在 / 无权 → 404（catch 到） |
-| `crm.customer.read` | `app.crm.customer.read(id)` | 客户对象 | `crm.customer.get` 的路径同构别名 |
-| `storage.read` | `app.storage.read(key)` | 值 | 插件私有存储读（按插件自动隔离；未落库 → 404） |
-| `storage.write` | `app.storage.write(key, value)` | `{ok: true}` | 插件私有存储写（value ≤ 64KB） |
-
 ```ts
-// 路由内：ctx.crm.customer.get 自动带上本次请求的追踪与鉴权上下文
+// 路由内：ctx.crm.customer.get 自动带上本次请求的追踪与鉴权上下文；
+// 已登记的权限路径与调用签名以第 4 节权限总表为准
 app.router.get("/customers/{id}", async (ctx) => {
   const customer = await ctx.crm.customer.get(ctx.req.param("id"));
   return ctx.json(customer);
 });
 ```
-
-### 5.1 系统能力入参约定
-
-| 能力 | 调用 | 说明 |
-|---|---|---|
-| `fs.read` / `fs.write` | `await app.fs.read(path)` / `await app.fs.write(path, data)` | 仅限插件专属隔离目录；path 是隔离目录内相对路径，宿主 `os.Root` 锁定，穿越即拒绝 |
-| `exec.ffmpeg` | `await app.exec.ffmpeg(['-i', 'in.mp4', 'out.mp4'])` | **必须传参数数组**；不支持 Shell 管道符或任意命令拼接；路径类参数由宿主锁定在插件沙箱目录内 |
-| `jsenv.create` | `const worker = await app.jsenv.create('/workers/task.js')` | 仅支持加载包内静态脚本路径（禁止动态代码字符串）；`postMessage` / `onMessage` 通信，用毕 `terminate()` 释放 |
-| `http.request` | `await app.http.request(options)` | 仅允许外部公网域名；内网 / 云元数据地址一律阻断 |
-| `websocket.connect` | `await app.websocket.connect(url)` | 同上；返回的实例（`send` / `close`）继承创建时权限，无需额外声明 |
 
 ## 6. 路由与请求分发
 
@@ -256,8 +241,7 @@ app.on("error", (err, ctx) => { ... });
 
 ### 6.5 反代路由：app.router.httpProxy
 
-需要桥接外部系统，或（nodejs 插件）把请求交给自己的常驻服务时，把某段路径整条交给一个
-HTTP 目标——反代是**路由级**出口：
+需要桥接外部系统时，把某段路径整条交给一个 HTTP 目标——反代是**路由级**出口：
 
 ```ts
 app.router.httpProxy(route: string, targetUrl: string)
@@ -282,7 +266,7 @@ app.router.httpProxy("/db", "http://127.0.0.1:5433");
 两种典型用法：
 
 ```ts
-// default 插件：桥接外部系统（服务由外部进程承载）
+// 桥接外部系统（服务由外部进程承载）
 export default definePlugin({
   name: "grafana-bridge",
   version: "1.0.0",
@@ -291,25 +275,15 @@ export default definePlugin({
   },
 });
 
-// nodejs 插件：把某段路径交给自己在 start 钩子里起的本机服务
+// 转发到本机已有服务（服务不由插件托管，由部署方保证在跑）
 export default definePlugin({
-  name: "relay",
+  name: "llm-gateway",
   version: "1.0.0",
-  runtime: "nodejs",
   setup(app) {
-    app.router.httpProxy("/stream", "http://127.0.0.1:24331");
-    let server;
-    app.on("start", () => {
-      server = createServer((req, res) => { /* SSE / 长连接 / 大文件下载 */ });
-      server.listen(24331, "127.0.0.1");
-    });
-    app.on("stop", () => server?.close());
+    app.router.httpProxy("/llm", "http://127.0.0.1:24331");
   },
 });
 ```
-
-大文件下载、长连接、SSE 都属于第二种模式：nodejs 插件用 Node 原生流式能力承接传输，
-宿主只负责把路由段转发进来（第 3 节）。
 
 ### 6.6 统一上下文 ctx
 
@@ -339,7 +313,7 @@ error 钩子拿到的是同一个对象：请求收拢在 `ctx.req` 下，响应
   `Uint8Array | ArrayBuffer`，宿主按字节直通，默认 `application/octet-stream`）、
   `ctx.file(path, init?)`（文件引用：`path` 是插件包内相对路径，宿主按插件目录读盘
   直写客户端——字节不进沙箱，因此**不受 1MB 响应体配额约束**：小文件整写，大文件
-  流式下发，是 default 插件下发包内大文件的合规出口；路径穿越 / 缺文件折叠 `500`，
+  流式下发，是插件下发包内大文件的合规出口；路径穿越 / 缺文件折叠 `500`，
   Content-Type
   缺省按扩展名推定）、`ctx.redirect(location, status?)`（默认 302）、
   `ctx.empty(status?)`（默认 204）、`ctx.send(body?)`（对象 → json、字符串 → text/html、
@@ -368,7 +342,7 @@ error 钩子拿到的是同一个对象：请求收拢在 `ctx.req` 下，响应
   `ArrayBuffer`）同样不得超过 1MB，超出折叠 `500`——这条配额保护的是过桥进宿主内存
   的帧体 / Export 字节。`ctx.file` 引用的文件字节不经过沙箱（帧里只有路径），**不受
   此限**：≤1MB 整写、>1MB 流式下发。其余响应是内存级纯值描述符（6.6 节），不支持
-  流式写入——大文件下发用 `ctx.file`（包内文件）或 `nodejs` + `httpProxy`（动态
+  流式写入——大文件下发用 `ctx.file`（包内文件）或 `httpProxy` 反代到外部服务（动态
   生成 / 包外文件）（第 3 节、6.5 节）。
 - **调用超时**（默认 3s）：超时中断执行体，返回 `504`。
 - **`X-Request-ID` 归宿主**：入站有则回显，否则宿主生成；插件写的同名头被覆盖。
@@ -393,8 +367,6 @@ public/css/app.css       →  GET /x/<name>/css/app.css
   路由也未命中才 404。
 - `public/` 是插件内的保留段——**对外 URL 里没有 `public` 这一级**。插件自己注册的路由
   不要与 `public/` 下的实际文件同名：静态优先，同名路由永远到不了。
-- 静态响应带 `ETag` 与 `Cache-Control: no-cache`——升级插件后 URL 不变，
-  客户端不会吃到旧 bundle。
 - `Content-Type` 按扩展名推定，未知用 `application/octet-stream`；静态响应原样吐出文件，
   不套 JSON；仍写 `X-Request-ID`，错误按 `{message, code?}` 形状。
 - 配额超限时插件无法加载：单文件 8MB、文件数 512、`public/` 合计 32MB。
@@ -431,7 +403,7 @@ setup 注入的 `app.router`，需要反代就用 `app.router.httpProxy`（6.5 �
 | `PluginApp` 成员 | 说明 |
 |---|---|
 | `app.router` | 路由器（9.3 节）：`use` / 方法注册 / `httpProxy` / `fallback` / `createRouter(prefix)` 派生子路由器 |
-| `app.<权限路径>(...)` | 能力命名空间（第 4、5 节）：与 permissions 声明路径同构；setup 内或无请求上下文的异步回调里使用，有 ctx 之处用 `ctx.<路径>(...)`（同一套能力） |
+| `app.<权限路径>(...)` | 能力命名空间（第 4 节权限总表）：与 permissions 声明路径同构；setup 内或无请求上下文的异步回调里使用，有 ctx 之处用 `ctx.<路径>(...)`（同一套能力）；预留命名空间（第 4 节）未登记动作，不可调用 |
 | `app.on(event, handler)` | 统一事件入口，生命周期与全局错误处理都从这里注册（下表） |
 
 `app.on` 的事件一览：
