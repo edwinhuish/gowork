@@ -8,7 +8,7 @@ Go 后端 + React 管理端的 monorepo 模板：分层清晰、零依赖即可�
 | 你改的是 | 先读 |
 |---|---|
 | 后端 | [`apps/server/AGENTS.md`](apps/server/AGENTS.md) |
-| 后端插件体系 | [`apps/server/docs/plugins.md`](apps/server/docs/plugins.md)（实现原理）+ [`apps/server/docs/plugin-dev.md`](apps/server/docs/plugin-dev.md)（插件开发指南） |
+| 后端插件体系 | [`apps/server/docs/plugins.md`](apps/server/docs/plugins.md)（实现原理）+ [`apps/server/docs/plugin-dev-guide.md`](apps/server/docs/plugin-dev-guide.md)（插件开发指南） |
 | 前端 | [`apps/web/AGENTS.md`](apps/web/AGENTS.md) |
 | 接口字段 / 错误码（跨端） | [`docs/contracts/api.md`](docs/contracts/api.md) |
 | 想看全局 | [`docs/architecture.md`](docs/architecture.md) 与 [`AGENTS.md`](AGENTS.md) |
@@ -94,7 +94,7 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   │   │   ├── infra/            database / cache / logger
 │   │   │   ├── model/            表结构
 │   │   │   ├── pkg/              errs / response / dialect / role（叶子依赖）
-│   │   │   ├── plugin/           插件宿主（manifest / registry / builder / engine / sdk / node / bridge / static / sandbox）
+│   │   │   ├── plugin/           插件宿主（manifest / registry / builder / engine / sdk / capabilities / bridge / static / sandbox）
 │   │   │   ├── repository/       数据访问（接口 + gorm 实现）
 │   │   │   ├── server/           Fuego 引擎、路由表、middleware、OpenAPI 生成
 │   │   │   └── service/          业务规则、事务、模型↔契约互转
@@ -102,9 +102,9 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   │   ├── gowork.schema.sql     演示库结构导出（mysql 容器 initdb 只读挂载）
 │   │   ├── gowork.data.sql       演示库数据导出（同上）
 │   │   ├── docs/plugins.md       插件实现原理（宿主结构、装载管线、引擎、生命周期、裁决、测试）
-│   │   ├── docs/plugin-dev.md    插件开发指南（包形态、manifest、权限、SDK API、示例）
+│   │   ├── docs/plugin-dev-guide.md    插件开发指南（包形态、manifest、权限、SDK API、示例）
 │   │   ├── plugins/              内置插件源码正本（ai/documents/mcp/whatsapp；entry= index.ts，
-│   │   │                         目录名=插件名；宿主装载期直接编译；sdk.d.ts 是生成的类型声明）
+│   │   │                         目录名=插件名；宿主装载期直接编译；sdk-caps.d.ts 是生成的能力段类型）
 │   │   ├── .air.toml             热重载配置
 │   │   ├── Dockerfile            多阶段构建
 │   │   ├── Taskfile.yml          后端任务（install/dev/build/test/lint/fmt/clean）
@@ -122,7 +122,7 @@ rm -rf apps/server/.docker-data/mysql   # 删掉 bind mount 的数据目录
 │   └── release.yml              发版流水线（tag 触发：编译、打包、发 Release、推镜像）
 ├── scripts/
 │   ├── task-entry.sh            全局入口：把全局命令派发到 apps/ 下所有子项目
-│   ├── sync-sdk.mjs             插件 SDK 类型声明生成：internal/plugin/sdk/sdk.ts → apps/server/sdk.d.ts（server 的 dev/build/lint 前置）
+│   ├── sync-sdk.mjs             插件 SDK 能力段生成：Go 能力目录 → apps/server/sdk-caps.d.ts（declare module 增强段；server 的 dev/build/lint 前置；基础类型由 tsconfig paths 直指 SDK 正本 sdk.ts）
 │   ├── release.sh               本地发版：改版本号 → 提交 → 打 tag → 推送
 │   ├── release-version.sh       解析本次发布的版本号（流水线用）
 │   ├── release-previous-tag.sh  查找上一个版本标签（流水线用）
@@ -188,7 +188,11 @@ task -d apps/server run
 
 配置结构体里的每个叶子字段都能覆盖，不必先在 yaml 里写出来；列表用逗号分隔，空值视为未设置，
 取值非法会拒绝启动。`jwt.expire` 在环境变量里还接受时长写法（`JWT_EXPIRE=24h`）。
-`app.name` 自己不能用环境变量改。模板：`configs/config.sqlite.yaml` / `config.mysql.yaml` /
+`app.name` 自己不能用环境变量改。插件宿主按同一条推导规则暴露
+`PLUGIN_MEM_LIMIT_MB` / `PLUGIN_ALLOWED_HTTP_HOSTS` 等配置；
+另有三个插件专用变量不走推导：`GOWORK_PLUGIN_MEM_LIMIT` / `GOWORK_PLUGIN_HTTP_HOSTS`
+（逗号分隔）/ `GOWORK_PLUGIN_SECRET_<KEY大写>`。模板：
+`configs/config.sqlite.yaml` / `config.mysql.yaml` /
 `config.postgres.yaml`，生产配置走环境变量注入，不入库。
 
 ## 命令
@@ -247,9 +251,11 @@ task release -- 1.2.3 --dry-run          # 发版：第一个裸词是版本号
 1. **JS 工程**（进 workspace）：建 `apps/web` 级的应用（或在 web 内拆目录），带
    `package.json`。
 2. **Go 端**：`apps/server` 不进 pnpm workspace，日常任务在 `apps/server/Taskfile.yml`。
-3. **内置插件**：在 `apps/server/plugins/` 下建子目录（`index.ts` + `plugin.json`，
-   目录名 = 插件名）即可，宿主装载期直接编译——零配置增量；SDK 类型提示需要时跑
-   server 的 dev / build / lint（会刷新 `apps/server/sdk.d.ts`）。
+3. **内置插件**：在 `apps/server/plugins/` 下建子目录（`index.ts`，
+   目录名 = 插件名，元数据写在源码 `definePlugin({...})` 里）即可，宿主装载期直接
+   编译——零配置增量；SDK 基础类型由 tsconfig paths 直指正本（无需构建），
+   能力成员提示（`ctx.crm` 之类）需要时跑
+   server 的 dev / build / lint（会刷新 `apps/server/sdk-caps.d.ts`）。
 4. **接进全局命令**：在根 `Taskfile.yml` 的 `includes` 加一行（`<名字>: ./apps/<名字>/Taskfile.yml`），
    然后那个端按需定义 `install` / `build` / `dev` / `lint` / `fmt` / `clean` / `test`
    任务名，全局命令就会派发到它。

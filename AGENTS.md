@@ -28,7 +28,7 @@
 | 你改了 | 必读 |
 |---|---|
 | `apps/server/**` | `apps/server/AGENTS.md` |
-| `apps/server/internal/plugin/**`、插件 manifest / 插件路由 | `apps/server/AGENTS.md` 的插件一节 **+** `apps/server/docs/plugins.md`（实现原理）/ `apps/server/docs/plugin-dev.md`（插件开发指南） |
+| `apps/server/internal/plugin/**`、插件 manifest / 插件路由 | `apps/server/AGENTS.md` 的插件一节 **+** `apps/server/docs/plugins.md`（实现原理）/ `apps/server/docs/plugin-dev-guide.md`（插件开发指南） |
 | `apps/web/**` | `apps/web/AGENTS.md` |
 | `apps/server/internal/dto`、`internal/pkg/errs`、`internal/pkg/response`、`apps/web/src/types`、`apps/web/src/api` | 上表对应的一份 **+** [`docs/contracts/api.md`](docs/contracts/api.md) |
 | `apps/*/Taskfile.yml`、根 `Taskfile.yml`、根 `package.json`、`pnpm-workspace.yaml`、`scripts/`、`.github/workflows/` | [`README.md`](README.md) 的命令表、参数规则与发版一节；改完四处（根 Taskfile / package.json、端 Taskfile、README、CI）对齐，并确认没引入 apps → 框架的依赖（第 4 节） |
@@ -43,7 +43,7 @@
 |---|---|---|
 | [`apps/server/AGENTS.md`](apps/server/AGENTS.md) | 后端改动落在哪一层、硬性约束、新增模块清单、存储与配置约定；**自带对外接口摘要，不依赖本表任何其它文件** | 改后端的人 |
 | [`apps/server/docs/plugins.md`](apps/server/docs/plugins.md) | 插件实现原理：宿主结构与硬性约束、装载管线（definePlugin 装载期求值）、内嵌引擎适配、生命周期、路由裁决、配置、部署、测试清单；SDK 类型声明的生成（sync-sdk） | 改插件宿主的人 |
-| [`apps/server/docs/plugin-dev.md`](apps/server/docs/plugin-dev.md) | 插件开发指南：插件包形态、manifest 字段表、`runtime` 两值与流式边界、权限串表、`ctx` 统一上下文（请求 / 响应构造器 / `ctx.call`）、路由与中间件、反代出口（`httpProxy`）、`public/` 静态路由、SDK API 与示例 | 写插件的人 |
+| [`apps/server/docs/plugin-dev-guide.md`](apps/server/docs/plugin-dev-guide.md) | 插件开发指南：插件包形态、manifest 字段表、进程内沙箱执行模型（无流式边界、内存熔断）、权限模型（声明即接口 / 路径同构）、`ctx` 统一上下文（请求 / 响应构造器 / 能力命名空间）、路由与中间件、反代出口（`httpProxy`）、`public/` 静态路由、SDK API 与示例 | 写插件的人 |
 | [`apps/web/AGENTS.md`](apps/web/AGENTS.md) | 前端目录与依赖方向、取数与错误处理、组件与命名、新增页面清单；**自带要消费的接口摘要，不依赖本表任何其它文件** | 改前端的人 |
 | [`docs/contracts/api.md`](docs/contracts/api.md) | 两端共用的接口协议：响应体、错误码、分页、鉴权头、字段与时序 | 契约变更的发起人 |
 | [`docs/architecture.md`](docs/architecture.md) | 跨端全景、目录树、一次请求从前端到后端的链路、文档地图 | 架构调整时 |
@@ -78,9 +78,10 @@
 
 `apps/` 下每个子项目都是**能独立拥有生命周期**的工程：能单独拷出仓库、单独构建、单独部署。
 依赖方向上，JS 生态只有 `apps/web`（pnpm workspace 唯一的 JS 工程）。Go 端自带的
-`apps/server/plugins/` 内置插件是纯 TS 源码目录（无 package.json），其 SDK 类型声明
-`apps/server/sdk.d.ts` 由框架脚本在构建期生成——这是唯一的框架 → apps 之外的文件级注入，且
-缺失即降级。
+`apps/server/plugins/` 内置插件是纯 TS 源码目录（无 package.json），其 SDK 类型解析由
+`apps/server/tsconfig.json` 的 paths 别名直接指向 SDK 正本 `internal/plugin/sdk/sdk.ts`
+（零生成时差）；能力命名空间的类型成员由框架脚本生成的 `apps/server/sdk-caps.d.ts`
+（declare module 增强段）补齐——这是唯一的框架 → apps 之外的文件级注入，且缺失即降级。
 
 ```
 总框架（根 Taskfile.yml、根 package.json、pnpm-workspace.yaml、scripts/、.github/workflows/、docs/、VERSION.txt、.gitignore）
@@ -90,13 +91,13 @@ apps/server（含 internal/plugin/sdk/sdk.ts 与 plugins/ 内置插件源码） 
    │  ──✗──>  apps 下的其他子项目
    │  ──✗──>  总框架的代码、模块、配置
    └── 构建期生成 ──> scripts/sync-sdk.mjs 由 server 任务前置调用，
-                      生成 apps/server/sdk.d.ts（编辑器解析用，缺失即降级）
+                      生成 apps/server/sdk-caps.d.ts（能力段增强，缺失即降级）
 ```
 
 - **允许**：框架 → apps。根 `Taskfile.yml` 的全局命令派发各端任务；
   `scripts/sync-sdk.mjs` 由 server 的 dev / build / lint 前置调用，从
-  `internal/plugin/sdk/sdk.ts` 生成插件侧类型声明 `apps/server/sdk.d.ts`（用 workspace
-  根 node_modules 的 typescript；脚本缺失或失败只 warn 跳过）；
+  Go 能力目录生成插件侧能力段 `apps/server/sdk-caps.d.ts`（纯文本拼接，
+  不依赖 typescript；脚本缺失或失败只 warn 跳过）；
   `scripts/release.sh` 写 `apps/web/package.json` 的版本号；框架的文档（本文件、`docs/`、
   `README.md`）链接到 `apps/` 内的文件。
 - **禁止**：apps → 框架，以及 apps A → apps B。跨端只能通过
@@ -118,7 +119,7 @@ apps/server（含 internal/plugin/sdk/sdk.ts 与 plugins/ 内置插件源码） 
 | 位置 | 读什么 | 缺失时的行为 | 为什么允许 |
 |---|---|---|---|
 | `apps/server/Taskfile.yml` | `../../VERSION.txt` | 退化 `dev`，构建照常 | 版本号正本是仓库根的 `VERSION.txt`；它只当缺省值，不参与编译逻辑 |
-| `apps/server/Taskfile.yml` 的 dev / build / lint | `../../scripts/sync-sdk.mjs`（生成 `apps/server/sdk.d.ts`，需 workspace 根 node_modules/typescript） | sync 脚本 warn 后跳过，Go 构建照常；只影响插件源码的编辑器类型提示 | d.ts 是生成产物（已 gitignore），宿主编译用的是 go:embed 的 sdk.ts，与 d.ts 无关 |
+| `apps/server/Taskfile.yml` 的 dev / build / lint | `../../scripts/sync-sdk.mjs`（生成 `apps/server/sdk-caps.d.ts` 能力段，需 go run ./cmd/dumpcaps） | sync 脚本 warn 后跳过，Go 构建照常；只影响插件源码里能力成员的编辑器类型提示 | 生成段是产物（已 gitignore）；基础类型由 tsconfig paths 直接指向 sdk.ts 正本，宿主编译用的是 go:embed，与生成段无关 |
 | `apps/web/Taskfile.yml` | workspace 根 `node_modules`（pnpm workspace 正常解析） | 缺依赖报错退出 | pnpm workspace 的标准行为，不算跨目录 |
 
 自检（在仓库根执行，CI 的 `docs` job 里也跑这两条，失败即红）：
@@ -153,7 +154,7 @@ grep -rn --exclude-dir=node_modules '](\.\./' apps/
 |---|---|
 | 接口路径、字段、错误码、分页、鉴权头 | `docs/contracts/api.md` 正本 → 两端实现（`dto`/`errs`/`response`、`types`/`client.ts`）→ 两端 `AGENTS.md` 里的摘要 |
 | 路由注册、中间件、分层位置、请求链路 | 端级 `AGENTS.md` 的分层与约束 + `docs/architecture.md` 的链路一节 |
-| 插件 manifest 字段、权限串、插件路由段、包内 `public/` 目录 | `apps/server/docs/plugin-dev.md`（作者正本）+ `apps/server/docs/plugins.md`（宿主实现）+ `apps/server/AGENTS.md` 的插件一节与配置表 + `docs/architecture.md` 文档地图 |
+| 插件 manifest 字段、权限路径、插件路由段、包内 `public/` 目录 | `apps/server/docs/plugin-dev-guide.md`（开发者指南）+ `apps/server/docs/plugins.md`（宿主实现）+ `apps/server/AGENTS.md` 的插件一节与配置表 + `docs/architecture.md` 文档地图 |
 | 配置项、环境变量、默认值、配置校验 | 端级 `AGENTS.md` 的配置表 + `README.md` 的存储/环境变量示例 |
 | 命令、任务名、目录结构、端口 | `README.md` 命令表与目录树 + 两份端级规范里引用命令的段落 + CI 工作流 |
 | 新增或删除一个文档 | 第 2 节的三处地图 |
