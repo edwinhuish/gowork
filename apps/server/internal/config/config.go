@@ -116,14 +116,80 @@ type Plugin struct {
 	// Dir 是插件根目录，每个启用插件一个子目录；为空时禁用插件宿主。
 	Dir string `yaml:"dir"`
 	// Enabled 是启用插件的名单（目录名，kebab-case）。空名单 = 一个都不启用。
-	// nodejs 插件缺 Node 二进制时进 degraded，不阻断启动。
+	// 单个插件装载失败进 degraded，由宿主定时重试，不阻断启动。
 	Enabled []string `yaml:"enabled"`
-	// HTTPProxyNotifyTimeout 是 httpProxy: dynamic 插件启动后通知宿主地址的时限，
-	// 超时进 degraded。0 用宿主默认（15s）。
-	HTTPProxyNotifyTimeout time.Duration `yaml:"http_proxy_notify_timeout"`
-	// HTTPProxyIdleTimeout 是 dynamic proxy 插件空闲多久后被宿主回收，下次请求再拉起。
-	// 0 用宿主默认（10m）。
-	HTTPProxyIdleTimeout time.Duration `yaml:"http_proxy_idle_timeout"`
+	// MemLimit 是每个插件执行体（内嵌引擎 runtime）的内存硬上限（MB）；
+	// 0 用宿主默认（64MB）。也可经环境变量 GOWORK_PLUGIN_MEM_LIMIT 覆盖。
+	MemLimitMB int `yaml:"mem_limit_mb"`
+	// IdleTimeout 是插件执行体空闲多久后被驱逐（Close 含 onStop）并回退
+	// 到未装载态，下次请求重新装载。nil（未配置）默认 10m；配置为 0 显式禁用。
+	IdleTimeout *time.Duration `yaml:"idle_timeout"`
+	// AllowedHTTPHosts 是 http.request 能力的宿主级出站域名白名单：裸域名清单
+	// （如 api.example.com，不带 scheme/端口），子域名按段边界放行。空 = 全部
+	// 拒绝。也可经环境变量 GOWORK_PLUGIN_HTTP_HOSTS（逗号分隔）覆盖。
+	AllowedHTTPHosts []string `yaml:"allowed_http_hosts"`
+	// Secrets 是宿主密钥表（secret.get 的取数源）：key → 值。manifest 声明了
+	// secret:<key> 的插件只能读到这张表里存在的 key，缺失按 NotFound 报错。
+	// 单个 key 也可经环境变量 GOWORK_PLUGIN_SECRET_<KEY 大写> 覆盖（map 字段
+	// 不走通用环境变量推导，按 key 逐个透出）。
+	Secrets map[string]string `yaml:"secrets"`
+}
+
+// AllowedHTTPHostList 返回 http.request 的出站域名白名单。
+// 环境变量 GOWORK_PLUGIN_HTTP_HOSTS（逗号分隔裸域名）优先于 YAML 配置。
+func (p Plugin) AllowedHTTPHostList() []string {
+	if v := os.Getenv("GOWORK_PLUGIN_HTTP_HOSTS"); v != "" {
+		return strings.Split(v, ",")
+	}
+	return p.AllowedHTTPHosts
+}
+
+// SecretValue 返回一个宿主密钥的值（ok=false = 表里没有这个 key）。
+// 环境变量 GOWORK_PLUGIN_SECRET_<KEY>（KEY 转大写、非字母数字转下划线）优先
+// 于 YAML 密钥表。
+func (p Plugin) SecretValue(key string) (string, bool) {
+	if v := os.Getenv("GOWORK_PLUGIN_SECRET_" + secretEnvKey(key)); v != "" {
+		return v, true
+	}
+	v, ok := p.Secrets[key]
+	return v, ok
+}
+
+// secretEnvKey 把密钥 key 规范成环境变量名段：大写，非字母数字转下划线。
+func secretEnvKey(key string) string {
+	up := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z':
+			return r - 'a' + 'A'
+		case (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'):
+			return r
+		default:
+			return '_'
+		}
+	}, key)
+	return up
+}
+
+// PluginIdleTimeout 返回插件空闲驱逐时限（未配置默认 10m，0=禁用）。
+func (p Plugin) PluginIdleTimeout() time.Duration {
+	if p.IdleTimeout == nil {
+		return 10 * time.Minute
+	}
+	return *p.IdleTimeout
+}
+
+// MemLimitBytes 返回执行体内存上限（字节）；0 = 未配置（宿主给默认 64MB）。
+// 环境变量 GOWORK_PLUGIN_MEM_LIMIT（MB 数值）优先于 YAML 配置。
+func (p Plugin) MemLimitBytes() int64 {
+	if v := os.Getenv("GOWORK_PLUGIN_MEM_LIMIT"); v != "" {
+		if mb, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && mb > 0 {
+			return int64(mb) << 20
+		}
+	}
+	if p.MemLimitMB > 0 {
+		return int64(p.MemLimitMB) << 20
+	}
+	return 0
 }
 
 // PluginEnabled 返回启用插件的集合。

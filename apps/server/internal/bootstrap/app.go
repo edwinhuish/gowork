@@ -9,8 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
+	"syscall"
 	"time"
 
 	"gorm.io/gorm"
@@ -25,11 +30,12 @@ import (
 	"example.com/app/internal/infra/sse"
 	"example.com/app/internal/model"
 	"example.com/app/internal/pkg/errs"
-	"example.com/app/internal/server/ctxs"
 	pluginbridge "example.com/app/internal/plugin/bridge"
+	"example.com/app/internal/plugin/capabilities"
 	pluginhost "example.com/app/internal/plugin/host"
 	"example.com/app/internal/repository"
 	"example.com/app/internal/server"
+	"example.com/app/internal/server/ctxs"
 	"example.com/app/internal/service"
 )
 
@@ -397,20 +403,22 @@ func New(cfg *config.Config, version string) (*App, error) {
 		})
 	}
 
-	// ---- 插件宿主（TODO E1）----
-	// 配置给了插件目录才启用；动作注册表在此装配（原 E2 欠账）：插件经 ctx.call
-	// 调宿主能力，权限由各插件 manifest 的 action:call:* 声明 + Caller 守门。
-	// nodejs 插件缺 Node 二进制时进 degraded，不阻断启动。
+	// ---- 插件宿主 ----
+	// 配置给了插件目录才启用；动作注册表在此装配（原 E2 欠账）：插件经能力方法
+	// （app.<ns>.<method>，内部通道 __plugin.call）调宿主能力，权限由各插件
+	// manifest 的 action:call:* 声明 + Caller 守门。
+	// 单个插件装载失败进 degraded，由宿主定时重试，不阻断启动。
 	var pluginHost *pluginhost.Host
 	var pluginActions *pluginbridge.Registry
 	if cfg.Plugin.Dir != "" {
 		pluginActions = pluginbridge.New()
-		registerPluginActions(pluginActions, customerSvc, repository.NewAppSettingRepository(db), log)
+		registerPluginActions(pluginActions, customerSvc, repository.NewAppSettingRepository(db), cfg.Plugin, log)
 		pluginHost = pluginhost.New(pluginhost.Config{
-			Dir:                    cfg.Plugin.Dir,
-			Enabled:                cfg.Plugin.PluginEnabled(),
-			HTTPProxyNotifyTimeout: cfg.Plugin.HTTPProxyNotifyTimeout,
-			HTTPProxyIdleTimeout:   cfg.Plugin.HTTPProxyIdleTimeout,
+			Dir:              cfg.Plugin.Dir,
+			Enabled:          cfg.Plugin.PluginEnabled(),
+			MemLimit:         cfg.Plugin.MemLimitBytes(),
+			IdleTimeout:      cfg.Plugin.PluginIdleTimeout(),
+			AllowedHTTPHosts: cfg.Plugin.AllowedHTTPHostList(),
 		}, pluginActions, log)
 		pluginHost.Start()
 	}
@@ -479,37 +487,24 @@ func pluginHostHandler(h *pluginhost.Host) http.Handler {
 
 // registerPluginActions 装配宿主动作注册表（bootstrap 是唯一登记处，运行期只读）。
 //
-// 动作名是稳定的对外契约：插件以 action:call:<name> 声明权限后经 ctx.call 调用，
-// payload / 结果都是 JSON。这里登记的是「插件合理需要、宿主已具备」的最小集：
-//   - crm.customer.list / .get：客户只读查询（whatsapp 绑定、documents 出口单据
-//     都要以客户为锚点，宿主 customerService 已有可见性判定，直接复用）；
-//   - kv.get / kv.set：app_settings KV 持久化（ai 引擎设置等；带 gowork.kv: 前缀
-//     命名空间，插件不能读写任意键）。
+// 能力目录（internal/plugin/capabilities）是 action → 权限 → 签名的正本，这里
+// 只负责挂实现：遍历目录的动作名 switch 出注册体，目录里每个动作都必须命中——
+// 漏挂即装配期 panic，目录与实现的覆盖关系由此结构性保证（不再靠测试对账）。
+// 插件经能力方法（app.<ns>.<method>）调用，权限串语义不变：action:call:<Perm>
+// （secret 是参数化权限例外：逐 key 声明 secret:<key>，bridge 按 payload 判权）。
 //
-// 动作体不做二次鉴权：Caller 已按插件 manifest 的 action:call 权限守门，
-// 业务级可见性由 service 按 actor 判定（actor 取宿主透传的身份）。
-func registerPluginActions(reg *pluginbridge.Registry, customerSvc service.CustomerService, settingRepo repository.AppSettingRepository, log *slog.Logger) {
-	// crm.customer.list：{scope?: "mine"|"public"|"team"} → CustomerListResponse。
-	reg.Register("crm.customer.list", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
-		var req struct {
-			Scope string `json:"scope"`
-		}
-		if len(payload) > 0 {
-			if err := json.Unmarshal(payload, &req); err != nil {
-				return nil, errs.BadRequest("payload 必须是 JSON 对象")
-			}
-		}
-		// 动作调用没有 HTTP 请求上下文，可见性按系统身份判定：插件拿到的清单
-		// 不超过团队口径（actor.TeamID 即宿主透传的 x-team-id 来源）。
-		out, err := customerSvc.List(ctx, ctxs.SystemActor(), req.Scope)
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(out)
-	})
+// 动作体不做二次鉴权：Caller 已按插件 manifest 的 action:call 权限守门（bridge
+// 经目录映射到能力级 Perm 判权），业务级可见性由 service 按 actor 判定（actor
+// 取宿主透传的身份）。
+func registerPluginActions(reg *pluginbridge.Registry, customerSvc service.CustomerService, settingRepo repository.AppSettingRepository, pcfg config.Plugin, log *slog.Logger) {
+	const kvPrefix = "gowork.kv."
+	// http.request 白名单（宿主级 plugin.allowed_http_hosts）：bridge 与动作实现
+	// 各查一道（双保险）。空清单 = 全部拒绝。
+	httpHosts := pcfg.AllowedHTTPHostList()
 
-	// crm.customer.get：{id} → 单个客户（从 team 口径清单里找，找不到 404）。
-	reg.Register("crm.customer.get", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+	// crm.customer.get 与 read 是同一实现的两个动作名（read 是 get 的别名，
+	// 目录各登记一条），共用一个闭包。
+	crmGet := func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
 		var req struct {
 			ID string `json:"id"`
 		}
@@ -526,42 +521,291 @@ func registerPluginActions(reg *pluginbridge.Registry, customerSvc service.Custo
 			}
 		}
 		return nil, errs.ErrNotFound
-	})
+	}
 
-	// kv.get / kv.set：app_settings 持久化（命名空间前缀强制 gowork.kv.，插件
-	// 不能读写任意键；原始 GoodJob 的 app_settings 表同形，键自组命名空间）。
-	const kvPrefix = "gowork.kv."
-	reg.Register("kv.get", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
-		var req struct {
-			Key string `json:"key"`
+	for _, capability := range capabilities.Catalog {
+		for _, m := range capability.Methods {
+			action := m.Action
+			switch action {
+			case "crm.customer.list":
+				// {scope?: "mine"|"public"|"team"} → CustomerListResponse。
+				reg.Register(action, func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+					var req struct {
+						Scope string `json:"scope"`
+					}
+					if len(payload) > 0 {
+						if err := json.Unmarshal(payload, &req); err != nil {
+							return nil, errs.BadRequest("payload 必须是 JSON 对象")
+						}
+					}
+					// 动作调用没有 HTTP 请求上下文，可见性按系统身份判定：插件拿到的清单
+					// 不超过团队口径（actor.TeamID 即宿主透传的 x-team-id 来源）。
+					out, err := customerSvc.List(ctx, ctxs.SystemActor(), req.Scope)
+					if err != nil {
+						return nil, err
+					}
+					return json.Marshal(out)
+				})
+
+			case "crm.customer.get":
+				reg.Register(action, crmGet)
+
+			case "crm.customer.read":
+				reg.Register(action, crmGet)
+
+			case "storage.read":
+				// app_settings 持久化（命名空间前缀强制 gowork.kv.，插件不能读写
+				// 任意键；原始 GoodJob 的 app_settings 表同形，键自组命名空间）。
+				reg.Register(action, func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+					var req struct {
+						Key string `json:"key"`
+					}
+					if err := json.Unmarshal(payload, &req); err != nil || req.Key == "" {
+						return nil, errs.BadRequest("payload 必须是 {key}")
+					}
+					val, err := settingRepo.Get(ctx, kvPrefix+req.Key)
+					if err != nil {
+						return nil, err // NotFound 原样上抛（插件 catch 后按未初始化处理）
+					}
+					return json.Marshal(map[string]string{"value": val})
+				})
+
+			case "storage.write":
+				reg.Register(action, func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+					var req struct {
+						Key   string `json:"key"`
+						Value string `json:"value"`
+					}
+					if err := json.Unmarshal(payload, &req); err != nil || req.Key == "" {
+						return nil, errs.BadRequest("payload 必须是 {key, value}")
+					}
+					if len(req.Value) > 64<<10 {
+						return nil, errs.BadRequest("value 超过 64KB 上限")
+					}
+					if err := settingRepo.Set(ctx, kvPrefix+req.Key, req.Value); err != nil {
+						return nil, err
+					}
+					return json.Marshal(map[string]bool{"ok": true})
+				})
+
+			case "secret.get":
+				// 密钥读取：bridge 已按 manifest 的 secret:<key> 声明判权（未声明的
+				// key 到不了这里）；本动作只管取数——宿主密钥表（配置 + 环境变量）
+				// 里没有这个 key 时按 NotFound 报错，与读语义一致。
+				reg.Register(action, func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+					var req struct {
+						Key string `json:"key"`
+					}
+					if err := json.Unmarshal(payload, &req); err != nil || req.Key == "" {
+						return nil, errs.BadRequest("payload 必须是 {key}")
+					}
+					val, ok := pcfg.SecretValue(req.Key)
+					if !ok {
+						return nil, errs.ErrNotFound
+					}
+					return json.Marshal(map[string]string{"value": val})
+				})
+
+			case "job.schedule":
+				// 占位：目录先固化注册资格的权限路径（job.schedule）与动作语义，
+				// 宿主侧真实调度是欠账（见插件文档骨架清单）——调用返回明确的
+				// 未实现错误，不留含糊行为。
+				reg.Register(action, func(_ context.Context, _ json.RawMessage) (json.RawMessage, error) {
+					return nil, errs.New(http.StatusNotImplemented, "job.schedule 尚未实现：宿主侧定时任务调度欠账")
+				})
+
+			case "http.request":
+				reg.Register(action, func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+					return pluginHTTPRequest(ctx, payload, httpHosts)
+				})
+
+			default:
+				panic("动作 " + action + " 在能力目录中缺少实现")
+			}
 		}
-		if err := json.Unmarshal(payload, &req); err != nil || req.Key == "" {
-			return nil, errs.BadRequest("payload 必须是 {key}")
-		}
-		val, err := settingRepo.Get(ctx, kvPrefix+req.Key)
-		if err != nil {
-			return nil, err // NotFound 原样上抛（插件 catch 后按未初始化处理）
-		}
-		return json.Marshal(map[string]string{"value": val})
-	})
-	reg.Register("kv.set", func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
-		var req struct {
-			Key   string `json:"key"`
-			Value string `json:"value"`
-		}
-		if err := json.Unmarshal(payload, &req); err != nil || req.Key == "" {
-			return nil, errs.BadRequest("payload 必须是 {key, value}")
-		}
-		if len(req.Value) > 64<<10 {
-			return nil, errs.BadRequest("value 超过 64KB 上限")
-		}
-		if err := settingRepo.Set(ctx, kvPrefix+req.Key, req.Value); err != nil {
-			return nil, err
-		}
-		return json.Marshal(map[string]bool{"ok": true})
-	})
+	}
 
 	log.Info("宿主动作注册表已装配", "actions", reg.Len())
+}
+
+// pluginHTTPMaxResponse 是 http.request 响应体上限（与 bridge 出入参 1MB 同量级）。
+const pluginHTTPMaxResponse = 1 << 20
+
+// newPluginHTTPClient 是 http.request 的出站 client 构造点：包级变量是测试 seam
+// （白名单放行用例要打 httptest 的环回目标，与私网阻断冲突，替换成无阻断
+// client；私网阻断用例用真 client）。生产路径每次调用现建 client：总超时 10s、
+// 出站直连（不走环境代理，白名单与私网阻断按真实目标判定）、拨号器带 SSRF 闸。
+var newPluginHTTPClient = defaultPluginHTTPClient
+
+// pluginHTTPRequest 是 http.request 动作实现：解析 options → scheme/白名单校验 →
+// 出站请求 → 响应收敛成 {status, headers, body}（body 截断在 1MB，超限报错）。
+// 白名单在 bridge 已判过一次，这里再查一道（双保险：动作实现不信任调用方判权）；
+// 私网段阻断由拨号器 Control 把守，重定向后的每次拨号都会重新过闸。
+func pluginHTTPRequest(ctx context.Context, payload json.RawMessage, httpHosts []string) (json.RawMessage, error) {
+	var req struct {
+		Options struct {
+			URL     string            `json:"url"`
+			Method  string            `json:"method"`
+			Headers map[string]string `json:"headers"`
+			Body    string            `json:"body"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(payload, &req); err != nil || req.Options.URL == "" {
+		return nil, errs.BadRequest("payload 必须是 {options: {url, ...}}")
+	}
+	u, err := url.Parse(req.Options.URL)
+	if err != nil || u.Hostname() == "" {
+		return nil, errs.BadRequest("url 无法解析或缺少主机名")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, errs.BadRequest("http.request 只支持 http/https")
+	}
+	if !pluginHTTPHostAllowed(u.Hostname(), httpHosts) {
+		return nil, errs.New(http.StatusForbidden, "目标域名不在 http.request 白名单内")
+	}
+
+	method := req.Options.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	var body io.Reader
+	if req.Options.Body != "" {
+		body = strings.NewReader(req.Options.Body)
+	}
+	out, err := http.NewRequestWithContext(ctx, method, req.Options.URL, body)
+	if err != nil {
+		return nil, errs.BadRequest("请求构造失败")
+	}
+	for k, v := range req.Options.Headers {
+		out.Header.Set(k, v)
+	}
+	resp, err := newPluginHTTPClient().Do(out)
+	if err != nil {
+		return nil, errs.New(http.StatusBadGateway, "出站请求失败: "+err.Error())
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, pluginHTTPMaxResponse+1))
+	if err != nil {
+		return nil, errs.New(http.StatusBadGateway, "读取响应失败: "+err.Error())
+	}
+	if len(raw) > pluginHTTPMaxResponse {
+		return nil, errs.BadRequest("响应体超过 1MB 上限")
+	}
+	hdrs := make(map[string]string, len(resp.Header))
+	for k, vs := range resp.Header {
+		hdrs[k] = strings.Join(vs, ", ")
+	}
+	return json.Marshal(map[string]any{
+		"status":  resp.StatusCode,
+		"headers": hdrs,
+		"body":    string(raw),
+	})
+}
+
+// pluginHTTPHostAllowed 判定出站域名是否在白名单内（段边界、子域放行，与
+// bridge 判权同语义）；白名单为空 = 全部拒绝。
+func pluginHTTPHostAllowed(host string, hosts []string) bool {
+	if host == "" || len(hosts) == 0 {
+		return false
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, h := range hosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "" {
+			continue
+		}
+		if host == h || strings.HasSuffix(host, "."+h) {
+			return true
+		}
+	}
+	return false
+}
+
+// RegisterPluginActionsForTest 是 registerPluginActions 的测试导出别名：
+// 注册表装配是纯内存操作（不触 DB / 网络），动作级测试直接打它。
+func RegisterPluginActionsForTest(reg *pluginbridge.Registry, customerSvc service.CustomerService,
+	settingRepo repository.AppSettingRepository, pcfg config.Plugin) {
+	registerPluginActions(reg, customerSvc, settingRepo, pcfg, slog.Default())
+}
+
+// SetPluginHTTPClientForTest / ResetPluginHTTPClientForTest 是 newPluginHTTPClient
+// 的测试替换点：白名单放行用例要打 httptest 的环回目标，与拨号器私网闸冲突，
+// 测试换成无 SSRF 阻断的 client（真 client 的阻断行为单独用例覆盖）。
+func SetPluginHTTPClientForTest(f func() *http.Client) { newPluginHTTPClient = f }
+
+func ResetPluginHTTPClientForTest() {
+	newPluginHTTPClient = defaultPluginHTTPClient
+}
+
+// defaultPluginHTTPClient 是 newPluginHTTPClient 的出厂实现（与包级变量初始化同构，
+// ResetForTest 恢复用）。
+func defaultPluginHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
+	d := &net.Dialer{Timeout: 10 * time.Second, Control: pluginHTTPControl}
+	tr.DialContext = d.DialContext
+	return &http.Client{Timeout: 10 * time.Second, Transport: tr}
+}
+
+// pluginHTTPControl 是 http.request 拨号连接校验（net.Dialer.Control）：对已解析
+// 的目标 IP 做防 SSRF 私网段阻断（含云元数据地址 169.254.169.254）。它在每次
+// 实际拨号时执行，重定向换目标也逃不过；域名白名单（按主机名判）骗不过 IP 直连。
+func pluginHTTPControl(_, addr string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("http.request: 目标地址无法解析: %w", err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return fmt.Errorf("http.request: 目标地址不是合法 IP: %s", host)
+	}
+	if isPrivateIP(ip) {
+		return fmt.Errorf("http.request: 目标 IP %s 在私网段内，已拒绝", host)
+	}
+	return nil
+}
+
+// privateCIDRs 是防 SSRF 阻断段：任务书点名的私网段与云元数据所在段，外加
+// IPv6 的本机 / ULA / 链路本地（出站只该去公网）。
+var privateCIDRs = []net.IPNet{
+	mustCIDR("10.0.0.0/8"),
+	mustCIDR("172.16.0.0/12"),
+	mustCIDR("192.168.0.0/16"),
+	mustCIDR("127.0.0.0/8"),
+	mustCIDR("0.0.0.0/8"),
+	mustCIDR("169.254.0.0/16"),
+	mustCIDR("::1/128"),
+	mustCIDR("fc00::/7"),
+	mustCIDR("fe80::/10"),
+}
+
+// mustCIDR 解析 CIDR 段；清单是静态文本，写错直接 panic（装配期暴露）。
+func mustCIDR(s string) net.IPNet {
+	_, n, err := net.ParseCIDR(s)
+	if err != nil {
+		panic("bootstrap: 私网段清单错误: " + s)
+	}
+	return *n
+}
+
+// isPrivateIP 报告 ip 是否落在私网段内。云元数据地址 169.254.169.254 在
+// 169.254.0.0/16 内，单独点名只为语义明确。
+func isPrivateIP(ip net.IP) bool {
+	if ip.Equal(net.ParseIP("169.254.169.254")) {
+		return true
+	}
+	for _, n := range privateCIDRs {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsPrivateIPForTest 是 isPrivateIP 的测试导出别名。
+func IsPrivateIPForTest(ipStr string) bool {
+	ip := net.ParseIP(ipStr)
+	return ip != nil && isPrivateIP(ip)
 }
 
 // Close 释放进程级资源，按依赖倒序关闭。调度器先停：任务体可能还在读库，

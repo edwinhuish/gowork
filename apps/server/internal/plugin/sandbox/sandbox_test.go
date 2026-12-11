@@ -77,3 +77,24 @@ func TestSecretKeys(t *testing.T) {
 		t.Fatalf("SecretKeys = %v", got)
 	}
 }
+
+func TestKnowsSecret(t *testing.T) {
+	if !sandbox.Knows("secret:twilio_auth_token") {
+		t.Fatal("secret:<key> 应是已知词汇（能力目录 secret.get 的参数化权限）")
+	}
+	if !sandbox.Knows("secrets:stripe_key") {
+		t.Fatal("旧词汇 secrets:<key> 仍是已知词汇")
+	}
+}
+
+func TestAllowsSecret(t *testing.T) {
+	perms := []string{"secret:twilio_auth_token", "secret:smtp_password"}
+	if !sandbox.AllowsSecret(perms, "twilio_auth_token") {
+		t.Fatal("精确声明的 key 应放行")
+	}
+	for _, key := range []string{"", "slack_bot_token", "twilio", "twilio_auth_token_x"} {
+		if sandbox.AllowsSecret(perms, key) {
+			t.Fatalf("key %q 不该放行（逐 key 精确匹配，无通配）", key)
+		}
+	}
+}

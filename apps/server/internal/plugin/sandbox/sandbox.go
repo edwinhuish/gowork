@@ -23,7 +23,7 @@ const (
 func Knows(perm string) bool {
 	kind, _, _ := splitPerm(perm)
 	switch kind {
-	case "net", "fs", "cache", "job", "action", "secrets":
+	case "net", "fs", "cache", "job", "action", "secrets", "secret":
 		return true
 	}
 	return false
@@ -145,4 +145,22 @@ func SecretKeys(perms []string) []string {
 		}
 	}
 	return out
+}
+
+// AllowsSecret 判定 secret:<key> 是否精确声明了目标 key（逐 key 授权，无通配：
+// secret:twilio 不覆盖 secret:twilio_auth_token）。
+//
+// 与旧词汇 secrets:<key>（复数，SecretKeys）是两套东西：单数 secret 是能力目录
+// secret.get 的参数化权限形态，声明粒度落到每个密钥。
+func AllowsSecret(perms []string, key string) bool {
+	if key == "" {
+		return false
+	}
+	for _, p := range perms {
+		kind, rest, _ := splitPerm(p)
+		if kind == "secret" && rest == key {
+			return true
+		}
+	}
+	return false
 }
