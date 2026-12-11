@@ -18,10 +18,11 @@ vars:
   # 本端要用到的容器编排在本目录：容器属于本端的开发环境，不放在仓库根。
   # 文件里没有 profile：起 postgres 还是 mysql 由 dev 任务的 --db 决定。
   COMPOSE_FILE: docker-compose.yml
-  # 插件 SDK 类型声明：由仓库根的 scripts/sync-sdk.mjs 从 internal/plugin/sdk/sdk.ts
-  # 生成到本端根目录的 sdk.d.ts（编辑器解析用，已 gitignore）。命令在仓库根跑
-  # （脚本依赖 workspace 根 node_modules 的 typescript），不依赖本目录之外的
-  # 文件才能构建——脚本缺失只 warn 跳过，编辑器提示退化为旧声明，构建照常。
+  # 插件 SDK 能力段类型：由仓库根的 scripts/sync-sdk.mjs 从 Go 能力目录生成到
+  # 本端根目录的 sdk-caps.d.ts（模块增强段，编辑器能力成员提示用，已 gitignore）。
+  # 基础类型不靠它——tsconfig.json 的 paths 别名直接指向 SDK 正本
+  # internal/plugin/sdk/sdk.ts（零生成时差）。命令在仓库根跑（脚本用 go run
+  # ./cmd/dumpcaps 读能力目录），脚本缺失只 warn 跳过，构建照常。
   SYNC_SDK: node ../../scripts/sync-sdk.mjs
   # 版本号正本是仓库根目录的 VERSION.txt，构建期注入：
   # 产物因此能在任何目录用 -version 自证。命令行 task build APP_VERSION=1.2.3 可覆盖。

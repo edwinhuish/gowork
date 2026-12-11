@@ -2,8 +2,8 @@
 //
 // 既有系统的「MCP」不是 stdio 子进程，而是集成控制面里的 native_mcp 连接器：
 // 连接器 manifest 携带 streamable HTTP 型 MCP endpoint；工具经 discover → 审核
-// → stableAlias 只读调用。本插件把控制面的**闭环形状**做出来（default runtime，
-// goja 沙箱，纯 JSON 业务，无外部网络出口）：
+// → stableAlias 只读调用。本插件把控制面的**闭环形状**做出来（进程内 default
+// 引擎沙箱，纯 JSON 业务，无外部网络出口）：
 //
 //   连接器
 //   GET    /api/integrations/catalog                连接器目录（内置 + 私有）
@@ -29,21 +29,21 @@
 //   - 发现语义：原始实现是 BullMQ 异步入队，HTTP 侧只回 discovering 态连接；本插件
 //     无队列设施，改为**进程内同步发现**：内置 fake-mcp 目录工具直接落快照
 //     （pending_review），连接建完即 pending_review 态；私有连接器携带真实 MCP
-//     endpoint 的发现需要出站 HTTP（goja 沙箱无网络出口），仍 501；
+//     endpoint 的发现需要出站 HTTP（进程内引擎沙箱无网络出口），仍 501；
 //   - 审核：approve 必填 stableAlias（^[a-z][a-z0-9._:-]{2,119}$）、riskLevel 0-5、
 //     permissionCode；R≥4 强制 approvalPolicy=always（写入 review）；reject 清
 //     stableAlias；pending 清零且有 active 时连接 pending_review → active（对拍）；
 //   - 权限：读 integration.read、管理 integration.manage（X-Iam-Permissions，
 //     宿主身份透传下发）；未登录（无头）按无权限处理。
 //
-// 存储：进程内 Map 即写即读 + 整库 JSON 经 kv.set（键 mcp_control_plane）写穿落
-// 宿主 app_settings，启动期 kv.get 回填（同 whatsapp 写穿模式；64KB 上限，尽力落库）。
+// 存储：进程内 Map 即写即读 + 整库 JSON 经 storage.write（键 mcp_control_plane）写穿落
+// 宿主 app_settings，启动期 storage.read 回填（同 whatsapp 写穿模式；64KB 上限，尽力落库）。
 //
 // 仍欠账：真实 MCP 协议客户端（tools/list、tools/call、SSE）、OAuth 型连接器授权
 // 闭环、调用记录/审批流（R≥4 always 的执行审批）、用量与 webhook 事件。
 
 import { definePlugin } from '@edwinhuish/gowork-plugin-sdk';
-import type { Context, Response, Middleware, PluginApp } from '@edwinhuish/gowork-plugin-sdk';
+import type { Context, Response, Middleware, PluginApp, LifecycleContext } from '@edwinhuish/gowork-plugin-sdk';
 
 // ---------------------------------------------------------------------------
 // 数据形状（对拍 integration-types.ts 的子集；id 前缀沿用原始口径）
@@ -101,7 +101,7 @@ interface ToolSnapshot {
 }
 
 // ---------------------------------------------------------------------------
-// 存储：进程内 Map + kv 写穿（宿主动作见 plugin-dev.md 第 5 节动作表）
+// 存储：进程内 Map + storage 写穿（能力命名空间见 plugin-dev-guide.md「能力命名空间」节）
 // ---------------------------------------------------------------------------
 const KV_KEY = 'mcp_control_plane';
 
@@ -117,7 +117,7 @@ const store: Store = { connectors: [], connections: [], tools: [], seq: 0 };
 let kvAvailable = false;
 type StoreLogger = { warn(msg: string, ...meta: unknown[]): void };
 let storeLogger: StoreLogger | null = null;
-// setup 里回填的插件应用引用（persistStore 经它调 kv.set）。
+// setup 里回填的插件应用引用（persistStore 经它调 storage.write）。
 let appRef: PluginApp;
 
 function serializeStore(): string {
@@ -128,15 +128,15 @@ function serializeStore(): string {
 function persistStore(): void {
   if (!kvAvailable) return;
   const payload = serializeStore();
-  appRef.call('kv.set', { key: KV_KEY, value: payload }).catch((err: unknown) => {
+  appRef.storage.write(KV_KEY, payload).catch((err: unknown) => {
     if (storeLogger) storeLogger.warn('mcp 控制面落库失败（进程内缓存仍生效）', String(err));
   });
 }
 
-/** 启动期回填：kv 有落库值则重建缓存。 */
-async function hydrateStore(lctx: { call<T = Record<string, unknown>>(action: string, payload?: Record<string, unknown>): Promise<T> }): Promise<void> {
+/** 启动期回填：宿主存储有落库值则重建缓存。 */
+async function hydrateStore(lctx: LifecycleContext): Promise<void> {
   try {
-    const { value } = await lctx.call<{ value: string }>('kv.get', { key: KV_KEY });
+    const { value } = await lctx.storage.read(KV_KEY);
     const stored = JSON.parse(value) as Partial<Store>;
     store.connectors = stored.connectors || [];
     store.connections = stored.connections || [];
@@ -144,9 +144,9 @@ async function hydrateStore(lctx: { call<T = Record<string, unknown>>(action: st
     store.seq = stored.seq || 0;
     kvAvailable = true;
   } catch (err) {
-    // 404（首次部署无落库值）也算 kv 可用——后续 kv.set 照常写穿。
+    // 404（首次部署无落库值）也算存储可用——后续 storage.write 照常写穿。
     if (err instanceof Error && /\b404\b|NOT_FOUND/i.test(err.message)) kvAvailable = true;
-    else if (storeLogger) storeLogger.warn('mcp 控制面回填失败（kv 可能不可用）', String(err));
+    else if (storeLogger) storeLogger.warn('mcp 控制面回填失败（storage 可能不可用）', String(err));
   }
 }
 
@@ -584,7 +584,8 @@ function registerRoutes(app: PluginApp): void {
     if (tool.status !== 'pending_review') {
       return ctx.status(409).json({ message: '工具不在待审核状态', code: 'INTEGRATION_TOOL_STATE' });
     }
-    const note = String((ctx.req.json() || {} as Record<string, unknown>).note || '');
+    const body = (ctx.req.json() || {}) as Record<string, unknown>;
+    const note = String(body.note || '');
     if (note.length > 500) return ctx.status(400).json(badRequest('note 不能超过 500 字'));
     tool.status = 'rejected';
     tool.stableAlias = '';
@@ -699,16 +700,17 @@ function registerRoutes(app: PluginApp): void {
 export default definePlugin({
   name: 'mcp',
   version: '0.2.0',
-  permissions: ['action:call:kv'],
+  // bridge 守门：控制面持久化走宿主 storage 能力（app_settings）。
+  permissions: ['action:call:storage'],
 
   setup(app) {
     appRef = app;
-    storeLogger = app.logger as unknown as StoreLogger;
-    app.on('start', (lctx) => {
+    storeLogger = console as unknown as StoreLogger;
+    app.on('start', (lctx: LifecycleContext) => {
       void hydrateStore(lctx).then(() => {
         ensureBuiltin();
         persistStore();
-        app.logger.info('[mcp] control plane started (kv persisted: ' + kvAvailable + ')');
+        console.info('[mcp] control plane started (storage persisted: ' + kvAvailable + ')');
       });
     });
     app.on('stop', () => {

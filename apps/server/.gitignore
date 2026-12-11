@@ -12,6 +12,6 @@ configs/.env
 # 插件装载期预构建产物（runtime/plugins）
 runtime/
 
-# 插件 SDK 类型声明（scripts/sync-sdk.mjs 从 internal/plugin/sdk/sdk.ts 生成，
-# apps/server/tsconfig.json 的别名目标；缺失只影响编辑器提示）
-sdk.d.ts
+# 插件 SDK 能力段类型（scripts/sync-sdk.mjs 从 Go 能力目录生成，模块增强段；
+# tsconfig paths 的别名目标直接是 SDK 正本 sdk.ts；缺失只影响能力成员提示）
+sdk-caps.d.ts

@@ -1,6 +1,9 @@
 // 仅服务编辑器：plugins/ 是纯源码目录（无 package.json），SDK 不是 npm 依赖，
-// 裸导入由这里的 paths 别名解析到生成的 sdk.d.ts（scripts/sync-sdk.mjs 产物，
-// 已 gitignore；宿主构建用 go:embed 的 internal/plugin/sdk/sdk.ts，与此无关）。
+// 裸导入由这里的 paths 别名直接解析到 SDK 正本 internal/plugin/sdk/sdk.ts
+//（零生成时差；基础类型不依赖任何生成物）。能力命名空间的类型成员
+//（storage/crm/secret/job/http 挂 PluginApp / Context / LifecycleContext）由
+// scripts/sync-sdk.mjs 生成的 sdk-caps.d.ts 模块增强段提供（已 gitignore；
+// 缺失只影响能力成员提示，不影响基础类型）。
 {
   "compilerOptions": {
     "noEmit": true,
@@ -11,10 +14,10 @@
     "paths": {
       "@edwinhuish/gowork-plugin-sdk": ["./internal/plugin/sdk/sdk.ts"]
     },
-    // nodejs 形态插件（documents）引用 Buffer/process/module：运行环境天然有
-    //（Go 版 esbuild 剥类型不校验）；编辑器解析走 workspace 根的 @types/node。
+    // documents 插件引用 Buffer/process/module：编辑器解析走 workspace 根的
+    // @types/node（Go 版 esbuild 剥类型不校验）。
     // "typeRoots": ["../web/node_modules/@types"]
   },
-  "include": ["plugins/*/index.ts"],
+  "include": ["plugins/*/index.ts", "sdk-caps.d.ts"],
   "types": ["node"]
 }
