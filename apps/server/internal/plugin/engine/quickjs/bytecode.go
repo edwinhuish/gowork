@@ -87,11 +87,6 @@ func storeBytecode(dir, key string, code []byte) bool {
 	return os.Rename(tmp, filepath.Join(dir, key+".jsc")) == nil
 }
 
-// removeCachedBytecode 删除确定损坏的缓存项（下次装载重写）。
-func removeCachedBytecode(dir, key string) {
-	_ = os.Remove(filepath.Join(dir, key+".jsc"))
-}
-
 // compileCached 是 Compile 的缓存编排：命中 → 字节码程序；未命中或缓存损坏 →
 // 源码编译落盘；字节码编译失败（含语法错误）→ 退回纯源码程序，把错误延迟到
 // RunVM 报——与缓存开启前的「初始化执行失败」语义完全一致。

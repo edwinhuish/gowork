@@ -232,7 +232,6 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// 求值正本）；都没有 → legacy_compatibility（按 users.role 展开）。表缺失 / 查询报错
 	// 逐级降级，最终 fallback legacy，不报错。iamMgmtSvc 在下方构造，此处先用占位再补。
 	iamRepo := repository.NewIamRepository(db)
-	iamSvc := service.NewIamService(nil)
 
 	// 客户列表与写端点：客户仓储 + 账号仓储拼出可见性与派生字段（ownerName / operatorName 要查 users），
 	// 写端点用 txs 包事务。
@@ -376,8 +375,9 @@ func New(cfg *config.Config, version string) (*App, error) {
 	platformSvc := service.NewPlatformService(platformRepo, txs, authSvc)
 	platformHandler := handler.NewPlatformHandler(platformSvc)
 
-	// IAM 快照服务补上求值正本依赖（iam 分支的 permissions 聚合用 ResolvePermissionScopes）。
-	iamSvc = service.NewIamService(service.NewIamSnapshotLoader(iamRepo, iamMgmtSvc))
+	// IAM 快照服务（iam 分支的 permissions 聚合用 iamMgmtSvc.ResolvePermissionScopes，
+	// 求值正本在 iamMgmtSvc——构造顺序上 iamMgmtSvc 在下方，故这里直接带 loader 一次成型）。
+	iamSvc := service.NewIamService(service.NewIamSnapshotLoader(iamRepo, iamMgmtSvc))
 
 	// 审批域（TODO C4）：流程/实例/任务读写，与 IAM 共用 txs。
 	approvalRepo := repository.NewApprovalRepository(db)
@@ -389,7 +389,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// 四个域的读写实现，调度任务体复用提醒写服务的匹配/去重/建待办逻辑。
 	// Node 侧对应 server-core.ts 的 startReminderRuleScheduler（默认 30s）。
 	sched := scheduler.New(log)
-	sched.Register(service.ReminderRuleTask(reminderSvc.(service.ReminderWriteService), 30*time.Second))
+	sched.Register(service.ReminderRuleTask(reminderSvc, 30*time.Second))
 	// 文件中心：过期上传会话与分片的定时清理（TODO D3）。
 	pruneName, pruneInterval, pruneRun := service.NewUploadSessionPruneTask(fileSvc)
 	sched.Register(scheduler.Task{Name: pruneName, Interval: pruneInterval, Run: pruneRun})

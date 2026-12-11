@@ -24,7 +24,6 @@ import (
 // stubSettingRepo 是 app_settings 的内存桩（键值原样存，不含 gowork.kv. 前缀逻辑——
 // 前缀在动作实现里拼）。
 type stubSettingRepo struct {
-	mu    chan struct{} // 占位同步：单测串行调用，无需真锁
 	store map[string]string
 }
 

@@ -34,9 +34,6 @@ func (Engine) Name() string { return "quickjs" }
 // exceptionError 把 lib 层异常文案包成可判定的 error（loose 判定比对用）。
 func exceptionError(msg string) error { return errors.New(msg) }
 
-// qjsProgram 被替换为 engineProgram（见 bytecode.go）；下面是兼容别名。
-type qjsProgram = engineProgram
-
 type qjsVM struct {
 	vm   *qjs.VM
 	prog *engineProgram

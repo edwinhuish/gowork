@@ -165,21 +165,6 @@ func typedArrayBytes(tls *libc.TLS, ctx uintptr, v lib.TJSValue) ([]byte, bool) 
 	return out, true
 }
 
-// promiseCapability 在 lib 层新建 Promise 及其 resolve/reject 函数对
-// （quickjs 约定：resolving_funcs 是 2 个 TJSValue 的栈空间，第 0 个 resolve、
-// 第 1 个 reject）。wrapper 没有暴露 NewPromiseCapability；当前 ctx.call 桥接
-// 走 JS 侧 Promise 构造（ctx.go），本函数保留给将来需要 lib 层 capability 的
-// 桥接（如 async 桥函数直接返回 Promise）。
-func promiseCapability(tls *libc.TLS, ctx uintptr) (promise lib.TJSValue, resolve, reject lib.TJSValue) {
-	mem := make([]lib.TJSValue, 2)
-	bp := uintptr(unsafe.Pointer(&mem[0]))
-	promise = lib.XJS_NewPromiseCapability(tls, ctx, bp)
-	resolve, reject = mem[0], mem[1]
-	return promise, resolve, reject
-}
-
-const sizeofJsValue = unsafe.Sizeof(lib.TJSValue{})
-
 // ptrOf 把 libquickjs 返回的 C 指针（uintptr 语义）转回 unsafe.Pointer。
 // 这些地址指向 quickjs 分配器的内部存储，不是 Go 堆指针；vet 的 unsafeptr
 // 检查无法区分「C 世界地址」与「Go uintptr 保存的堆指针」，经 reflect.Indirect
@@ -210,21 +195,4 @@ func freeValue(tls *libc.TLS, ctx uintptr, v lib.TJSValue) {
 	if int32(v.Ftag) < 0 {
 		lib.XFreeValue(tls, ctx, v)
 	}
-}
-
-// callResolve 调用 promise capability 的 resolve / reject 函数（this 传
-// undefined）。返回是否抛异常。
-func callResolve(tls *libc.TLS, ctx uintptr, fn lib.TJSValue, arg lib.TJSValue) bool {
-	r := lib.XJS_Call(tls, ctx, fn, lib.TJSValue{Ftag: lib.EJS_TAG_UNDEFINED}, 1,
-		uintptr(unsafe.Pointer(&arg)))
-	freeValue(tls, ctx, r)
-	return r.Ftag == lib.EJS_TAG_EXCEPTION
-}
-
-// dupValue 引用计数 +1。
-func dupValue(tls *libc.TLS, ctx uintptr, v lib.TJSValue) lib.TJSValue {
-	if int32(v.Ftag) < 0 {
-		lib.XDupValue(tls, ctx, v)
-	}
-	return v
 }
