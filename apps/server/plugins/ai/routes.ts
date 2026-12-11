@@ -19,7 +19,6 @@ import { sanitize } from './sanitize';
 
 // fail/notImplemented 只构造错误载荷（不持有 ctx——ctx 是 per-request 上下文）；
 // 发出动作留在 handler：ctx.json(载荷, { status })。
-let app: PluginApp; // 模块级 app 引用：设置落库的 storage 动作需要 app.storage
 
 function fail(status: number, message: string, code?: string): Record<string, unknown> {
   const payload: Record<string, unknown> = { message };
@@ -67,13 +66,13 @@ function settingsPayload(ctx: Context): Record<string, unknown> {
   };
 }
 
-async function getSettings(ctx: Context): Promise<Response> {
+async function getSettings(ctx: Context, app: PluginApp): Promise<Response> {
   // 先回缓存；宿主存储有落库值则回填缓存后重新下发（storage 不可用时静默回缓存）。
   await refreshFromStore(app, teamIdOf(ctx));
   return ctx.json(settingsPayload(ctx));
 }
 
-async function putSettings(ctx: Context): Promise<Response> {
+async function putSettings(ctx: Context, app: PluginApp): Promise<Response> {
   const body = ctx.req.json();
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return ctx.status(400).json(fail(400, '请求体必须是对象', 'BAD_REQUEST'));
@@ -96,8 +95,7 @@ function withCors(ctx: Context, res: Response): Response {
 }
 
 /** 把 ai 插件的全部路由、中间件与兜底注册到根路由器上（ctx 模型）。 */
-export function registerRoutes(pluginApp: PluginApp): void {
-  app = pluginApp; // 存模块级引用：设置落库（storage 动作）用 app.storage 形状
+export function registerRoutes(app: PluginApp): void {
   const router = app.router;
 
   // OPTIONS 预检短路：与原形态一致，204 + CORS 头（中间件前置截住，不落路由/兜底）。
@@ -121,8 +119,8 @@ export function registerRoutes(pluginApp: PluginApp): void {
   router.use(corsMiddleware);
 
   router.get('/api/ai/health', (ctx) => ctx.json({ status: 'ok', version: PLUGIN_VERSION }));
-  router.get('/api/ai-engine/settings', (ctx) => getSettings(ctx));
-  router.put('/api/ai-engine/settings', (ctx) => putSettings(ctx));
+  router.get('/api/ai-engine/settings', (ctx) => getSettings(ctx, app));
+  router.put('/api/ai-engine/settings', (ctx) => putSettings(ctx, app));
   // 引擎作业轮询：作业状态机未接入（无 Runner），统一 404（与既有系统「作业不存在」同形状）。
   router.get('/api/ai-engine/jobs/{id}', (ctx) => ctx.status(404).json(fail(404, '引擎作业不存在或无权访问')));
   // 骨架未覆盖的业务端点（引擎作业、背调、日报、历史）一律 501。

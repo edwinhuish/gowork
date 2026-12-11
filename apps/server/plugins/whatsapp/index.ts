@@ -87,9 +87,6 @@ const STORE_KEY = 'whatsapp_store';
 const MAX_PERSISTED_MESSAGES = 200;
 let storageAvailable = false; // start 钩子回填成功才置 true（能力通道可能未起）
 
-type StoreLogger = { warn(msg: string, ...meta: unknown[]): void };
-let storeLogger: StoreLogger | null = null;
-
 function serializeStore(): string {
   // 绑定全量；消息只留最近 200 条（Map 按插入序，最旧在前面）。
   const msgIds = [...messages.keys()].slice(-MAX_PERSISTED_MESSAGES);
@@ -101,11 +98,11 @@ function serializeStore(): string {
 }
 
 /** 写穿：缓存已改，异步落库（尽力而为）。 */
-function persistStore(): void {
+function persistStore(app: PluginApp): void {
   if (!storageAvailable) return;
   const payload = serializeStore();
-  appRef.storage.write(STORE_KEY, payload).catch((err: unknown) => {
-    if (storeLogger) storeLogger.warn('whatsapp 存储落库失败（进程内缓存仍生效）', String(err));
+  app.storage.write(STORE_KEY, payload).catch((err: unknown) => {
+    console.warn('whatsapp 存储落库失败（进程内缓存仍生效）', String(err));
   });
 }
 
@@ -123,7 +120,7 @@ async function hydrateStore(lctx: LifecycleContext): Promise<void> {
     // 404（首次部署无落库值）也算存储可用——后续 storage.write 应照常写穿；
     // 其它错误（桥未注入 / 宿主不可达）才保持 storageAvailable=false。
     if (err instanceof Error && /\b404\b|NOT_FOUND/i.test(err.message)) storageAvailable = true;
-    else if (storeLogger) storeLogger.warn('whatsapp 存储回填失败（storage 可能不可用）', String(err));
+    else console.warn('whatsapp 存储回填失败（storage 可能不可用）', String(err));
   }
 }
 
@@ -302,7 +299,7 @@ function registerRoutes(app: PluginApp): void {
       };
       bindings.set(customerId, binding);
     }
-    persistStore();
+    persistStore(app);
     return ctx.json({ binding: publicBinding(binding) });
   });
 
@@ -343,7 +340,7 @@ function registerRoutes(app: PluginApp): void {
     };
     messages.set(message.id, message);
     if (binding) binding.lastMessageAt = now;
-    persistStore();
+    persistStore(app);
     return ctx.json({ message, delivery: { mode: deliveryMode, delivered } });
   });
 
@@ -354,7 +351,7 @@ function registerRoutes(app: PluginApp): void {
     const binding = bindings.get(customerId);
     if (binding && binding.unreadCount) {
       binding.unreadCount = 0;
-      persistStore();
+      persistStore(app);
     }
     return ctx.json({ ok: true });
   });
@@ -376,7 +373,7 @@ function registerRoutes(app: PluginApp): void {
     const customer = await findCustomer(ctx, message.customerId);
     if (!customer) return ctx.status(403).json({ message: '无权访问该消息' });
     messages.delete(id);
-    persistStore();
+    persistStore(app);
     return ctx.json({ ok: true, id });
   });
 
@@ -394,9 +391,6 @@ function registerRoutes(app: PluginApp): void {
   r.fallback((ctx) => ctx.status(404).json(fail404()));
 }
 
-// 模块级 app 引用（写穿落库用 app.storage；能力挂载由 SDK 在 init 时完成）。
-let appRef: PluginApp;
-
 export default definePlugin({
   name: 'whatsapp',
   version: '0.1.0',
@@ -405,10 +399,8 @@ export default definePlugin({
   permissions: ['action:call:crm.customer', 'action:call:storage'],
 
   setup(app) {
-    appRef = app;
     app.on('start', (lctx: LifecycleContext) => {
       console.info('[whatsapp] plugin started (in-process engine, ctx model)');
-      storeLogger = console;
       void hydrateStore(lctx).catch(() => undefined);
     });
     app.on('stop', () => {

@@ -115,21 +115,17 @@ interface Store {
 const store: Store = { connectors: [], connections: [], tools: [], seq: 0 };
 
 let kvAvailable = false;
-type StoreLogger = { warn(msg: string, ...meta: unknown[]): void };
-let storeLogger: StoreLogger | null = null;
-// setup 里回填的插件应用引用（persistStore 经它调 storage.write）。
-let appRef: PluginApp;
 
 function serializeStore(): string {
   return JSON.stringify(store);
 }
 
 /** 写穿：缓存已改，异步落库（尽力而为）。 */
-function persistStore(): void {
+function persistStore(app: PluginApp): void {
   if (!kvAvailable) return;
   const payload = serializeStore();
-  appRef.storage.write(KV_KEY, payload).catch((err: unknown) => {
-    if (storeLogger) storeLogger.warn('mcp 控制面落库失败（进程内缓存仍生效）', String(err));
+  app.storage.write(KV_KEY, payload).catch((err: unknown) => {
+    console.warn('mcp 控制面落库失败（进程内缓存仍生效）', String(err));
   });
 }
 
@@ -146,7 +142,7 @@ async function hydrateStore(lctx: LifecycleContext): Promise<void> {
   } catch (err) {
     // 404（首次部署无落库值）也算存储可用——后续 storage.write 照常写穿。
     if (err instanceof Error && /\b404\b|NOT_FOUND/i.test(err.message)) kvAvailable = true;
-    else if (storeLogger) storeLogger.warn('mcp 控制面回填失败（storage 可能不可用）', String(err));
+    else console.warn('mcp 控制面回填失败（storage 可能不可用）', String(err));
   }
 }
 
@@ -395,7 +391,7 @@ function registerRoutes(app: PluginApp): void {
       createdAt: now()
     };
     store.connectors.push(connector);
-    persistStore();
+    persistStore(app);
     return ctx.status(202).json({ requestId: `req_${Date.now()}`, connector: { id: connector.id, code, status: connector.status } });
   });
 
@@ -421,7 +417,7 @@ function registerRoutes(app: PluginApp): void {
     }
     connector.status = decision === 'approved' ? 'active' : 'disabled';
     connector.reviewNote = String(body.note || '').slice(0, 500);
-    persistStore();
+    persistStore(app);
     return ctx.status(202).json({ requestId: `req_${Date.now()}`, connector: { id: connector.id, status: connector.status } });
   });
 
@@ -474,13 +470,13 @@ function registerRoutes(app: PluginApp): void {
     if (connector.endpoint) {
       // 真实 MCP endpoint 的发现需要出站 HTTP（沙箱无网络出口）：连接落库为
       // discovering，工具发现留给宿主侧的队列设施（欠账见文件头）。
-      persistStore();
+      persistStore(app);
       return ctx.status(501).json(notImplemented());
     }
     // 内置目录：进程内同步发现（原始实现为 BullMQ 异步入队 + discovering 态，
     // 这里做完即 pending_review，HTTP 形状仍 202）。
     discoverBuiltin(conn);
-    persistStore();
+    persistStore(app);
     return ctx.status(202).json({ requestId: `req_${Date.now()}`, connection: conn });
   });
 
@@ -501,7 +497,7 @@ function registerRoutes(app: PluginApp): void {
     const before = store.tools.filter((t) => t.connectionId === conn.id);
     for (const t of before) t.status = t.status === 'active' ? 'quarantined' : 'retired';
     discoverBuiltin(conn);
-    persistStore();
+    persistStore(app);
     return ctx.status(202).json({ requestId: `req_${Date.now()}`, connection: conn });
   });
 
@@ -519,7 +515,7 @@ function registerRoutes(app: PluginApp): void {
     for (const t of store.tools) {
       if (t.connectionId === conn.id) t.status = 'retired';
     }
-    persistStore();
+    persistStore(app);
     return ctx.status(202).json({ requestId: `req_${Date.now()}`, connection: conn });
   });
 
@@ -572,7 +568,7 @@ function registerRoutes(app: PluginApp): void {
     tool.reviewedAt = now();
     tool.reviewNote = String(body.note || '').slice(0, 500);
     settleConnection(conn);
-    persistStore();
+    persistStore(app);
     return ctx.status(202).json({ requestId: `req_${Date.now()}`, tool: publicTool(tool) });
   });
 
@@ -592,7 +588,7 @@ function registerRoutes(app: PluginApp): void {
     tool.reviewedAt = now();
     tool.reviewNote = note;
     settleConnection(conn);
-    persistStore();
+    persistStore(app);
     return ctx.status(202).json({ requestId: `req_${Date.now()}`, tool: publicTool(tool) });
   });
 
@@ -704,12 +700,10 @@ export default definePlugin({
   permissions: ['action:call:storage'],
 
   setup(app) {
-    appRef = app;
-    storeLogger = console as unknown as StoreLogger;
     app.on('start', (lctx: LifecycleContext) => {
       void hydrateStore(lctx).then(() => {
         ensureBuiltin();
-        persistStore();
+        persistStore(app);
         console.info('[mcp] control plane started (storage persisted: ' + kvAvailable + ')');
       });
     });
