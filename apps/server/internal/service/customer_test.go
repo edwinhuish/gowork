@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -49,6 +51,26 @@ func (f *fakeCustomerRepo) Create(_ context.Context, c *model.Customer) error {
 
 func (f *fakeCustomerRepo) CreateActivity(_ context.Context, a *model.CustomerActivity) error {
 	f.activities = append(f.activities, *a)
+	return nil
+}
+
+func (f *fakeCustomerRepo) ActivityByID(_ context.Context, id string) (*model.CustomerActivity, error) {
+	for i := range f.activities {
+		if f.activities[i].ID == id {
+			cp := f.activities[i]
+			return &cp, nil
+		}
+	}
+	return nil, errors.New("not found")
+}
+
+func (f *fakeCustomerRepo) UpdateActivity(_ context.Context, a *model.CustomerActivity) error {
+	for i := range f.activities {
+		if f.activities[i].ID == a.ID {
+			f.activities[i] = *a
+			break
+		}
+	}
 	return nil
 }
 
@@ -349,5 +371,50 @@ func TestListNoTeam(t *testing.T) {
 	}
 	if len(repo.listedTeams) != 0 {
 		t.Errorf("无团队不该查库")
+	}
+}
+
+// TestUpdateActivityRewriteContent：插件同日重跑的改写语义——只改 content，
+// type / operator 不动，EditedBy 记操作人；内容先 trim。
+func TestUpdateActivityRewriteContent(t *testing.T) {
+	svc, repo, _ := newListFixture()
+
+	out, err := svc.UpdateActivity(context.Background(), listActor("team-a"), "c-mine", "a1",
+		dto.CustomerActivityUpdateRequest{Content: "  改写后的跟进  "})
+	if err != nil {
+		t.Fatalf("UpdateActivity: %v", err)
+	}
+	if out.Activity.Content != "改写后的跟进" {
+		t.Errorf("content 应 trim 后写入: %q", out.Activity.Content)
+	}
+	if out.Activity.ID != "a1" || out.Activity.Type != "call" || out.Activity.OperatorID != "u-sales" {
+		t.Errorf("type/operator 不应随改写漂移: %+v", out.Activity)
+	}
+	saved := repo.activities[0]
+	if saved.Content != "改写后的跟进" || saved.EditedBy != "u-sales" || saved.UpdatedAt == nil {
+		t.Errorf("落库形状不对: %+v", saved)
+	}
+	if out.Customer.ID != "c-mine" {
+		t.Errorf("响应应带客户视图: %+v", out.Customer)
+	}
+}
+
+// TestUpdateActivityGuards：改写守卫——不存在的记录、不属于该客户的记录、
+// 空白内容，一律拒绝。
+func TestUpdateActivityGuards(t *testing.T) {
+	svc, _, _ := newListFixture()
+	actor := listActor("team-a")
+
+	if _, err := svc.UpdateActivity(context.Background(), actor, "c-mine", "a-missing",
+		dto.CustomerActivityUpdateRequest{Content: "x"}); httpStatus(err) != http.StatusNotFound {
+		t.Errorf("不存在的记录应 404，实际 %v", err)
+	}
+	if _, err := svc.UpdateActivity(context.Background(), actor, "c-other", "a1",
+		dto.CustomerActivityUpdateRequest{Content: "x"}); httpStatus(err) != http.StatusNotFound {
+		t.Errorf("activityId 不属于该客户应 404，实际 %v", err)
+	}
+	if _, err := svc.UpdateActivity(context.Background(), actor, "c-mine", "a1",
+		dto.CustomerActivityUpdateRequest{Content: "   "}); httpStatus(err) != http.StatusBadRequest {
+		t.Errorf("空白内容应 400，实际 %v", err)
 	}
 }

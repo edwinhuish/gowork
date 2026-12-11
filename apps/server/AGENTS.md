@@ -917,7 +917,9 @@ SDK API、示例）在 [`docs/plugin-dev-guide.md`](plugin-dev-guide.md)；
 **参数化的 `secret:<key>`**——按 key 逐条声明，宽声明不授权任何 key）、`http`
 （`http.request`，宿主级出站域名白名单 `plugin.allowed_http_hosts` 管控，空 =
 全部拒绝）、`job`（`job.schedule`，动作为占位 501，调度器未落地）、`crm.customer`
-（`crm.customer.list` / `.get` / `.read`）。**预留保留字**（未登记动作，声明了也
+（`crm.customer.list` / `.get` / `.read` / `.activity.create` / `.activity.update`）、
+`crm.lead`（`crm.lead.create`，以请求身份创建线索，来源事件幂等回放，无公司查重）。
+**预留保留字**（未登记动作，声明了也
 调不通）：`fs`、`exec`、`jsenv`、`websocket`。业务能力与内核能力的
 「权限路径 ↔ 参数序 ↔ 权限要求」登记在宿主能力目录（单一事实来源
 `internal/plugin/capabilities`）：SDK 装载期按
@@ -986,9 +988,14 @@ whatsapp 业务服务。已实现：health、binding-modes（manual 恒可用）
 Map，并**写穿落库**：每次写操作后整表 JSON 经
 `ctx.storage.write`（键 `whatsapp_store`）落宿主 app_settings，启动期 `storage.read`
 回填——重启不丢；消息只持久化最近 200 条（storage 单值 64KB 上限，尽力落库，失败仅记日志）。
+followup-sync / preview / transcript 三个端点已实现（对拍 Node
+whatsapp-followup-sync.ts 第一段：号码索引匹配 → 命中客户写跟进记录（同日重跑改写）、
+歧义跳过报警、未命中以请求身份创建线索（`crm.lead.create`，来源幂等）；transcript 由
+插件直供——同步台账（activityId → 会话元数据，落库复用 `whatsapp_store`）按 runDate
+取消息回放；AI 后台补全与站内信按批次定案不搬）。
 欠账：AI 翻译通道、web-scan
-通道（whatsapp-web.js / puppeteer）、twilio SDK 与 webhook 签名校验、followup-sync
-与 transcript（待线索创建动作）、协议栈外部服务化（baileys 需 Node platform API 与
+通道（whatsapp-web.js / puppeteer）、twilio SDK 与 webhook 签名校验、协议栈外部服务化
+（baileys 需 Node platform API 与
 常驻 socket，内嵌引擎承载不了，见 plugins.md 8.4 节）。旧「协议部分保留在 Communication 服务」的决策作废。
 
 **mcp 插件（E4）控制面闭环已落地**：`plugins/mcp/`（宿主进程内沙箱插件，ctx 统一上下文模型）。

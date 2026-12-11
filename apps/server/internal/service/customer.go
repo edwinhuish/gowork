@@ -38,6 +38,9 @@ type CustomerService interface {
 	BulkDelete(ctx context.Context, actor *ctxs.Principal, req dto.CustomerBulkDeleteRequest) (*dto.CustomerBulkDeleteResponse, error)
 	// CreateActivity 新增跟进记录，可同步客户的下一提醒（契约 5b.4）。
 	CreateActivity(ctx context.Context, actor *ctxs.Principal, customerID string, req dto.CustomerActivityCreateRequest) (*dto.CustomerActivityCreateResponse, error)
+	// UpdateActivity 改写一条跟进记录的内容（插件同日重跑的改写语义：记录
+	// 必须属于该客户且在团队口径内，否则 404）。只改 content。
+	UpdateActivity(ctx context.Context, actor *ctxs.Principal, customerID, activityID string, req dto.CustomerActivityUpdateRequest) (*dto.CustomerActivityUpdateResponse, error)
 }
 
 type customerService struct {
@@ -580,6 +583,52 @@ func (s *customerService) CreateActivity(ctx context.Context, actor *ctxs.Princi
 			return err
 		}
 		out = &dto.CustomerActivityCreateResponse{
+			Activity: activityResponse(view.Activities[len(view.Activities)-1]),
+			Customer: customerResponse(view),
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UpdateActivity 改写一条跟进记录的内容（插件同日重跑的改写语义，无 Node 对拍
+// 端点：Node 的改写是内存 store 直改，Go 侧落库后补这个动作）。只改 content——
+// type / operator / 提醒不随重跑漂移。记录必须属于该客户且客户在团队口径内
+// （复用 findWritableCustomer 的可见性与公池口径），否则按 404 报错。
+func (s *customerService) UpdateActivity(ctx context.Context, actor *ctxs.Principal, customerID, activityID string, req dto.CustomerActivityUpdateRequest) (*dto.CustomerActivityUpdateResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	content := strings.TrimSpace(req.Content)
+	if content == "" {
+		return nil, errs.BadRequest(customerActivityContent)
+	}
+
+	var out *dto.CustomerActivityUpdateResponse
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
+		customer, err := s.findWritableCustomer(ctx, actor, customerID)
+		if err != nil {
+			return err
+		}
+		activity, err := s.customers.ActivityByID(ctx, activityID)
+		if err != nil || activity.CustomerID != customer.ID {
+			return errs.ErrNotFound.WithMsg(customerNotFoundMsg)
+		}
+		activity.Content = content
+		now := time.Now().UTC()
+		activity.UpdatedAt = &now
+		activity.EditedBy = actor.UserID
+		if err := s.customers.UpdateActivity(ctx, activity); err != nil {
+			return err
+		}
+		view, err := s.customerViewWithActivities(ctx, actor, *customer, []model.CustomerActivity{*activity})
+		if err != nil {
+			return err
+		}
+		out = &dto.CustomerActivityUpdateResponse{
 			Activity: activityResponse(view.Activities[len(view.Activities)-1]),
 			Customer: customerResponse(view),
 		}

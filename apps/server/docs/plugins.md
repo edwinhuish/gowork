@@ -220,8 +220,9 @@ installed → verified → built → loaded → initialized → ready
   （`registerPluginActions`，唯一实现登记处），运行期只读。已登记的能力动作：
   `storage.read` / `storage.write` /
   `secret.get` / `http.request` / `job.schedule`（占位 501）/
-  `crm.customer.list` / `crm.customer.get` / `crm.customer.read`——命名空间与权限串的
-  单一事实源是 `internal/plugin/capabilities`（第 7 节）。
+  `crm.customer.list` / `crm.customer.get` / `crm.customer.read` /
+  `crm.customer.activity.create` / `crm.customer.activity.update` / `crm.lead.create`
+  ——命名空间与权限串的单一事实源是 `internal/plugin/capabilities`（第 7 节）。
 - 只有 `public/`、无 setup 路由的插件（如 `agent-skills`）是完全合法的形态：
   `public/` 静态资源无须声明即可访问，其余路径 404。
   宿主动作映射由插件经 ctx 模型路由 + `ctx.call` 实现（第 6.1 节）。

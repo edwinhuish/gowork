@@ -199,6 +199,14 @@ type CustomerActivityCreateResponse struct {
 	Customer CustomerResponse         `json:"customer"`
 }
 
+// CustomerActivityUpdateRequest 是改写跟进内容的请求体（插件同日重跑改写）。
+type CustomerActivityUpdateRequest struct {
+	Content string `json:"content" binding:"required,max=2000"`
+}
+
+// CustomerActivityUpdateResponse 是改写跟进的响应体（形状与新增一致）。
+type CustomerActivityUpdateResponse = CustomerActivityCreateResponse
+
 // CustomerCreateResponse / CustomerUpdateResponse 是创建与更新的响应体。
 // Node 两条端点都回 {customer}，形状一致就共用结构体，只是 operationID 不同。
 type (

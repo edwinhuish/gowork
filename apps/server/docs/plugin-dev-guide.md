@@ -98,6 +98,9 @@ export default definePlugin({
 | `crm.customer.list` | `await app.crm.customer.list(scope?)` | `{customers, mineCount, publicCount}` | 客户只读清单（宿主可见性口径） |
 | `crm.customer.get` | `await app.crm.customer.get(id)` | 客户对象 | 单客户；不存在 / 无权 → 404（catch 到） |
 | `crm.customer.read` | `await app.crm.customer.read(id)` | 客户对象 | `crm.customer.get` 的别名（同一实现登记两个路径） |
+| `crm.customer.activity.create` | `await app.crm.customer.activity.create(customerId, {type, content, nextReminder?})` | `{activity, customer}` | 给客户写一条跟进记录（type: call/email/whatsapp/wechat/meeting/note）；客户不在可见口径 / 公池 → 404/409 |
+| `crm.customer.activity.update` | `await app.crm.customer.activity.update(customerId, activityId, {content})` | `{activity, customer}` | 改写跟进记录正文（只改 content，type/操作人不漂移）；记录不存在或不属于该客户 → 404 |
+| `crm.lead.create` | `await app.crm.lead.create({company, ...})` | `{lead, sourceEvent, duplicate}` | 以请求身份创建线索（归属请求者本人与所在团队），登记来源事件；同一 owner + 渠道 + externalId 重复提交幂等回放已有线索（duplicate=true），无公司查重 |
 | `storage.read` | `await app.storage.read(key)` | `{value}` | 读插件私有存储：键值数据按插件自动隔离，插件只能看到自己写入的内容；键不存在 → 404 |
 | `storage.write` | `await app.storage.write(key, value)` | `{ok: true}` | 写插件私有存储：宿主落库持久化，重启不丢；单值上限 64KB |
 | `secret.get` | `await app.secret.get(key)` | `{value}` | 读宿主管控的命名密钥。权限是**参数化的 `secret:<key>`**——按 key 逐条声明（如 `secret:twilio_auth_token`），宽声明（只写 `secret`）不授权任何 key；key 未声明或宿主未配置 → 404。密钥来源是宿主配置 `plugin.secrets`（YAML map）或环境变量 `GOWORK_PLUGIN_SECRET_<KEY大写>`；插件侧只有 get 一个入口，没有 list / set |

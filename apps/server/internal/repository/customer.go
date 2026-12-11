@@ -19,6 +19,11 @@ type CustomerRepository interface {
 	Create(ctx context.Context, customer *model.Customer) error
 	// CreateActivity 新建一条跟进记录。ID 由调用方生成后填进 model 再传入。
 	CreateActivity(ctx context.Context, activity *model.CustomerActivity) error
+	// ActivityByID 按主键取一条跟进记录，查不到返回 gorm.ErrRecordNotFound。
+	// 插件同日重跑的改写路径按 id 精确取用。
+	ActivityByID(ctx context.Context, id string) (*model.CustomerActivity, error)
+	// UpdateActivity 保存跟进记录的全量字段（写路径已先按主键查出再改）。
+	UpdateActivity(ctx context.Context, activity *model.CustomerActivity) error
 	// ListByTeam 取某团队的全部客户。
 	ListByTeam(ctx context.Context, teamID string) ([]model.Customer, error)
 	// ListByOwner 取某团队下归属指定人的客户。
@@ -155,6 +160,21 @@ func (r *customerRepository) Create(ctx context.Context, customer *model.Custome
 func (r *customerRepository) CreateActivity(ctx context.Context, activity *model.CustomerActivity) error {
 	if err := r.conn(ctx).Create(activity).Error; err != nil {
 		return fmt.Errorf("写入跟进记录: %w", err)
+	}
+	return nil
+}
+
+func (r *customerRepository) ActivityByID(ctx context.Context, id string) (*model.CustomerActivity, error) {
+	var activity model.CustomerActivity
+	if err := r.conn(ctx).Where("id = ?", id).First(&activity).Error; err != nil {
+		return nil, err
+	}
+	return &activity, nil
+}
+
+func (r *customerRepository) UpdateActivity(ctx context.Context, activity *model.CustomerActivity) error {
+	if err := r.conn(ctx).Save(activity).Error; err != nil {
+		return fmt.Errorf("更新跟进记录: %w", err)
 	}
 	return nil
 }

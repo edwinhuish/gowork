@@ -31,8 +31,10 @@
 //     与原始实现「无可用模型返回空不阻断录入」的口径一致；
 // 仍欠账（保持 501）：
 //   - web-scan 通道需要 whatsapp-web.js（puppeteer/chrome 依赖）；
-//   - twilio 通道需要 twilio SDK 与 webhook 签名校验；
-//   - followup-sync / transcript 需要宿主线索创建动作（未开放）。
+//   - twilio 通道需要 twilio SDK 与 webhook 签名校验。
+// followup-sync / transcript 已实现（见下方 followup-sync 一节）：宿主已登记
+// crm.lead.create / crm.customer.activity.create / crm.customer.activity.update
+// 动作；AI 后台补全（refine）与站内信通知按批次定案不搬。
 // 本骨架先把路由形状、健康检查与绑定模式（manual 恒可用）做出来，
 // 其余端点返回 501 + {message, code}，让前端能按统一错误形状识别「未实现」。
 
@@ -44,6 +46,7 @@ import type {
   PluginApp,
   LifecycleContext,
   CrmCustomer,
+  CrmLeadInput,
 } from '@edwinhuish/gowork-plugin-sdk';
 
 // ---------------------------------------------------------------------------
@@ -82,6 +85,9 @@ interface WhatsAppMessage {
 const bindings = new Map<string, WhatsAppBinding>();
 const messages = new Map<string, WhatsAppMessage>();
 
+// setup 期捕获的 PluginApp 引用（handler 里要触发写穿存储；ctx 不带 app）。
+let pluginApp: PluginApp | null = null;
+
 // ---- 宿主存储持久化（storage 能力，见 plugin-dev-guide.md「能力命名空间」节）---------
 const STORE_KEY = 'whatsapp_store';
 const MAX_PERSISTED_MESSAGES = 200;
@@ -94,6 +100,7 @@ function serializeStore(): string {
   return JSON.stringify({
     bindings: [...bindings.values()],
     messages: msgList,
+    transcripts: [...transcripts.values()],
   });
 }
 
@@ -110,11 +117,17 @@ function persistStore(app: PluginApp): void {
 async function hydrateStore(lctx: LifecycleContext): Promise<void> {
   try {
     const { value } = await lctx.storage.read(STORE_KEY);
-    const stored = JSON.parse(value) as { bindings?: WhatsAppBinding[]; messages?: WhatsAppMessage[] };
+    const stored = JSON.parse(value) as {
+      bindings?: WhatsAppBinding[];
+      messages?: WhatsAppMessage[];
+      transcripts?: TranscriptEntry[];
+    };
     bindings.clear();
     messages.clear();
+    transcripts.clear();
     for (const b of stored.bindings || []) bindings.set(b.customerId, b);
     for (const m of stored.messages || []) messages.set(m.id, m);
+    for (const t of stored.transcripts || []) transcripts.set(t.activityId, t);
     storageAvailable = true;
   } catch (err) {
     // 404（首次部署无落库值）也算存储可用——后续 storage.write 应照常写穿；
@@ -131,6 +144,189 @@ function notImplemented(): Record<string, unknown> {
 
 function fail404(): Record<string, unknown> {
   return { message: 'whatsapp 插件没有这个路径', code: 'NOT_FOUND' };
+}
+
+// ---------------------------------------------------------------------------
+// followup-sync（对拍 Node src/whatsapp-followup-sync.ts，只搬第一段）：
+// 逐会话按号码匹配客户 → 命中 1 个写跟进记录（有 priorActivityId 则改写）、
+// 命中多个跳过报警、命中 0 个以请求身份创建线索。AI 后台补全（refine）与
+// 站内信通知不搬：宿主 ai 能力未开放动作、Go 侧无 internal-messages 服务。
+// transcript 端点由插件直供：同步时把 activityId → 会话元数据记入持久化台账
+// （transcripts），端点按台账取该客户该日的消息（Node 是 CRM 反代外部插件进程）。
+// ---------------------------------------------------------------------------
+const FOLLOWUP_MARKER_PREFIX = 'WhatsApp 自动同步';
+const FOLLOWUP_LEAD_CHANNEL = 'whatsapp';
+const FOLLOWUP_LEAD_SOURCE_TYPE = 'inbound';
+const MAX_ACTIVITY_CHARS = 2000;
+const MAX_CONVERSATIONS_PER_BATCH = 30;
+const BASIC_PENDING_NOTE = 'AI 进展总结生成中，完成后自动补全本条';
+// 寒暄判定（对拍 GREETING_PATTERN）：问候词 + 标点/空白/结尾即可，不要求业务内容。
+const GREETING_PATTERN = /^(hi|hello|hey|morning|afternoon|evening|nihao|你好|您好|早上好|下午好|晚上好|在吗|哈喽|嗨)[\s!,.?！，。？：:～~]*$/i;
+const MAX_TRANSCRIPTS = 200;
+
+interface FollowupMessage {
+  direction: 'inbound' | 'outbound';
+  occurredAt: string;
+  body: string;
+}
+
+interface FollowupConversation {
+  conversationId: string;
+  contactName?: string;
+  contactPhone?: string;
+  priorActivityId?: string;
+  messages: FollowupMessage[];
+}
+
+interface FollowupOutcome {
+  conversationId: string;
+  contactName: string;
+  contactPhone: string;
+  messageCount: number;
+  kind: 'customer' | 'lead' | 'skipped';
+  status: 'written' | 'existing' | 'failed' | 'skipped';
+  customerId?: string;
+  leadId?: string;
+  activityId?: string;
+  summary?: string;
+  error?: string;
+  ambiguousWith?: string[];
+  pending?: boolean;
+  uncurated?: boolean;
+}
+
+interface FollowupPreviewItem {
+  conversationId: string;
+  contactName: string;
+  contactPhone: string;
+  match: 'customer' | 'lead' | 'ambiguous';
+  customerId?: string;
+  customerName?: string;
+  note?: string;
+}
+
+/** 同步台账：activityId → 会话元数据 + 参与本次 run 的消息 id（transcript 端点按它取数）。 */
+interface TranscriptEntry {
+  activityId: string;
+  customerId: string;
+  runDate: string;
+  timezone: string;
+  contactName: string;
+  contactPhone: string;
+  conversationId: string;
+  messageIds: string[];
+}
+
+// 台账随写穿存储一起落库（serializeStore/hydrateStore 各加一段）；Map 按插入序，
+// 超过 MAX_TRANSCRIPTS 挤掉最旧。
+const transcripts = new Map<string, TranscriptEntry>();
+
+/** E.164 口径的号码规整（对拍 normalizePhone）：只留 + 与数字；无有效字符返回 ''。 */
+function normalizePhone(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const plus = trimmed.startsWith('+') ? '+' : '';
+  const digits = trimmed.slice(plus ? 1 : 0).replace(/\D/g, '');
+  if (!digits) return '';
+  // 去掉号码开头多余的零（对拍 leadExternalId 的去前导零口径）。
+  const stripped = digits.replace(/^0+/, '');
+  return plus ? `+${stripped || digits}` : stripped || digits;
+}
+
+/** 线索幂等键（对拍 leadExternalId）：whatsapp:+号码（号码走 normalizePhone）。 */
+function leadExternalId(phone: string): string {
+  const normalized = normalizePhone(phone);
+  return normalized ? `whatsapp:${normalized}` : '';
+}
+
+/** 跟进记录正文（对拍 buildActivityContent）：前缀 + 日期 + 摘要，超长截断。 */
+function buildActivityContent(runDate: string, summary: string): string {
+  const text = `[${FOLLOWUP_MARKER_PREFIX} ${runDate}] ${summary}`;
+  return text.length > MAX_ACTIVITY_CHARS ? `${text.slice(0, MAX_ACTIVITY_CHARS - 1)}…` : text;
+}
+
+/** 有无业务内容：非空正文里出现过非寒暄条目即算有。 */
+function hasRecordableContent(messages: FollowupMessage[]): boolean {
+  return messages.some((m) => {
+    const body = String(m.body || '').trim();
+    return body.length > 0 && !GREETING_PATTERN.test(body);
+  });
+}
+
+/**
+ * 基础统计摘要（对拍 basicFollowupSummary）：有业务内容给条数/方向/最后互动时间，
+ * 全寒暄给寒暄模板；AI 摘要以后台补全（不搬），故恒带 BASIC_PENDING_NOTE。
+ */
+function basicFollowupSummary(runDate: string, messages: FollowupMessage[]): string {
+  const inbound = messages.filter((m) => m.direction === 'inbound').length;
+  const outbound = messages.filter((m) => m.direction === 'outbound').length;
+  if (!hasRecordableContent(messages)) {
+    return `当日仅寒暄类互动（${messages.length} 条），无具体业务内容，保持联系中。${BASIC_PENDING_NOTE}`;
+  }
+  let lastAt = '';
+  for (const m of messages) {
+    if (m.occurredAt > lastAt) lastAt = m.occurredAt;
+  }
+  const lastTime = lastAt ? lastAt.slice(11, 16) : '';
+  return `当日互动 ${messages.length} 条（接收 ${inbound} · 发出 ${outbound}）`
+    + (lastTime ? `，最后互动 ${lastTime}` : '')
+    + `。${BASIC_PENDING_NOTE}`;
+}
+
+/** 线索创建入参（对拍 leadInput）：company 兜底未知联系人，inquiryContent 带标记前缀。 */
+function leadInput(conv: FollowupConversation, phone: string, runDate: string, summary: string): CrmLeadInput {
+  const externalId = leadExternalId(phone);
+  const company = String(conv.contactName || '').trim() || phone || 'WhatsApp 未知联系人';
+  return {
+    company,
+    contact: String(conv.contactName || '').trim(),
+    phone,
+    source: FOLLOWUP_MARKER_PREFIX,
+    sourceType: FOLLOWUP_LEAD_SOURCE_TYPE,
+    sourceChannel: FOLLOWUP_LEAD_CHANNEL,
+    externalId,
+    inquiryContent: `[${FOLLOWUP_MARKER_PREFIX} ${runDate}] ${summary}`.slice(0, MAX_ACTIVITY_CHARS),
+    remark: `${FOLLOWUP_MARKER_PREFIX}生成，来源号码 ${phone}`,
+  };
+}
+
+/** 号码 → 客户索引（preview 与 run 共用；list 走团队口径，公池客户天然不在结果里）。 */
+function indexCustomersByPhone(customers: CrmCustomer[]): Map<string, CrmCustomer[]> {
+  const index = new Map<string, CrmCustomer[]>();
+  for (const c of customers) {
+    const key = normalizePhone(String(c.phone || ''));
+    if (!key) continue;
+    const bucket = index.get(key);
+    if (bucket) bucket.push(c);
+    else index.set(key, [c]);
+  }
+  return index;
+}
+
+function recordTranscript(activityId: string, entry: Omit<TranscriptEntry, 'activityId'>): void {
+  transcripts.set(activityId, { activityId, ...entry });
+  // 超量裁剪（最旧在 Map 前部）。
+  if (transcripts.size > MAX_TRANSCRIPTS) {
+    const overflow = transcripts.size - MAX_TRANSCRIPTS;
+    let dropped = 0;
+    for (const key of transcripts.keys()) {
+      if (dropped >= overflow) break;
+      transcripts.delete(key);
+      dropped += 1;
+    }
+  }
+}
+
+/** transcript 响应形状（对拍前端 customer-detail.ts 的 WhatsAppFollowupTranscript）。 */
+interface TranscriptMessage {
+  direction: string;
+  occurredAt: string;
+  body: string;
+  kind: string;
+}
+
+function fail400(message: string): Record<string, unknown> {
+  return { message, code: 'BAD_REQUEST' };
 }
 
 // 宿主锚定客户（能力 crm.customer.get → ctx.crm.get；原始口径：非公池且 owner
@@ -206,14 +402,9 @@ function registerRoutes(app: PluginApp): void {
 
   // 会话列表：本人（mine 口径等价——crm 能力已按宿主可见性过滤）名下
   // 有绑定或有消息的客户聚合成 thread，按最近消息倒序（对拍原始实现）。
-  // 注意：宿主 list 动作实际返回 {customers, mineCount, publicCount} 包装对象
-  // （dto.CustomerListResponse），此处解构 customers（目录 sig 与运行时形状
-  // 有偏差，以运行时为准）。
   r.get('/api/whatsapp/threads', async (ctx) => {
     const userId = String(ctx.req.header('x-user-id') || '');
-    const { customers } = await ctx.crm.list('mine') as unknown as {
-      customers: CrmCustomer[];
-    };
+    const { customers } = await ctx.crm.list('mine');
     const threads = customers
       .map((customer) => {
         const binding = bindings.get(String(customer.id));
@@ -382,9 +573,222 @@ function registerRoutes(app: PluginApp): void {
   r.get('/api/whatsapp/binding/web-scan/status/{clientId}', (ctx) => ctx.status(501).json(notImplemented()));
   r.post('/api/whatsapp/binding/web-scan/disconnect', (ctx) => ctx.status(501).json(notImplemented()));
   r.post('/api/whatsapp/binding/twilio/start', (ctx) => ctx.status(501).json(notImplemented()));
-  r.post('/api/whatsapp/followup-sync/preview', (ctx) => ctx.status(501).json(notImplemented()));
-  r.post('/api/whatsapp/followup-sync', (ctx) => ctx.status(501).json(notImplemented()));
-  r.get('/api/whatsapp/followup-transcript/{activityId}', (ctx) => ctx.status(501).json(notImplemented()));
+  // followup-sync 预演：payload 只有会话身份（无消息正文也可以），返回每个会话
+  // 的匹配判断，不写任何数据（对拍 previewWhatsappFollowupSync）。
+  r.post('/api/whatsapp/followup-sync/preview', async (ctx) => {
+    const body = ctx.req.json<{ runDate?: string; conversations?: FollowupConversation[] }>() || {};
+    const conversations = Array.isArray(body.conversations) ? body.conversations : [];
+    if (conversations.length > MAX_CONVERSATIONS_PER_BATCH) {
+      return ctx.status(400).json(fail400(`单批最多 ${MAX_CONVERSATIONS_PER_BATCH} 个会话`));
+    }
+    const { customers } = await ctx.crm.list('mine');
+    const index = indexCustomersByPhone(customers);
+    const items = conversations.map((conv): FollowupPreviewItem => {
+      const phone = normalizePhone(String(conv.contactPhone || ''));
+      const name = String(conv.contactName || '').trim();
+      const base = {
+        conversationId: String(conv.conversationId || ''),
+        contactName: name,
+        contactPhone: phone,
+      };
+      if (!phone) {
+        return { ...base, match: 'ambiguous', note: '缺少可用号码，无法匹配' };
+      }
+      const hits = index.get(phone) || [];
+      if (hits.length === 0) {
+        return { ...base, match: 'lead', note: '将创建新线索（whatsapp 渠道，按号码幂等）' };
+      }
+      if (hits.length > 1) {
+        return {
+          ...base,
+          match: 'ambiguous',
+          customerId: String(hits[0].id),
+          customerName: String(hits[0].company || ''),
+          note: `号码命中 ${hits.length} 个客户，将跳过并报警`,
+        };
+      }
+      const hit = hits[0];
+      return {
+        ...base,
+        match: 'customer',
+        customerId: String(hit.id),
+        customerName: String(hit.company || ''),
+        note: conv.priorActivityId
+          ? '将改写既有跟进记录（同日重跑）'
+          : '将写入一条 WhatsApp 跟进记录',
+      };
+    });
+    return ctx.json({ runDate: String(body.runDate || ''), items });
+  });
+
+  // followup-sync 执行：逐会话匹配 → 写跟进记录 / 创建线索 / 跳过报警。
+  // 响应是 DispatchResult 形状（engine/refine 系字段按「只搬第一段」的定案填充）。
+  r.post('/api/whatsapp/followup-sync', async (ctx) => {
+    const body = ctx.req.json<{
+      runId?: string;
+      runDate?: string;
+      timezone?: string;
+      conversations?: FollowupConversation[];
+    }>() || {};
+    const conversations = Array.isArray(body.conversations) ? body.conversations : [];
+    if (conversations.length > MAX_CONVERSATIONS_PER_BATCH) {
+      return ctx.status(400).json(fail400(`单批最多 ${MAX_CONVERSATIONS_PER_BATCH} 个会话`));
+    }
+    const runDate = String(body.runDate || '');
+    if (!runDate) {
+      return ctx.status(400).json(fail400('缺少 runDate'));
+    }
+    const timezone = String(body.timezone || '');
+    const { customers } = await ctx.crm.list('mine');
+    const index = indexCustomersByPhone(customers);
+    const userId = String(ctx.req.header('x-user-id') || '');
+
+    const outcomes: FollowupOutcome[] = [];
+    for (const conv of conversations) {
+      const conversationId = String(conv.conversationId || '');
+      const phone = normalizePhone(String(conv.contactPhone || ''));
+      const name = String(conv.contactName || '').trim();
+      const msgs = Array.isArray(conv.messages) ? conv.messages : [];
+      const base = {
+        conversationId,
+        contactName: name,
+        contactPhone: phone,
+        messageCount: msgs.length,
+      };
+      if (!phone) {
+        outcomes.push({ ...base, kind: 'skipped', status: 'skipped', error: '缺少可用号码' });
+        continue;
+      }
+      const summary = basicFollowupSummary(runDate, msgs);
+      const content = buildActivityContent(runDate, summary);
+      const hits = index.get(phone) || [];
+      if (hits.length > 1) {
+        outcomes.push({
+          ...base,
+          kind: 'skipped',
+          status: 'skipped',
+          error: `号码命中多个客户，跳过写入`,
+          ambiguousWith: hits.map((c) => String(c.id)),
+        });
+        continue;
+      }
+      if (hits.length === 1) {
+        // 客户路径：写跟进记录；带 priorActivityId（同日重跑）则先改写，失败退新建。
+        const customer = hits[0];
+        const customerId = String(customer.id);
+        const prior = String(conv.priorActivityId || '');
+        try {
+          let activityId: string;
+          if (prior) {
+            try {
+              const updated = await ctx.crm.updateActivity(customerId, prior, { content });
+              activityId = updated.activity.id;
+            } catch {
+              // prior 记录已被删除 / 不属于该客户 → 退回新建（对拍重跑口径）。
+              const created = await ctx.crm.createActivity(customerId, { type: 'whatsapp', content });
+              activityId = created.activity.id;
+            }
+          } else {
+            const created = await ctx.crm.createActivity(customerId, { type: 'whatsapp', content });
+            activityId = created.activity.id;
+          }
+          recordTranscript(activityId, {
+            customerId,
+            runDate,
+            timezone,
+            contactName: name || String(customer.contact || '') || String(customer.company || ''),
+            contactPhone: phone,
+            conversationId,
+            messageIds: msgs.map((m) => `${m.direction}|${m.occurredAt}|${m.body}`),
+          });
+          outcomes.push({
+            ...base,
+            kind: 'customer',
+            status: prior ? 'existing' : 'written',
+            customerId,
+            activityId,
+            summary,
+            pending: true,
+          });
+        } catch (err) {
+          outcomes.push({ ...base, kind: 'customer', status: 'failed', customerId, error: String(err) });
+        }
+        continue;
+      }
+      // 线索路径：以请求身份创建线索（幂等键 owner + whatsapp 渠道 + externalId）。
+      try {
+        const result = await ctx.crm.createLead(leadInput(conv, phone, runDate, summary));
+        const leadId = String(result.lead.id);
+        const inquiry = `${FOLLOWUP_MARKER_PREFIX}（${runDate}）：${summary}`.slice(0, MAX_ACTIVITY_CHARS);
+        if (result.duplicate) {
+          // 已有线索：不重复登记（Node 是把 summary 追加进 inquiryContent，Go 线索
+          // 的 inquiryContent 是创建时一次性快照，重跑回放原值即可）。
+          outcomes.push({
+            ...base,
+            kind: 'lead',
+            status: 'existing',
+            leadId,
+            summary,
+            uncurated: true,
+          });
+        } else {
+          outcomes.push({
+            ...base,
+            kind: 'lead',
+            status: 'written',
+            leadId,
+            summary: inquiry,
+            pending: true,
+            uncurated: true,
+          });
+        }
+      } catch (err) {
+        outcomes.push({ ...base, kind: 'lead', status: 'failed', error: String(err) });
+      }
+    }
+    persistStore(pluginApp!);
+    return ctx.json({
+      engine: 'none',
+      runDate,
+      timezone,
+      failures: outcomes.filter((o) => o.status === 'failed').length,
+      uncurated: outcomes.filter((o) => o.status !== 'skipped').length,
+      curationReason: '',
+      notificationSent: false,
+      refineQueued: 0,
+      outcomes,
+    });
+  });
+
+  // 对话原文回放：前端客户详情的跟进记录上点「查看 WhatsApp 原文」时调用。
+  // 台账记了 activityId → 会话元数据与消息标识；按客户 + runDate 过滤消息。
+  r.get('/api/whatsapp/followup-transcript/{activityId}', async (ctx) => {
+    const activityId = ctx.req.param('activityId') || '';
+    const entry = transcripts.get(activityId);
+    if (!entry) {
+      return ctx.status(404).json({ message: '没有这段对话的同步记录', code: 'NOT_FOUND' });
+    }
+    const msgs = [...messages.values()]
+      .filter((m) => {
+        if (m.customerId !== entry.customerId) return false;
+        const occurred = m.createdAt.slice(0, 10);
+        return occurred === entry.runDate;
+      })
+      .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))
+      .map((m): TranscriptMessage => ({
+        direction: m.direction,
+        occurredAt: m.createdAt,
+        body: m.content,
+        kind: 'whatsapp',
+      }));
+    return ctx.json({
+      runDate: entry.runDate,
+      timezone: entry.timezone,
+      contactName: entry.contactName,
+      contactPhone: entry.contactPhone,
+      messages: msgs,
+    });
+  });
   r.post('/api/whatsapp/webhook/twilio', (ctx) => ctx.status(501).json(notImplemented()));
 
   // 未匹配兜底（保持原 404 形状）。
@@ -399,6 +803,7 @@ export default definePlugin({
   permissions: ['action:call:crm.customer', 'action:call:storage'],
 
   setup(app) {
+    pluginApp = app;
     app.on('start', (lctx: LifecycleContext) => {
       console.info('[whatsapp] plugin started (in-process engine, ctx model)');
       void hydrateStore(lctx).catch(() => undefined);

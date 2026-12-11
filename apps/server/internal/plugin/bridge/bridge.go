@@ -30,6 +30,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"example.com/app/internal/plugin/capabilities"
@@ -266,11 +267,30 @@ func (c *Caller) LookupHostAction(name string) (ActionFunc, bool) {
 type Bridge struct {
 	Caller *Caller
 	Perms  []string
+	// callCtx 是当前 HTTP 请求的上下文槽位（含鉴权 actor），由宿主在每次
+	// InvokeHTTP 前绑定、后清除。装载期 onStart/onStop 等无请求场景不绑定，
+	// Call 回退 context.Background()——动作实现收到无 actor 的 ctx 时按系统
+	// 身份兜底（bootstrap 的动作实现口径）。请求经 serveCodedHTTP →
+	// InvokeHTTP 串行（引擎运行时持 rt.mu），槽位的绑定 / 清除与 Call 读取
+	// 之间不存在并发交叠。
+	callCtx atomic.Pointer[context.Context]
+}
+
+// BindCallCtx 把一次 HTTP 请求的上下文（含鉴权 actor）绑定为后续 Call 的
+// 基础 ctx，返回解除绑定的函数（defer 调用）。宿主 serveCodedHTTP 在
+// InvokeHTTP 外层成对调用。
+func (b *Bridge) BindCallCtx(ctx context.Context) (unbind func()) {
+	b.callCtx.Store(&ctx)
+	return func() { b.callCtx.Store(nil) }
 }
 
 // Call 是 engine.RuntimeOptions.Call 的适配器：字符串进出。
 func (b *Bridge) Call(action, payloadJSON string) (string, error) {
-	out, err := b.Caller.Call(context.Background(), b.Perms, action, json.RawMessage(payloadJSON))
+	base := context.Background()
+	if p := b.callCtx.Load(); p != nil {
+		base = *p
+	}
+	out, err := b.Caller.Call(base, b.Perms, action, json.RawMessage(payloadJSON))
 	if err != nil {
 		return "", err
 	}

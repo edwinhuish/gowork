@@ -21,6 +21,7 @@ import (
 	"gorm.io/gorm"
 
 	"example.com/app/internal/config"
+	"example.com/app/internal/dto"
 	"example.com/app/internal/handler"
 	"example.com/app/internal/infra/cache"
 	"example.com/app/internal/infra/database"
@@ -412,7 +413,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 	var pluginActions *pluginbridge.Registry
 	if cfg.Plugin.Dir != "" {
 		pluginActions = pluginbridge.New()
-		registerPluginActions(pluginActions, customerSvc, repository.NewAppSettingRepository(db), cfg.Plugin, log)
+		registerPluginActions(pluginActions, customerSvc, leadSvc, repository.NewAppSettingRepository(db), cfg.Plugin, log)
 		pluginHost = pluginhost.New(pluginhost.Config{
 			Dir:              cfg.Plugin.Dir,
 			Enabled:          cfg.Plugin.PluginEnabled(),
@@ -494,13 +495,25 @@ func pluginHostHandler(h *pluginhost.Host) http.Handler {
 // （secret 是参数化权限例外：逐 key 声明 secret:<key>，bridge 按 payload 判权）。
 //
 // 动作体不做二次鉴权：Caller 已按插件 manifest 的 action:call 权限守门（bridge
-// 经目录映射到能力级 Perm 判权），业务级可见性由 service 按 actor 判定（actor
-// 取宿主透传的身份）。
-func registerPluginActions(reg *pluginbridge.Registry, customerSvc service.CustomerService, settingRepo repository.AppSettingRepository, pcfg config.Plugin, log *slog.Logger) {
+// 经目录映射到能力级 Perm 判权），业务级可见性由 service 按 actor 判定。
+// actor 从 ctx 取（宿主 serveCodedHTTP 已把请求身份绑进动作调用通道，见
+// bridge.Bridge.BindCallCtx）；生命周期钩子等无请求场景拿不到 actor，回退
+// SystemActor——service 的团队口径过滤对无 TeamID 的系统身份返回空集，是
+// 无请求场景的合法结果，不是缺陷。
+func registerPluginActions(reg *pluginbridge.Registry, customerSvc service.CustomerService, leadSvc service.LeadService, settingRepo repository.AppSettingRepository, pcfg config.Plugin, log *slog.Logger) {
 	const kvPrefix = "gowork.kv."
 	// http.request 白名单（宿主级 plugin.allowed_http_hosts）：bridge 与动作实现
 	// 各查一道（双保险）。空清单 = 全部拒绝。
 	httpHosts := pcfg.AllowedHTTPHostList()
+
+	// 动作调用身份：请求路径取宿主透传的登录用户（可见性按本人 + 团队口径），
+	// 非请求路径（onStart 等生命周期钩子）回退系统身份。
+	actorOf := func(ctx context.Context) *ctxs.Principal {
+		if actor, ok := ctxs.ActorFrom(ctx); ok && actor != nil {
+			return actor
+		}
+		return ctxs.SystemActor()
+	}
 
 	// crm.customer.get 与 read 是同一实现的两个动作名（read 是 get 的别名，
 	// 目录各登记一条），共用一个闭包。
@@ -511,7 +524,7 @@ func registerPluginActions(reg *pluginbridge.Registry, customerSvc service.Custo
 		if err := json.Unmarshal(payload, &req); err != nil || req.ID == "" {
 			return nil, errs.BadRequest("payload 必须是 {id}")
 		}
-		out, err := customerSvc.List(ctx, ctxs.SystemActor(), service.CustomerScopeTeam)
+		out, err := customerSvc.List(ctx, actorOf(ctx), service.CustomerScopeTeam)
 		if err != nil {
 			return nil, err
 		}
@@ -538,9 +551,7 @@ func registerPluginActions(reg *pluginbridge.Registry, customerSvc service.Custo
 							return nil, errs.BadRequest("payload 必须是 JSON 对象")
 						}
 					}
-					// 动作调用没有 HTTP 请求上下文，可见性按系统身份判定：插件拿到的清单
-					// 不超过团队口径（actor.TeamID 即宿主透传的 x-team-id 来源）。
-					out, err := customerSvc.List(ctx, ctxs.SystemActor(), req.Scope)
+					out, err := customerSvc.List(ctx, actorOf(ctx), req.Scope)
 					if err != nil {
 						return nil, err
 					}
@@ -552,6 +563,62 @@ func registerPluginActions(reg *pluginbridge.Registry, customerSvc service.Custo
 
 			case "crm.customer.read":
 				reg.Register(action, crmGet)
+
+			case "crm.customer.activity.create":
+				// {customerId, input: {type, content, nextReminder?}} →
+				// CustomerActivityCreateResponse。可见性与公池口径在 service 判。
+				reg.Register(action, func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+					var req struct {
+						CustomerID string                            `json:"customerId"`
+						Input      dto.CustomerActivityCreateRequest `json:"input"`
+					}
+					if err := json.Unmarshal(payload, &req); err != nil || req.CustomerID == "" {
+						return nil, errs.BadRequest("payload 必须是 {customerId, input}")
+					}
+					out, err := customerSvc.CreateActivity(ctx, actorOf(ctx), req.CustomerID, req.Input)
+					if err != nil {
+						return nil, err
+					}
+					return json.Marshal(out)
+				})
+
+			case "crm.customer.activity.update":
+				// {customerId, activityId, input: {content}} → 与新增同形的响应。
+				// 同日重跑的改写语义：记录不存在或不属于该客户按 404 报错。
+				reg.Register(action, func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+					var req struct {
+						CustomerID string                            `json:"customerId"`
+						ActivityID string                            `json:"activityId"`
+						Input      dto.CustomerActivityUpdateRequest `json:"input"`
+					}
+					if err := json.Unmarshal(payload, &req); err != nil || req.CustomerID == "" || req.ActivityID == "" {
+						return nil, errs.BadRequest("payload 必须是 {customerId, activityId, input}")
+					}
+					out, err := customerSvc.UpdateActivity(ctx, actorOf(ctx), req.CustomerID, req.ActivityID, req.Input)
+					if err != nil {
+						return nil, err
+					}
+					return json.Marshal(out)
+				})
+
+			case "crm.lead.create":
+				// {input: LeadCreateRequest 形状} → LeadCreateResponse（{lead,
+				// sourceEvent, duplicate}）。service.CreateFromSource 以 actor 落
+				// 归属（owner=本人、team=所在团队），幂等回放在前、无公司查重
+				// （自动同步重跑回放原线索，对拍 Node createLeadFromSource）。
+				reg.Register(action, func(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+					var req struct {
+						Input dto.LeadCreateRequest `json:"input"`
+					}
+					if err := json.Unmarshal(payload, &req); err != nil {
+						return nil, errs.BadRequest("payload 必须是 {input}")
+					}
+					out, err := leadSvc.CreateFromSource(ctx, actorOf(ctx), req.Input)
+					if err != nil {
+						return nil, err
+					}
+					return json.Marshal(out)
+				})
 
 			case "storage.read":
 				// app_settings 持久化（命名空间前缀强制 gowork.kv.，插件不能读写
@@ -724,8 +791,8 @@ func pluginHTTPHostAllowed(host string, hosts []string) bool {
 // RegisterPluginActionsForTest 是 registerPluginActions 的测试导出别名：
 // 注册表装配是纯内存操作（不触 DB / 网络），动作级测试直接打它。
 func RegisterPluginActionsForTest(reg *pluginbridge.Registry, customerSvc service.CustomerService,
-	settingRepo repository.AppSettingRepository, pcfg config.Plugin) {
-	registerPluginActions(reg, customerSvc, settingRepo, pcfg, slog.Default())
+	leadSvc service.LeadService, settingRepo repository.AppSettingRepository, pcfg config.Plugin) {
+	registerPluginActions(reg, customerSvc, leadSvc, settingRepo, pcfg, slog.Default())
 }
 
 // SetPluginHTTPClientForTest / ResetPluginHTTPClientForTest 是 newPluginHTTPClient

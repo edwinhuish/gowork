@@ -120,6 +120,9 @@ type LeadService interface {
 	List(ctx context.Context, actor *ctxs.Principal, trash bool) ([]dto.LeadResponse, error)
 	// Create 新建线索，返回 {lead, sourceEvent, duplicate}（契约 6a.1）。
 	Create(ctx context.Context, actor *ctxs.Principal, req dto.LeadCreateRequest) (*dto.LeadCreateResponse, error)
+	// CreateFromSource 按来源事件语义创建线索（幂等回放在前、无公司查重），
+	// 供插件自动同步动作调用（对拍 Node createLeadFromSource）。
+	CreateFromSource(ctx context.Context, actor *ctxs.Principal, req dto.LeadCreateRequest) (*dto.LeadCreateResponse, error)
 	// Update 更新线索，阶段变更时留一条 stage 活动（契约 6a.2）。
 	Update(ctx context.Context, actor *ctxs.Principal, id string, req dto.LeadUpdateRequest) (*dto.LeadUpdateResponse, error)
 	// Delete 移入回收站（契约 6a.3）。
@@ -342,6 +345,13 @@ func (s *leadService) Create(ctx context.Context, actor *ctxs.Principal, req dto
 			}, nil
 		}
 	}
+
+	return s.createLeadRow(ctx, actor, team, req, channel, externalID, sourceType)
+}
+
+// createLeadRow 组装线索 + 来源事件 + 系统活动并落库（Create 与 CreateFromSource
+// 共用的事务段）。
+func (s *leadService) createLeadRow(ctx context.Context, actor *ctxs.Principal, team string, req dto.LeadCreateRequest, channel, externalID, sourceType string) (*dto.LeadCreateResponse, error) {
 	now := time.Now().UTC()
 	unique := newLeadUniquePart()
 	lead := &model.Lead{
@@ -404,7 +414,7 @@ func (s *leadService) Create(ctx context.Context, actor *ctxs.Principal, req dto
 	}
 
 	var out *dto.LeadCreateResponse
-	err = s.txs.Transaction(ctx, func(ctx context.Context) error {
+	err := s.txs.Transaction(ctx, func(ctx context.Context) error {
 		if err := s.leads.Create(ctx, lead); err != nil {
 			return err
 		}
@@ -425,6 +435,57 @@ func (s *leadService) Create(ctx context.Context, actor *ctxs.Principal, req dto
 		return nil, err
 	}
 	return out, nil
+}
+
+// CreateFromSource 按「来源事件」语义创建线索（对拍 Node createLeadFromSource，
+// server-core.ts:1662-1731）：幂等回放在最前，无团队公司查重——自动同步场景
+// （whatsapp followup-sync 等）重跑同一来源时回放原线索而不是撞「线索已存在」409。
+// 人工入口 POST /api/leads 仍走 Create（公司查重在前，Node routes/leads.ts:354-369）。
+//
+// 落库组装与 Create 完全一致，仅查重顺序不同；抽出公共段避免两处漂移。
+func (s *leadService) CreateFromSource(ctx context.Context, actor *ctxs.Principal, req dto.LeadCreateRequest) (*dto.LeadCreateResponse, error) {
+	if actor == nil {
+		return nil, errs.ErrUnauthorized
+	}
+	team := actor.TeamID()
+
+	// 来源清洗：sourceType 枚举校验、channel/externalId trim 后补缺省（与 Create 一致）。
+	channel := strings.TrimSpace(req.SourceChannel)
+	if channel == "" {
+		channel = leadDefaultSourceChannel
+	}
+	externalID := strings.TrimSpace(req.ExternalID)
+	if req.SourceType != "" && !leadSourceTypes[req.SourceType] {
+		return nil, errs.BadRequest("sourceType 取值无效")
+	}
+	sourceType := req.SourceType
+	if sourceType == "" {
+		sourceType = leadDefaultSourceType
+	}
+	if req.Intent != "" && !leadIntents[req.Intent] {
+		return nil, errs.BadRequest("intent 取值无效")
+	}
+
+	// 幂等回放：同操作人 + 同渠道 + 同外部 ID 已有来源事件 → 返回原线索。
+	if externalID != "" {
+		priorEvent, err := s.leads.FindSourceEvent(ctx, actor.UserID, channel, externalID)
+		if err != nil {
+			return nil, err
+		}
+		if priorEvent != nil {
+			priorLead, err := s.leads.GetByID(ctx, priorEvent.LeadID)
+			if err != nil {
+				return nil, err
+			}
+			return &dto.LeadCreateResponse{
+				Lead:        leadToResponse(priorLead),
+				SourceEvent: leadSourceEventResponse(priorEvent),
+				Duplicate:   true,
+			}, nil
+		}
+	}
+
+	return s.createLeadRow(ctx, actor, team, req, channel, externalID, sourceType)
 }
 
 // Update 更新线索（契约 6a.2，Node routes/leads.ts:382-409）。

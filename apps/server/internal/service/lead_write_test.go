@@ -260,6 +260,30 @@ func TestLeadCreateIdempotentReplay(t *testing.T) {
 	}
 }
 
+// TestLeadCreateFromSourceReplay：来源语义（CreateFromSource）重跑同一来源事件
+// 幂等回放，即使公司与已有线索同名也不撞公司查重 409（对拍 Node
+// createLeadFromSource——自动同步重跑的关键差异；人工入口 Create 仍会 409）。
+func TestLeadCreateFromSourceReplay(t *testing.T) {
+	svc, _, _ := newLeadFixture()
+	actor := leadActor("team-l")
+
+	first, err := svc.CreateFromSource(context.Background(), actor, dto.LeadCreateRequest{
+		Company: "已有线索", Country: "美国", ExternalID: "wa:+8613800000000", SourceChannel: "whatsapp",
+	})
+	if err != nil {
+		t.Fatalf("首次创建: %v", err)
+	}
+	second, err := svc.CreateFromSource(context.Background(), actor, dto.LeadCreateRequest{
+		Company: "WhatsApp 未知联系人", Country: "", ExternalID: "wa:+8613800000000", SourceChannel: "whatsapp",
+	})
+	if err != nil {
+		t.Fatalf("重跑: %v", err)
+	}
+	if !second.Duplicate || second.Lead.ID != first.Lead.ID {
+		t.Errorf("重跑 = {duplicate: %v, lead: %s}, want 回放 lead %s", second.Duplicate, second.Lead.ID, first.Lead.ID)
+	}
+}
+
 // TestLeadUpdatePartial：PATCH 只覆盖提交的字段；阶段变更留 stage 活动；
 // 他人线索 404；非法 status 枚举 400。
 func TestLeadUpdatePartial(t *testing.T) {

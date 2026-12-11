@@ -134,6 +134,14 @@ type serverState struct {
 	proxyRoutes []engine.HTTPProxyRoute
 }
 
+// bridgeFor 返回一个插件执行体的动作调用适配器（按 manifest 权限声明判权）。
+// Bridge 指针由宿主持有：serveCodedHTTP 每次请求经 BindCallCtx 绑定请求
+// 上下文（含鉴权 actor），动作调用才能拿到真实身份——否则 crm / lead 这类
+// 按归属过滤的动作在生产路径恒空（SystemActor 无 TeamID）。
+func (h *Host) bridgeFor(perms []string) *bridge.Bridge {
+	return &bridge.Bridge{Caller: h.calls, Perms: perms}
+}
+
 // New 构造宿主。动作注册表可为 nil（没有任何宿主动作时的合法形态）。
 func New(cfg Config, actions *bridge.Registry, log *slog.Logger) *Host {
 	if log == nil {
@@ -341,7 +349,7 @@ func (h *Host) Load(name string) error {
 		Version:          m.Version,
 		Permissions:      m.Permissions,
 		CapabilitiesJSON: capabilities.GrantedJSON(m.Permissions),
-		Call:             (&bridge.Bridge{Caller: h.calls, Perms: m.Permissions}).Call,
+		Call:             h.bridgeFor(m.Permissions).Call,
 		Log:              h.log,
 		MemLimit:         h.cfg.MemLimit,
 	}, 10*time.Second)
@@ -859,6 +867,12 @@ func (h *Host) serveCodedHTTP(w http.ResponseWriter, r *http.Request, rec regist
 	// 处理请求超时（plugins.md 5 节）：default 执行体吃 CallTimeout。
 	ctx, cancel := context.WithTimeout(r.Context(), h.cfg.CallTimeout)
 	defer cancel()
+	// 请求 ctx 绑定到动作调用通道：插件经 __ctxCall → Bridge.Call 的每次
+	// 宿主动作调用都携带本请求的鉴权身份（InvokeHTTP 持 rt.mu 串行，
+	// 绑定 / 清除与引擎内的同步回调之间无并发交叠）。
+	b := h.bridgeFor(rec.Permissions)
+	unbind := b.BindCallCtx(ctx)
+	defer unbind()
 	frame, binBody, err := rt.InvokeHTTP(ctx, string(reqJSON))
 	if err != nil {
 		h.log.Error("插件 onRequest 失败", "plugin", rec.Name, "path", rest, "err", err)
